@@ -1,0 +1,74 @@
+"""jaxort: a stand-in for `jax` / `jax.numpy` that runs JAX code as ONNX.
+
+Use it as `import jaxort as jax` and `import jaxort.numpy as jnp`. A `jax.jit` function is traced once
+when called, its computation is recorded as an ONNX graph, and the graph is run with onnxruntime
+(onnxruntime-web in the browser via Pyodide). `jax.vmap` folds the mapped axis into the batch axis and runs once.
+
+For libraries that `import jax` (such as memo-lang), call `jaxort.install()` first so that
+importing `jax` loads jaxort.
+"""
+import sys
+
+from . import _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing  # noqa: F401
+from ._ad import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad  # noqa: F401
+from ._runtime import ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # noqa: F401
+from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap  # noqa: F401
+from .lax import stop_gradient  # noqa: F401
+
+__version__ = "0.3.0"
+__all__ = ["jit", "vmap", "grad", "value_and_grad", "jacrev", "jacfwd", "jacobian", "hessian", "stop_gradient",
+           "eval_shape", "ShapeDtypeStruct", "Array", "numpy", "nn", "scipy", "random", "lax", "tree", "tree_util",
+           "typing", "install", "uninstall", "init_web", "STATS"]
+
+Array = numpy.ndarray
+
+_ALIASES = {
+    "jax": sys.modules[__name__],
+    "jax.numpy": numpy,
+    "jax.nn": nn,
+    "jax.scipy": scipy,
+    "jax.scipy.special": scipy.special,
+    "jax.scipy.stats": scipy.stats,
+    "jax.scipy.stats.norm": scipy.stats.norm,
+    "jax.random": random,
+    "jax.lax": lax,
+    "jax.tree": tree,
+    "jax.tree_util": tree_util,
+    "jax.typing": typing,
+}
+_saved = None
+
+
+def _replaced(name):
+    return name in ("jax", "memo") or name.startswith(("jax.", "memo."))
+
+
+def install():
+    """Make `import jax` load jaxort.
+
+    Already imported `jax` and `memo` modules are removed (memo is re-imported on top of jaxort at the next `import memo`).
+    Call `uninstall()` to undo.
+    """
+    global _saved
+    if _saved is None:
+        _saved = {k: v for k, v in sys.modules.items() if _replaced(k)}
+    for k in [m for m in sys.modules if _replaced(m)]:
+        del sys.modules[k]
+    sys.modules.update(_ALIASES)
+
+
+def uninstall():
+    """Restore the state from before `install()`."""
+    global _saved
+    for k in [m for m in sys.modules if _replaced(m)]:
+        del sys.modules[k]
+    if _saved:
+        sys.modules.update(_saved)
+    _saved = None
+
+
+async def init_web(ort_url=ORT_URL):
+    """In the browser, load onnxruntime-web ahead of time (otherwise it is loaded on the first computation)."""
+    backend = _runtime.WebBackend(ort_url)
+    await backend.init()
+    set_backend(backend)

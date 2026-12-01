@@ -1,0 +1,49 @@
+"""Run jaxort with the same stack as the browser (Pyodide + onnxruntime-web) and compare with plain Python.
+
+Requires Node.js 22+ and `npm install` in tests/web. Skipped otherwise.
+"""
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+
+import numpy
+import pytest
+
+WEB = pathlib.Path(__file__).parent / "web"
+ROOT = WEB.parent.parent
+pytestmark = pytest.mark.skipif(
+    shutil.which("node") is None or not (WEB / "node_modules" / "pyodide").exists(),
+    reason="Node.js or tests/web/node_modules is missing",
+)
+
+
+def _last_json(out):
+    return json.loads(out.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def wheel(tmp_path_factory):
+    out = tmp_path_factory.mktemp("wheel")
+    subprocess.run(["uv", "build", "-q", "--wheel", "-o", str(out), str(ROOT)], check=True)
+    return next(out.glob("jaxort-*.whl"))
+
+
+# check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
+@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py"])
+def test_pyodide_matches_cpython(wheel, script):
+    web = subprocess.run(
+        ["node", "--experimental-wasm-jspi", str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
+        capture_output=True, text=True, timeout=600,
+    )
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert "backend: onnxruntime-web" in web.stderr
+    local = subprocess.run(
+        [sys.executable, "-c", f"import jaxort, runpy; jaxort.install(); runpy.run_path('{script}')"],
+        capture_output=True, text=True, cwd=WEB, check=True,
+    )
+    got, expected = _last_json(web.stdout), _last_json(local.stdout)
+    assert got.keys() == expected.keys()
+    for k in expected:
+        numpy.testing.assert_allclose(got[k], expected[k], atol=1e-5, err_msg=k)

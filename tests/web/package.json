@@ -1,0 +1,10 @@
+{
+  "name": "jaxort-pyodide-check",
+  "private": true,
+  "type": "module",
+  "description": "Run jaxort on Pyodide + onnxruntime-web (Node.js) and compare with plain Python",
+  "dependencies": {
+    "onnxruntime-web": "1.23.2",
+    "pyodide": "0.27.7"
+  }
+}
