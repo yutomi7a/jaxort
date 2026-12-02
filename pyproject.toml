@@ -21,3 +21,7 @@ packages = ["src/jaxort"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ty.analysis]
+# Optional / platform-specific imports: onnxruntime and scipy are extras, pyodide exists only in the browser.
+allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**"]

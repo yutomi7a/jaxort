@@ -13,10 +13,6 @@ from ._tree import tree_flatten, tree_leaves, tree_map
 __all__ = ["scan", "fori_loop", "while_loop", "cond", "switch", "map", "select", "stop_gradient"]
 
 
-def _traced_any(*trees):
-    return any(isinstance(x, T) for tr in trees for x in tree_leaves(tr))
-
-
 def _ref(*trees):
     """Batch-axis reference for recording a loop. None means the loop may be computed right away as a Python loop."""
     if _t._G is None:

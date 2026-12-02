@@ -91,9 +91,7 @@ def _check_key(key: Key) -> None:
                         "Use jax.vmap for arrays of keys")
 
 
-def _shape(shape: ShapeLike | None) -> tuple[int, ...] | None:
-    if shape is None:
-        return None
+def _shape(shape: ShapeLike) -> tuple[int, ...]:
     if isinstance(shape, (int, np.integer)):
         return (int(shape),)
     return tuple(int(s) for s in shape)
@@ -158,7 +156,7 @@ def fold_in(key: Key, data: int | T) -> Key:
     d = _u32(data)
     if (d.shape if isinstance(d, T) else np.shape(d)) != ():
         raise TypeError("fold_in data must be a scalar")
-    b0, b1 = _threefry2x32(k0, k1, np.uint32(0), d)
+    b0, b1 = _threefry2x32(k0, k1, _u32(0), d)
     return _stack_last(b0, b1)
 
 
@@ -194,14 +192,14 @@ def _check_float(dtype) -> None:
 def uniform(key: Key, shape: ShapeLike = (), dtype=None, minval=0.0, maxval=1.0):
     """Uniform on [minval, maxval). Like JAX, the top 23 random bits fill the float32 mantissa."""
     _check_float(dtype)
-    shape = _shape(shape)
+    shp = _shape(shape)
     minval, maxval = _f32(minval), _f32(maxval)
     # Keep the top 23 bits -> integer in [0, 2^23) -> float in [0, 1).
-    b = _bits32(key, shape) >> 9
+    b = _bits32(key, shp) >> 9
     floats = _t._cast(b, F32) if isinstance(b, T) else np.asarray(b).astype(np.float32)
     floats = floats * np.float32(2.0 ** -23)
     out = _t.maximum(minval, _fma(floats, maxval - minval, minval))
-    return _t.broadcast_to(out, shape) if _t.shape(out) != shape else _out(out)
+    return _t.broadcast_to(out, shp) if _t.shape(out) != shp else _out(out)
 
 
 def _fma(a, b, c):

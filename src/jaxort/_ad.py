@@ -9,7 +9,7 @@ import numpy as np
 from . import _onnx
 from . import _trace as _t
 from ._trace import F32, I64, T
-from ._tree import tree_flatten, tree_unflatten
+from ._tree import tree_flatten
 
 # Ops whose outputs do not take part in differentiation (zero gradient, or integer / boolean outputs)
 _NONDIFF = {

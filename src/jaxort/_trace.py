@@ -9,13 +9,15 @@ a call mapped with `jax.vmap` (B=N).
 """
 import builtins
 import functools
+from typing import cast
 
 import numpy as np
 
 from . import _onnx, _runtime
 from ._tree import tree_flatten, tree_leaves
 
-_G = None  # the graph currently being recorded
+# The graph currently being recorded; None outside tracing (ops on T only run while tracing).
+_G = cast("Graph", None)
 
 _ONNX_T = _onnx.DTYPE_TO_ONNX
 F32, I32, I64, BOOL, U32 = (np.dtype(x) for x in ("float32", "int32", "int64", "bool", "uint32"))
@@ -958,7 +960,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
         (sess, _, _), _ = prepare(args)
         return None if sess is None else sess.data
 
-    wrapped.export_onnx = export_onnx
+    setattr(wrapped, "export_onnx", export_onnx)
     return wrapped
 
 
@@ -1028,6 +1030,7 @@ def _loop(n_iter, carries, body, while_cond=None):
     global _G
     parent = _G
     ref = parent.ref
+    assert ref is not None, "loop recorded outside a trace"
     g = Graph(parent)
     g.ref = ref
     iname, cname = g.fresh("it"), g.fresh("cond")
