@@ -3,6 +3,7 @@
 Used as the stand-in for `jax.tree_util` / `jax.tree`, and for passing arguments and return values of jit, vmap, grad and lax.
 Dicts are traversed in sorted key order (same as JAX).
 """
+from typing import Any
 
 
 class PyTreeDef:
@@ -10,7 +11,7 @@ class PyTreeDef:
 
     __slots__ = ("kind", "aux", "children")
 
-    def __init__(self, kind, aux=None, children=()):
+    def __init__(self, kind, aux: Any = None, children=()):
         self.kind, self.aux, self.children = kind, aux, tuple(children)
 
     @property
