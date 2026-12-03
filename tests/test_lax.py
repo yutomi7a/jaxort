@@ -1,13 +1,12 @@
 """Check that jaxort.lax control flow (recorded as ONNX Loop / where) gives the same results as real JAX."""
 import numpy as np
 import pytest
+from _compare import assert_tree_close
 
 import jaxort
 import jaxort.lax as jl
 import jaxort.numpy as jnp
 import jaxort.random as jr
-
-from _compare import assert_tree_close
 
 jax = pytest.importorskip("jax")
 J, L, R = jax.numpy, jax.lax, jax.random

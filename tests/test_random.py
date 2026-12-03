@@ -1,11 +1,10 @@
 """Check that jaxort.random produces the same random numbers as real JAX (jax.random)."""
 import numpy as np
 import pytest
+from _compare import assert_tree_close
 
 import jaxort
 import jaxort.random as jr
-
-from _compare import assert_tree_close
 
 jax = pytest.importorskip("jax")
 R = jax.random
@@ -78,7 +77,7 @@ def test_vmap_over_keys():
 def test_traced_seed_and_params():
     got = jaxort.jit(lambda s: jr.normal(jr.PRNGKey(s), (4,)))(np.int32(5))
     assert_tree_close(got, jax.jit(lambda s: R.normal(R.PRNGKey(s), (4,)))(5), tol=2e-5)
-    f = lambda r, k, a: r.uniform(k, (5,), minval=a, maxval=a + 1)  # noqa: E731
+    f = lambda r, k, a: r.uniform(k, (5,), minval=a, maxval=a + 1)
     got = jaxort.jit(lambda k, a: f(jr, k, a))(jr.PRNGKey(7), np.float32(2.0))
     assert_tree_close(got, jax.jit(lambda k, a: f(R, k, a))(R.PRNGKey(7), 2.0), exact=True)
 

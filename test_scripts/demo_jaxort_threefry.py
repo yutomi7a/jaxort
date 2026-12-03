@@ -1,10 +1,10 @@
 """jaxort exports a random graph whose output matches jax.random."""
 import jax
 import numpy as np
+from _common import fmt, op_types, raw_key, session
 
 import jaxort
 import jaxort.random as jr
-from _common import fmt, op_types, raw_key, session
 
 
 def jaxort_fn(key):

@@ -1,3 +1,4 @@
+# ruff: noqa: F821, UP049  (memo DSL: names are not Python bindings)
 from enum import IntEnum
 
 import jax

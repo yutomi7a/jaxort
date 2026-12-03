@@ -1,11 +1,10 @@
 """Check that jaxort.grad (autodiff by walking the recorded graph backwards) gives the same gradients as real JAX."""
 import numpy as np
 import pytest
+from _compare import assert_tree_close
 
 import jaxort
 import jaxort.numpy as jnp
-
-from _compare import assert_tree_close
 
 jax = pytest.importorskip("jax")
 J = jax.numpy
@@ -66,7 +65,7 @@ def test_jit_value_and_grad(name):
 
 
 def test_argnums_tuple():
-    f = lambda n: (lambda x, y: x * n.sin(y) + y ** 2)  # noqa: E731
+    f = lambda n: (lambda x, y: x * n.sin(y) + y ** 2)
     args = (np.float32(1.0), np.float32(2.0))
     assert_tree_close(jaxort.grad(f(jnp), argnums=(0, 1))(*args), jax.grad(f(J), argnums=(0, 1))(*args))
 
@@ -161,7 +160,7 @@ def test_grad_through_loops(name, jit):
 
 
 def test_hessian_through_loop():
-    f = lambda n, M: (lambda x: M.lax.fori_loop(0, 3, lambda i, y: y * x, 1.0))  # noqa: E731
+    f = lambda n, M: (lambda x: M.lax.fori_loop(0, 3, lambda i, y: y * x, 1.0))
     assert_tree_close(jaxort.hessian(f(jnp, jaxort))(np.float32(2.0)), jax.hessian(f(J, jax))(2.0))
 
 

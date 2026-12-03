@@ -92,14 +92,13 @@ def _():
     import importlib.metadata as md
 
     import altair as alt
+    import jax
+    import jax.numpy as jnp
     import marimo as mo
     import numpy as np
     import onnx
     import onnxruntime as ort
     import pandas as pd
-
-    import jax
-    import jax.numpy as jnp
     from jax import lax
     from jax2onnx import to_onnx
 
@@ -194,7 +193,7 @@ def _(jax, jaxort, jnp, np, onp, pd):
         return seen
 
     probe_table = pd.DataFrame(_probe("JAX の jit", jnp, jax.jit) + _probe("jaxort の jit", onp, jaxort.jit))
-    probe_table
+    probe_table  # noqa: B018  (marimo displays the last expression)
 
 
 @app.cell(hide_code=True)
@@ -347,14 +346,14 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
             m = to_onnx(fj, [jax.ShapeDtypeStruct(a.shape, a.dtype) for a in args], **kw)
             out["jax2onnx"] = {"model": m, "bytes": len(m.SerializeToString()),
                                "value": run_onnx(m.SerializeToString(), args), "error": None}
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             out["jax2onnx"] = {"model": None, "bytes": None, "value": None, "error": f"{type(e).__name__}: {e}"}
         # jaxort: その場で記録した ONNX を取り出し、バッチ軸 B=1 をつけて onnxruntime で実行
         try:
             b = jaxort.jit(fo).export_onnx(*args)
             out["jaxort"] = {"model": onnx.load_from_string(b), "bytes": len(b),
                              "value": run_onnx(b, [a[None] for a in args])[0], "error": None}
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             out["jaxort"] = {"model": None, "bytes": None, "value": None, "error": f"{type(e).__name__}: {e}"}
         return out
 

@@ -9,7 +9,7 @@ from typing import Any
 class PyTreeDef:
     """Structure of a pytree (the nesting without the leaves). Supports equality and can be used as a dict key."""
 
-    __slots__ = ("kind", "aux", "children")
+    __slots__ = ("aux", "children", "kind")
 
     def __init__(self, kind, aux: Any = None, children=()):
         self.kind, self.aux, self.children = kind, aux, tuple(children)

@@ -33,7 +33,7 @@ def wheel(tmp_path_factory):
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
 @pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py"])
 def test_pyodide_matches_cpython(wheel, script):
-    web = subprocess.run(
+    web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
         ["node", "--experimental-wasm-jspi", str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
         capture_output=True, text=True, timeout=600,
     )

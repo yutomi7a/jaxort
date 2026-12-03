@@ -10,7 +10,7 @@ from . import _trace as _t
 from ._trace import T
 from ._tree import tree_flatten, tree_leaves, tree_map
 
-__all__ = ["scan", "fori_loop", "while_loop", "cond", "switch", "map", "select", "stop_gradient"]
+__all__ = ["cond", "fori_loop", "map", "scan", "select", "stop_gradient", "switch", "while_loop"]
 
 
 def _ref(*trees):
@@ -88,7 +88,7 @@ def _scan_python(f, init, xs, length, reverse):
     carry, ys = init, []
     order = range(length - 1, -1, -1) if reverse else range(length)
     for i in order:
-        x = tree_map(lambda a: a[i], xs) if xs is not None else None
+        x = tree_map(lambda a, i=i: a[i], xs) if xs is not None else None
         carry, y = f(carry, x)
         ys.append(y)
     if reverse:
@@ -236,35 +236,35 @@ def stop_gradient(x):
 
 # ---------------------------------------------------------------- elementwise ops and others
 
-add = lambda x, y: x + y  # noqa: E731
-sub = lambda x, y: x - y  # noqa: E731
-mul = lambda x, y: x * y  # noqa: E731
-div = lambda x, y: x / y  # noqa: E731
-rem = lambda x, y: x % y  # noqa: E731
+add = lambda x, y: x + y
+sub = lambda x, y: x - y
+mul = lambda x, y: x * y
+div = lambda x, y: x / y
+rem = lambda x, y: x % y
 neg = _t.negative
 exp, log, log1p, expm1, sqrt, tanh = _t.exp, _t.log, _t.log1p, _t.expm1, _t.sqrt, _t.tanh
 sin, cos, abs, sign, floor, ceil, round = _t.sin, _t.cos, _t.abs, _t.sign, _t.floor, _t.ceil, _t.round
 max, min, pow, square, erf = _t.maximum, _t.minimum, _t.power, _t.square, _t._erf
 logistic = _t._sigmoid
-eq = lambda x, y: x == y  # noqa: E731
-ne = lambda x, y: x != y  # noqa: E731
-lt = lambda x, y: x < y  # noqa: E731
-le = lambda x, y: x <= y  # noqa: E731
-gt = lambda x, y: x > y  # noqa: E731
-ge = lambda x, y: x >= y  # noqa: E731
-bitwise_and = lambda x, y: x & y  # noqa: E731
-bitwise_or = lambda x, y: x | y  # noqa: E731
-bitwise_xor = lambda x, y: x ^ y  # noqa: E731
-bitwise_not = lambda x: ~x  # noqa: E731
-shift_left = lambda x, y: x << y  # noqa: E731
-shift_right_logical = lambda x, y: x >> y  # noqa: E731
-reshape = lambda x, new_sizes, dimensions=None: _t.reshape(x, new_sizes)  # noqa: E731
-transpose = lambda x, permutation: _t.permute_dims(x, permutation)  # noqa: E731
+eq = lambda x, y: x == y
+ne = lambda x, y: x != y
+lt = lambda x, y: x < y
+le = lambda x, y: x <= y
+gt = lambda x, y: x > y
+ge = lambda x, y: x >= y
+bitwise_and = lambda x, y: x & y
+bitwise_or = lambda x, y: x | y
+bitwise_xor = lambda x, y: x ^ y
+bitwise_not = lambda x: ~x
+shift_left = lambda x, y: x << y
+shift_right_logical = lambda x, y: x >> y
+reshape = lambda x, new_sizes, dimensions=None: _t.reshape(x, new_sizes)
+transpose = lambda x, permutation: _t.permute_dims(x, permutation)
 expand_dims = _t.expand_dims
-squeeze = lambda x, dimensions: _t.squeeze(x, tuple(dimensions))  # noqa: E731
-concatenate = lambda operands, dimension: _t.concatenate(operands, dimension)  # noqa: E731
+squeeze = lambda x, dimensions: _t.squeeze(x, tuple(dimensions))
+concatenate = lambda operands, dimension: _t.concatenate(operands, dimension)
 dot = _t.dot
-cumsum = lambda x, axis=0, reverse=False: _cumsum(x, axis, reverse)  # noqa: E731
+cumsum = lambda x, axis=0, reverse=False: _cumsum(x, axis, reverse)
 
 
 def _cumsum(x, axis, reverse):
@@ -284,7 +284,7 @@ def integer_pow(x, y):
     return _t.ones_like(x) if out is None else out
 
 
-def clamp(min, x, max):  # noqa: A002
+def clamp(min, x, max):
     return _t.clip(x, min, max)
 
 
