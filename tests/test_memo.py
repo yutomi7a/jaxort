@@ -1,6 +1,5 @@
 """Run real memo-lang on top of jaxort and compare with hand-computed values."""
 import importlib
-import pathlib
 import sys
 import textwrap
 

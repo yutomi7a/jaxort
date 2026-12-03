@@ -1,5 +1,11 @@
 """Stand-in for `jax.scipy.special`. Functions not defined here fall back to SciPy (not usable on traced values)."""
-from .._trace import _anyT, _c, _erf as erf, _logsumexp as logsumexp, _sigmoid as expit, _xlogy as xlogy  # noqa: F401
+from .._trace import _anyT, _c
+from .._trace import _erf as erf
+from .._trace import _logsumexp as logsumexp
+from .._trace import _sigmoid as expit
+from .._trace import _xlogy as xlogy
+
+__all__ = ["erf", "expit", "logsumexp", "xlogy"]
 
 
 def __getattr__(name):

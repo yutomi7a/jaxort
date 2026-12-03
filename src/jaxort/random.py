@@ -14,11 +14,31 @@ from collections.abc import Sequence
 import numpy as np
 
 from . import _trace as _t
-from ._trace import T, U32, F32, I32
+from ._trace import F32, I32, U32, T
 
-__all__ = ["PRNGKey", "key", "key_data", "wrap_key_data", "split", "fold_in", "bits", "uniform", "normal",
-           "bernoulli", "categorical", "gumbel", "randint", "exponential", "choice", "laplace", "logistic",
-           "cauchy", "rademacher", "multivariate_normal", "truncated_normal"]
+__all__ = [
+    "PRNGKey",
+    "bernoulli",
+    "bits",
+    "categorical",
+    "cauchy",
+    "choice",
+    "exponential",
+    "fold_in",
+    "gumbel",
+    "key",
+    "key_data",
+    "laplace",
+    "logistic",
+    "multivariate_normal",
+    "normal",
+    "rademacher",
+    "randint",
+    "split",
+    "truncated_normal",
+    "uniform",
+    "wrap_key_data",
+]
 
 # A uint32 array that is either traced (recorded into the ONNX graph) or concrete (NumPy).
 U32Array = T | np.ndarray
@@ -343,7 +363,8 @@ def randint(key, shape, minval, maxval, dtype=None):
     if dtype is not None and np.dtype(dtype).kind not in "iu":
         raise TypeError("the dtype of randint must be an integer type")
     shape = _shape(shape)
-    k1, k2 = (lambda ks: (ks[0], ks[1]))(split(key))
+    ks = split(key)
+    k1, k2 = ks[0], ks[1]
     higher, lower = _bits32(k1, shape), _bits32(k2, shape)
     minval = _t.array(minval, dtype=np.int32) if isinstance(minval, T) else np.asarray(np.clip(minval, -2**31, 2**31 - 1), np.int32)
     maxval = _t.array(maxval, dtype=np.int32) if isinstance(maxval, T) else np.asarray(np.clip(maxval, -2**31, 2**31 - 1), np.int32)

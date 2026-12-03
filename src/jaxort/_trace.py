@@ -960,7 +960,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
         (sess, _, _), _ = prepare(args)
         return None if sess is None else sess.data
 
-    setattr(wrapped, "export_onnx", export_onnx)
+    wrapped.export_onnx = export_onnx  # type: ignore[attr-defined]
     return wrapped
 
 
@@ -1059,7 +1059,7 @@ def _loop(n_iter, carries, body, while_cond=None):
         out_names = [_G.op("Identity", [x.name]) for x in outs + ys]
     finally:
         _G = parent
-    vi = lambda name, x: (name, _ONNX_T[x.dtype], ["B", *x.shape])  # noqa: E731
+    vi = lambda name, x: (name, _ONNX_T[x.dtype], ["B", *x.shape])
     sub = _onnx.SubGraph(
         g.nodes,
         [(iname, _onnx.INT64, []), (cname, _onnx.BOOL, [])] + [vi(c.name, c) for c in cars],

@@ -5,10 +5,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import onnxruntime as ort
+from _common import op_types, raw_key, session
 from jax import lax
 from jax2onnx import to_onnx
-
-from _common import op_types, raw_key, session
 
 ROT = ((13, 15, 26, 6), (17, 29, 16, 24))
 SPEC = [jax.ShapeDtypeStruct((2,), jnp.uint32)]
@@ -86,7 +85,7 @@ def check_bitcast_uniform():
             sess, name = session(to_onnx(uniform_jax_style, SPEC, opset=opset).SerializeToString())
             match = np.array_equal(sess.run(None, {name: k})[0], want)
             print("bitcast uniform opset", opset, "OK, match:", match)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print("bitcast uniform opset", opset, "FAILED:", type(e).__name__, str(e)[:160])
 
 

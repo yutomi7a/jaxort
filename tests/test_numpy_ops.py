@@ -61,7 +61,7 @@ def test_int_dtype_and_python_scalars():
 
 
 def test_session_cache():
-    f = lambda x: jnp.exp(x) + A  # noqa: E731
+    f = lambda x: jnp.exp(x) + A
     before = jaxort.STATS["sessions"]
     for _ in range(3):
         jaxort.vmap(f)(np.array([1.0, 2.0], dtype=np.float32))

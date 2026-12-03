@@ -87,7 +87,7 @@ def _attribute(name, value):
     if isinstance(value, SubGraph):
         g = graph(value.nodes, [], value.inputs, value.outputs, value.name)
         return out + _bytes(6, g) + _int(20, _A_GRAPH)
-    if isinstance(value, bool) or isinstance(value, (int, np.integer)):
+    if isinstance(value, (bool, int, np.integer)):
         return out + _int(3, value) + _int(20, _A_INT)
     if isinstance(value, (float, np.floating)):
         return out + _float(2, value) + _int(20, _A_FLOAT)

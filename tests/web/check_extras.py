@@ -5,10 +5,9 @@ Checks that uint32 ops (random), Loop (lax loops) and ScatterElements (grad) wor
 import json
 import sys
 
-import numpy
-
 import jax
 import jax.numpy as jnp
+import numpy
 
 sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 R, L = jax.random, jax.lax

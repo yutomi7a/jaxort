@@ -4,9 +4,8 @@ import importlib.metadata as md
 import jax
 import jax.numpy as jnp
 import onnxruntime as ort
-from jax2onnx import to_onnx
-
 from _common import fmt, op_types, raw_key, session
+from jax2onnx import to_onnx
 
 
 def main():

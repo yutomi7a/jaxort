@@ -2,15 +2,14 @@
 import json
 import sys
 
-import numpy
-
 import jax
 import jax.numpy as jnp
+import numpy
 
 sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 
 # same model as tests/test_memo.py
-from rsa_model import L0, L1, S1  # noqa: E402
+from rsa_model import L0, L1, S1
 
 res = {
     "L0": L0(),

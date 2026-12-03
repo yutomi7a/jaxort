@@ -1,6 +1,6 @@
 """Stand-in for `jax.nn`."""
 from . import _trace as _t
-from ._trace import _logsumexp as logsumexp  # noqa: F401
+from ._trace import _logsumexp as logsumexp
 from ._trace import _sigmoid as sigmoid  # noqa: F401
 
 
