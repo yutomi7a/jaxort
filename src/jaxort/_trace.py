@@ -263,8 +263,10 @@ def _is_integer(value):
 
 def _floordiv(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
-        quotient = _binary("Div", lhs, rhs)  # truncates toward zero; memo only uses non-negative indices
-        return quotient
+        quotient = _binary("Div", lhs, rhs)  # truncates toward zero, so step down where the signs differ and it is inexact
+        inexact = _binary("Sub", lhs, _binary("Mul", quotient, rhs)) != 0
+        signs_differ = less(lhs, 0) != less(rhs, 0)
+        return _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), quotient.dtype))
     return floor(_binary("Div", lhs, rhs, force=F32))
 
 
@@ -518,7 +520,9 @@ def where(c, a, b):
             return _pad(_cast(operand, dtype), len(shape)).name
         return _graph.const(np.asarray(operand), dtype)
 
-    return Traced(_graph.op("Where", [as_input(c, BOOL), as_input(a, dtype), as_input(b, dtype)]), shape, dtype)
+    select_dtype = I32 if dtype == BOOL else dtype  # onnxruntime has no Where kernel for booleans
+    output = _graph.op("Where", [as_input(c, BOOL), as_input(a, select_dtype), as_input(b, select_dtype)])
+    return _cast(Traced(output, shape, select_dtype), dtype)
 
 
 def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
@@ -751,6 +755,338 @@ def shape(x):
 
 def errstate(**kwargs):
     return np.errstate(**kwargs)
+
+
+# ---------------------------------------------------------------- function forms of operators
+
+def _binary_function(numpy_func, traced_func):
+    def function(x1, x2):
+        if _first_traced(x1, x2) is None:
+            return _as_constant(numpy_func(x1, x2))
+        return traced_func(x1, x2)
+    function.__name__ = numpy_func.__name__
+    return function
+
+
+def _onnx_binary(op_type, **options):
+    return lambda lhs, rhs: _binary(op_type, lhs, rhs, **options)
+
+
+add = _binary_function(np.add, _onnx_binary("Add"))
+subtract = _binary_function(np.subtract, _onnx_binary("Sub"))
+multiply = _binary_function(np.multiply, _onnx_binary("Mul"))
+divide = true_divide = _binary_function(np.divide, _onnx_binary("Div", force=F32))
+floor_divide = _binary_function(np.floor_divide, _floordiv)
+mod = remainder = _binary_function(np.mod, _mod)
+pow = float_power = power
+equal = _binary_function(np.equal, _onnx_binary("Equal", output_dtype=BOOL))
+not_equal = _binary_function(np.not_equal, lambda lhs, rhs: logical_not(equal(lhs, rhs)))
+less = _binary_function(np.less, _onnx_binary("Less", output_dtype=BOOL))
+less_equal = _binary_function(np.less_equal, _onnx_binary("LessOrEqual", output_dtype=BOOL))
+greater = _binary_function(np.greater, _onnx_binary("Greater", output_dtype=BOOL))
+greater_equal = _binary_function(np.greater_equal, _onnx_binary("GreaterOrEqual", output_dtype=BOOL))
+logical_and = _binary_function(np.logical_and, _onnx_binary("And", force=BOOL))
+logical_or = _binary_function(np.logical_or, _onnx_binary("Or", force=BOOL))
+logical_xor = _binary_function(np.logical_xor, _onnx_binary("Xor", force=BOOL))
+bitwise_and = _binary_function(np.bitwise_and, functools.partial(_bitwise, "And"))
+bitwise_or = _binary_function(np.bitwise_or, functools.partial(_bitwise, "Or"))
+bitwise_xor = _binary_function(np.bitwise_xor, functools.partial(_bitwise, "Xor"))
+left_shift = _binary_function(np.left_shift, functools.partial(_shift, direction="LEFT"))
+right_shift = _binary_function(np.right_shift, functools.partial(_shift, direction="RIGHT"))
+absolute = abs
+
+
+def invert(x):
+    return ~x if isinstance(x, Traced) else _as_constant(np.invert(x))
+
+
+bitwise_not = bitwise_invert = invert
+
+
+def positive(x):
+    return x if isinstance(x, Traced) else _as_constant(np.positive(x))
+
+
+# ---------------------------------------------------------------- common array operations
+
+def isnan(x):
+    if not isinstance(x, Traced):
+        return _as_constant(np.isnan(x))
+    return Traced(_graph.op("IsNaN", [_cast(x, F32).name]), x.shape, BOOL)
+
+
+def isinf(x):
+    if not isinstance(x, Traced):
+        return _as_constant(np.isinf(x))
+    return Traced(_graph.op("IsInf", [_cast(x, F32).name]), x.shape, BOOL)
+
+
+def isfinite(x):
+    if not isinstance(x, Traced):
+        return _as_constant(np.isfinite(x))
+    return ~(isnan(x) | isinf(x))
+
+
+def prod(a, axis=None, dtype=None, out=None, keepdims=False):
+    if not isinstance(a, Traced):
+        return _as_constant(np.prod(a, axis=axis, dtype=dtype, keepdims=keepdims))
+    if dtype is not None:
+        a = a.astype(dtype)
+    result = _reduce("ReduceProd", a, axis, keepdims)
+    return result if dtype is None else result.astype(dtype)
+
+
+def full(shape, fill_value, dtype=None):
+    shape = tuple(shape) if np.iterable(shape) else (shape,)
+    if not _contains_traced(fill_value):
+        return array(np.full(shape, fill_value, dtype))
+    return broadcast_to(array(fill_value, dtype), shape)
+
+
+def full_like(a, fill_value, dtype=None, shape=None):
+    template = a if isinstance(a, Traced) else _as_constant(a)
+    return full(template.shape if shape is None else shape, fill_value, dtype or template.dtype)
+
+
+def linspace(start, stop, num=50, endpoint=True, retstep=False, dtype=None, axis=0):
+    if not (_contains_traced(start) or _contains_traced(stop)):
+        result = np.linspace(start, stop, num, endpoint=endpoint, retstep=retstep, dtype=dtype, axis=axis)
+        return (_as_constant(result[0]), _as_constant(result[1])) if retstep else _as_constant(result)
+    start, stop = broadcast_arrays(array(start), array(stop))
+    num = int(num)
+    divisor = num - 1 if endpoint else num
+    new_ndim = ndim(start) + 1
+    fraction_shape = [1] * new_ndim
+    fraction_shape[axis % new_ndim] = num
+    fraction = (np.arange(num, dtype=np.float32) / np.float32(builtins.max(divisor, 1))).reshape(fraction_shape)
+    result = expand_dims(start, axis) * (1 - fraction) + expand_dims(stop, axis) * fraction
+    if dtype is not None:
+        if _canonical_dtype(dtype).kind != "f":
+            result = floor(result)
+        result = result.astype(dtype)
+    if not retstep:
+        return result
+    return result, (stop - start) / divisor if divisor > 0 else _as_constant(np.nan)
+
+
+def ravel(a, order="C"):
+    if not isinstance(a, Traced):
+        return _as_constant(np.ravel(a, order))
+    if order != "C":
+        raise NotImplementedError("jnp.ravel on a traced value only supports order='C'")
+    return reshape(a, (-1,))
+
+
+def _take_constant(value, indices, axis):
+    """Gather along a logical axis of a traced value with constant, in-range indices."""
+    indices = np.asarray(indices)
+    dim = axis % value.ndim
+    output = _graph.op("Gather", [value.name, _graph.const(indices, I64)], axis=dim + 1)
+    return Traced(output, value.shape[:dim] + indices.shape + value.shape[dim + 1:], value.dtype)
+
+
+def _take_traced(value, indices, axis):
+    """Like _take_constant, but the indices are traced (they differ between batch elements, hence GatherElements)."""
+    dim = axis % value.ndim
+    prefix, size, suffix = value.shape[:dim], value.shape[dim], value.shape[dim + 1:]
+    num_indices, num_before, num_after = (int(np.prod(dims)) for dims in (indices.shape, prefix, suffix))
+    data = reshape(value, (num_before, size, num_after))
+    repeated = broadcast_to(reshape(indices, (1, num_indices, 1)), (num_before, num_indices, num_after))
+    output = _graph.op("GatherElements", [data.name, _cast(repeated, I64).name], axis=2)
+    gathered = Traced(output, (num_before, num_indices, num_after), value.dtype)
+    return reshape(gathered, prefix + indices.shape + suffix)
+
+
+def _default_fill(dtype):
+    if dtype.kind == "f":
+        return np.nan
+    if dtype.kind == "b":
+        return True
+    return np.iinfo(dtype).min if dtype.kind == "i" else np.iinfo(dtype).max
+
+
+def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indices_are_sorted=False, fill_value=None):
+    """As in JAX, the default mode fills out-of-bounds positions (NaN for floats) instead of raising."""
+    mode = mode or "fill"
+    if mode not in ("fill", "clip", "wrap"):
+        raise ValueError(f"jnp.take: unknown mode {mode!r}")
+    batch_ref = _first_traced(a, indices)
+    a, indices = array(a), array(indices)
+    if axis is None:
+        a, axis = ravel(a), 0
+    dim = axis % a.ndim
+    size = a.shape[dim]
+    invalid = None
+    if mode == "wrap":
+        indices = mod(indices, size)
+    else:
+        if mode == "fill":
+            indices = where(less(indices, 0), add(indices, size), indices)
+            invalid = logical_or(less(indices, 0), greater_equal(indices, size))
+        indices = clip(indices, 0, size - 1)
+    if isinstance(indices, Traced):
+        value = a if isinstance(a, Traced) else _batch_const(a, batch_ref)
+        result = _take_traced(value, indices, dim)
+    elif isinstance(a, Traced):
+        result = _take_constant(a, indices, dim)
+    else:
+        result = _as_constant(np.take(np.asarray(a), np.asarray(indices), axis=dim))
+    if invalid is None or (not isinstance(invalid, Traced) and not np.any(invalid)):
+        return result
+    invalid = reshape(invalid, (1,) * dim + shape(invalid) + (1,) * (a.ndim - dim - 1))
+    fill = np.asarray(_default_fill(a.dtype) if fill_value is None else fill_value, a.dtype)
+    return where(invalid, fill, result)
+
+
+def flip(m, axis=None):
+    if not isinstance(m, Traced):
+        return _as_constant(np.flip(m, axis))
+    for dim in _normalize_axes(m, axis):
+        m = _take_constant(m, np.arange(m.shape[dim])[::-1], dim)
+    return m
+
+
+def roll(a, shift, axis=None):
+    if _first_traced(a) is None and not _contains_traced(shift):
+        return _as_constant(np.roll(a, shift, axis))
+    original_shape = shape(a)
+    value = a if isinstance(a, Traced) else _batch_const(array(a), _first_traced(shift))
+    if axis is None:
+        value, axis = ravel(value), 0
+    shifts = shift if isinstance(shift, (tuple, list)) else [shift]
+    axes = axis if isinstance(axis, (tuple, list)) else [axis]
+    count = builtins.max(len(shifts), len(axes))
+    shifts, axes = list(shifts) * (count // len(shifts)), list(axes) * (count // len(axes))
+    for amount, dim in zip(shifts, axes):
+        size = value.shape[dim]
+        if size == 0:
+            continue
+        if isinstance(amount, Traced):
+            value = _take_traced(value, mod(subtract(np.arange(size), amount), size), dim)
+        else:
+            value = _take_constant(value, np.roll(np.arange(size), amount), dim)
+    return reshape(value, original_shape)
+
+
+def repeat(a, repeats, axis=None, *, total_repeat_length=None):
+    if _contains_traced(repeats):
+        raise NotImplementedError("jnp.repeat: traced repeats are not supported yet")
+    a = array(a)
+    if axis is None:
+        a, axis = ravel(a), 0
+    indices = np.repeat(np.arange(a.shape[axis]), repeats)
+    if total_repeat_length is not None:  # truncate, or pad by repeating the last value
+        indices = indices[:total_repeat_length]
+        indices = np.pad(indices, (0, total_repeat_length - len(indices)), mode="edge")
+    if not isinstance(a, Traced):
+        return _as_constant(np.take(np.asarray(a), indices, axis=axis))
+    return _take_constant(a, indices, axis)
+
+
+def tile(A, reps):
+    if not isinstance(A, Traced):
+        return _as_constant(np.tile(A, reps))
+    reps = tuple(reps) if np.iterable(reps) else (reps,)
+    new_ndim = builtins.max(A.ndim, len(reps))
+    reps = (1,) * (new_ndim - len(reps)) + reps
+    result = reshape(A, (1,) * (new_ndim - A.ndim) + A.shape)
+    for dim, count in enumerate(reps):
+        if count != 1:
+            result = _take_constant(result, np.tile(np.arange(result.shape[dim]), count), dim)
+    return result
+
+
+def split(ary, indices_or_sections, axis=0):
+    if not isinstance(ary, Traced):
+        return [_as_constant(part) for part in np.split(np.asarray(ary), indices_or_sections, axis)]
+    parts = np.split(np.arange(ary.shape[axis]), indices_or_sections)
+    return [_take_constant(ary, part, axis) for part in parts]
+
+
+_PAD_INDEX_MODES = ("edge", "reflect", "symmetric", "wrap")
+
+
+def pad(array, pad_width, mode="constant", **kwargs):
+    if not isinstance(array, Traced):
+        return _as_constant(np.pad(np.asarray(array), pad_width, mode, **kwargs))
+    allowed = {"constant_values"} if mode == "constant" else set()
+    if mode not in ("constant",) + _PAD_INDEX_MODES or set(kwargs) - allowed:
+        raise NotImplementedError(f"jnp.pad on a traced value does not support mode={mode!r} with {sorted(kwargs)}")
+    widths = np.broadcast_to(pad_width, (array.ndim, 2))
+    constant_values = kwargs.get("constant_values", 0)
+    if _contains_traced(constant_values):
+        raise NotImplementedError("jnp.pad: traced constant_values are not supported yet")
+    fills = np.broadcast_to(constant_values, (array.ndim, 2))
+    result = array
+    for dim, (before, after) in enumerate(widths):
+        if before == 0 and after == 0:
+            continue
+        if mode == "constant":
+            parts = [
+                np.full(result.shape[:dim] + (int(width),) + result.shape[dim + 1:], fill).astype(result.dtype)
+                for width, fill in zip((before, after), fills[dim])
+            ]
+            result = concatenate([parts[0], result, parts[1]], axis=dim)
+        else:
+            result = _take_constant(result, np.pad(np.arange(result.shape[dim]), (before, after), mode), dim)
+    return result
+
+
+def diag(v, k=0):
+    if not isinstance(v, Traced):
+        return _as_constant(np.diag(v, k))
+    if v.ndim == 2:
+        return diagonal(v, k)
+    if v.ndim != 1:
+        raise ValueError("jnp.diag requires a 1-D or 2-D array")
+    length = v.shape[0]
+    indices = np.diag(np.arange(1, length + 1), k) - 1
+    indices[indices < 0] = length  # off-diagonal positions read the appended zero
+    return _take_constant(concatenate([v, np.zeros(1, v.dtype)]), indices, 0)
+
+
+def _triangle(m, numpy_func, k):
+    if ndim(m) < 2:
+        raise ValueError(f"jnp.{numpy_func.__name__} requires an array that is at least 2-D")
+    if not isinstance(m, Traced):
+        return _as_constant(numpy_func(m, k))
+    mask = numpy_func(np.ones(m.shape[-2:], bool), k)
+    return where(mask, m, np.zeros((), m.dtype))
+
+
+def tril(m, k=0):
+    return _triangle(m, np.tril, k)
+
+
+def triu(m, k=0):
+    return _triangle(m, np.triu, k)
+
+
+def diff(a, n=1, axis=-1, prepend=None, append=None):
+    if n < 0:
+        raise ValueError("jnp.diff: order must be non-negative")
+    if n == 0:
+        return array(a)
+    a = array(a)
+    dim = axis % a.ndim
+    parts = []
+    for part in (prepend, a, append):
+        if part is None:
+            continue
+        part = array(part)
+        if part.ndim == 0:
+            part = broadcast_to(part, a.shape[:dim] + (1,) + a.shape[dim + 1:])
+        parts.append(part)
+    if len(parts) > 1:
+        a = concatenate(parts, axis=dim)
+    if not isinstance(a, Traced):
+        return _as_constant(np.diff(np.asarray(a), n, dim))
+    for _ in range(n):
+        size = a.shape[dim]
+        upper = _take_constant(a, np.arange(1, size), dim)
+        lower = _take_constant(a, np.arange(builtins.max(size - 1, 0)), dim)
+        a = upper != lower if a.dtype == BOOL else upper - lower
+    return a
 
 
 float32, int32, int64, bool_, uint32 = np.float32, np.int32, np.int64, np.bool_, np.uint32

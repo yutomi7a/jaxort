@@ -1,0 +1,142 @@
+"""Function forms of operators and common array operations, compared against real JAX under jit, vmap and grad."""
+import numpy as np
+import pytest
+from _compare import assert_tree_close
+
+import jaxort
+import jaxort.numpy as jnp
+
+jax = pytest.importorskip("jax")
+
+FLOATS = np.array([[0.5, -1.5, 2.0], [3.0, 0.25, -2.0]], dtype=np.float32)
+OTHER = np.array([[1.5, 2.0, -0.5], [3.0, -4.0, 0.75]], dtype=np.float32)
+INTS = np.array([-7, -6, -1, 0, 5, 7], dtype=np.int32)
+DIVISORS = np.array([2, -3, 4, -5, -2, 7], dtype=np.int32)
+SPECIAL = np.array([np.nan, np.inf, -np.inf, 0.0], dtype=np.float32)
+
+BINARY_FLOAT = ["add", "subtract", "multiply", "divide", "true_divide", "floor_divide", "mod", "remainder", "equal",
+                "not_equal", "less", "less_equal", "greater", "greater_equal", "logical_and", "logical_or", "logical_xor"]
+BINARY_INT = BINARY_FLOAT + ["bitwise_and", "bitwise_or", "bitwise_xor"]
+
+# name -> (function of (jnp module, value), input)
+CASES = {
+    "pow": (lambda np_, x: np_.pow(np_.absolute(x), 1.5) + np_.float_power(2.0, x), FLOATS),
+    "unary": (lambda np_, x: (np_.positive(x), np_.absolute(x)), FLOATS),
+    "invert": (lambda np_, x: (np_.invert(x), np_.bitwise_not(x > 0)), INTS),
+    "classify": (lambda np_, x: (np_.isnan(x), np_.isinf(x), np_.isfinite(x)), SPECIAL),
+    "prod": (lambda np_, x: (np_.prod(x), np_.prod(x, axis=0), np_.prod(x, axis=1, keepdims=True)), FLOATS),
+    "full": (lambda np_, x: (np_.full((2, 3), x[0]), np_.full(3, x[0, 0]), np_.full_like(x, 7)), FLOATS),
+    "linspace": (lambda np_, x: (np_.linspace(x[0, 0], 4.0, 5), np_.linspace(x[0], x[1], 4, axis=1),
+                                 np_.linspace(0.0, x[1, 0], 4, endpoint=False), np_.linspace(x[0, 0], 1.0, 1),
+                                 np_.linspace(x[0, 0], 4.0, 5, retstep=True)), FLOATS),
+    "ravel": (lambda np_, x: np_.ravel(x), FLOATS),
+    "flip": (lambda np_, x: (np_.flip(x), np_.flip(x, 1)), FLOATS),
+    "roll": (lambda np_, x: (np_.roll(x, 2), np_.roll(x, -1, axis=1), np_.roll(x, (1, 2), axis=(0, 1))), FLOATS),
+    "repeat": (lambda np_, x: (np_.repeat(x, 2), np_.repeat(x, np.array([1, 0, 2]), axis=1),
+                               np_.repeat(x, 2, total_repeat_length=15)), FLOATS),
+    "tile": (lambda np_, x: (np_.tile(x, 2), np_.tile(x, (2, 1, 3))), FLOATS),
+    "split": (lambda np_, x: (np_.split(x, 3, axis=1), np_.split(x, [1], axis=0)), FLOATS),
+    "take": (lambda np_, x: (np_.take(x, np.array([0, 5, -1])), np_.take(x, np.array([[2, 0]]), axis=1),
+                             np_.take(x, 1, axis=0)), FLOATS),
+    "take_out_of_bounds": (lambda np_, x: tuple(np_.take(x, np.array([-4, 1, 3]), axis=1, mode=mode)
+                                                for mode in (None, "clip", "wrap")), FLOATS),
+    "pad": (lambda np_, x: (np_.pad(x, 1), np_.pad(x, ((1, 0), (0, 2)), constant_values=3), np_.pad(x, 1, mode="edge"),
+                            np_.pad(x, 1, mode="reflect"), np_.pad(x, 1, mode="symmetric"), np_.pad(x, 2, mode="wrap")), FLOATS),
+    "diag": (lambda np_, x: (np_.diag(x), np_.diag(x, 1), np_.diag(x[0]), np_.diag(x[0], -2)), FLOATS),
+    "triangle": (lambda np_, x: (np_.tril(x), np_.triu(x, 1), np_.triu(x > 0)), FLOATS),
+    "diff": (lambda np_, x: (np_.diff(x), np_.diff(x, n=2), np_.diff(x, axis=0), np_.diff(x, prepend=0, append=x[:, :1])), FLOATS),
+}
+
+
+def check(name_or_func, value):
+    """Compare concrete, jit and vmap results with JAX."""
+    func = name_or_func
+    values = np.stack([value, value[::-1]])
+    expected = func(jax.numpy, value)
+    assert_tree_close(func(jnp, value), expected)
+    assert_tree_close(jaxort.jit(lambda x: func(jnp, x))(value), expected)
+    assert_tree_close(jaxort.vmap(lambda x: func(jnp, x))(values), jax.vmap(lambda x: func(jax.numpy, x))(values))
+
+
+@pytest.mark.parametrize("name", BINARY_FLOAT)
+def test_binary_float(name):
+    check(lambda np_, x: getattr(np_, name)(x, OTHER), FLOATS)
+    check(lambda np_, x: getattr(np_, name)(2.0, x), FLOATS)
+
+
+@pytest.mark.parametrize("name", BINARY_INT)
+def test_binary_int(name):
+    check(lambda np_, x: getattr(np_, name)(x, DIVISORS), INTS)
+
+
+def test_floor_divide_operator_rounds_down():
+    got = jaxort.jit(lambda x: (x // DIVISORS, x // -2, 7 // (x * 2 + 1)))(INTS)
+    assert_tree_close(got, (INTS // DIVISORS, INTS // -2, 7 // (INTS * 2 + 1)), exact=True)
+
+
+def test_bool_where():
+    check(lambda np_, x: np_.where(x > 0, x > 1, x < -1), FLOATS)
+
+
+def test_shifts():
+    keys = np.array([1, 2, 1024], dtype=np.uint32)
+    check(lambda np_, x: (np_.left_shift(x, np.uint32(3)), np_.right_shift(x, np.uint32(1))), keys)
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_array_op(name):
+    check(*CASES[name])
+
+
+def test_traced_indices_and_shift():
+    func = lambda np_, x, index: (np_.take(x, index, axis=1), np_.take(x, index), np_.take(FLOATS, index, axis=1),
+                                  np_.roll(x, index[0], axis=1), np_.roll(x, index[1]))
+    indices = np.array([[2, 0], [-1, 9]], dtype=np.int32)
+    values = np.stack([FLOATS, OTHER])
+    for value, index in zip(values, indices):
+        assert_tree_close(jaxort.jit(lambda x, i: func(jnp, x, i))(value, index), func(jax.numpy, value, index))
+    assert_tree_close(jaxort.vmap(lambda x, i: func(jnp, x, i))(values, indices),
+                      jax.vmap(lambda x, i: func(jax.numpy, x, i))(values, indices))
+
+
+GRAD_CASES = {
+    name: CASES[name][0]
+    for name in ("pow", "prod", "full", "linspace", "ravel", "flip", "roll", "repeat", "tile", "split", "take",
+                 "take_out_of_bounds", "pad", "diag", "diff")
+}
+GRAD_CASES["triangle"] = lambda np_, x: (np_.tril(x), np_.triu(x, 1))
+GRAD_CASES["operators"] = lambda np_, x: (np_.add(x, OTHER), np_.subtract(OTHER, x), np_.multiply(x, x), np_.divide(OTHER, x),
+                                          np_.mod(x, OTHER), np_.floor_divide(x, OTHER) * x)
+GRAD_CASES["take_traced"] = lambda np_, x: np_.take(x, np_.argmax(x, axis=1), axis=1)
+GRAD_CASES["roll_traced"] = lambda np_, x: np_.roll(x, np_.argmax(x))
+
+
+def scalar_loss(np_, func, x):
+    """Weighted sum of squares over every output, so that positions matter."""
+    total = 0.0
+    for leaf in jax.tree_util.tree_leaves(func(np_, x)):
+        weights = np.arange(1, leaf.size + 1, dtype=np.float32).reshape(leaf.shape) / 10
+        total = total + np_.sum(leaf * leaf * weights)
+    return total
+
+
+@pytest.mark.parametrize("name", sorted(GRAD_CASES))
+def test_grad(name):
+    func = GRAD_CASES[name]
+    expected = jax.grad(lambda x: scalar_loss(jax.numpy, func, x))(FLOATS)
+    assert_tree_close(jaxort.grad(lambda x: scalar_loss(jnp, func, x))(FLOATS), expected, tol=1e-4)
+
+
+@pytest.mark.parametrize("zeros", [0, 1, 2])
+def test_prod_grad_and_hessian_with_zeros(zeros):
+    value = np.array([2.0, 3.0, 4.0, 5.0], dtype=np.float32)
+    value[:zeros] = 0
+    assert_tree_close(jaxort.grad(jnp.prod)(value), jax.grad(jax.numpy.prod)(value))
+    if zeros == 0:
+        assert_tree_close(jaxort.hessian(jnp.prod)(value), jax.hessian(jax.numpy.prod)(value))
+
+
+def test_take_hessian():
+    func = lambda np_, x: np_.sum(np_.take(x, np.array([0, 0, 2])) ** 3)
+    value = FLOATS[0]
+    assert_tree_close(jaxort.hessian(lambda x: func(jnp, x))(value), jax.hessian(lambda x: func(jax.numpy, x))(value))
