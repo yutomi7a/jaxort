@@ -1,6 +1,6 @@
 [project]
 name = "jaxort"
-version = "0.3.0"
+version = "0.3.1"
 description = "A stand-in for JAX that records JAX code as ONNX and runs it on onnxruntime / onnxruntime-web (Pyodide)"
 readme = "README.md"
 license = "MIT"

@@ -10,42 +10,42 @@ import jax.numpy as jnp
 import numpy
 
 sys.stderr.write(f"backend: {jax.get_backend().name}\n")
-R, L = jax.random, jax.lax
-key = R.PRNGKey(0)
+random, lax = jax.random, jax.lax
+key = random.PRNGKey(0)
 
 
-def U(q):
-    return 0.5 * (q[0] ** 2 / 4.0 + (q[1] - 0.5 * q[0] ** 2) ** 2)
+def potential(position):
+    return 0.5 * (position[0] ** 2 / 4.0 + (position[1] - 0.5 * position[0] ** 2) ** 2)
 
 
-def hmc_step(q, k):
-    k1, k2 = R.split(k)
-    p0 = R.normal(k1, q.shape)
+def hmc_step(position, key_in):
+    momentum_key, accept_key = random.split(key_in)
+    initial_momentum = random.normal(momentum_key, position.shape)
 
-    def step(i, s):
-        q, p = s
-        p = p - 0.1 * jax.grad(U)(q)
-        q = q + 0.2 * p
-        p = p - 0.1 * jax.grad(U)(q)
-        return q, p
+    def step(index, state):
+        position, momentum = state
+        momentum = momentum - 0.1 * jax.grad(potential)(position)
+        position = position + 0.2 * momentum
+        momentum = momentum - 0.1 * jax.grad(potential)(position)
+        return position, momentum
 
-    q1, p1 = L.fori_loop(0, 10, step, (q, p0))
-    h0, h1 = U(q) + 0.5 * jnp.sum(p0 ** 2), U(q1) + 0.5 * jnp.sum(p1 ** 2)
-    q = jnp.where(jnp.log(R.uniform(k2)) < h0 - h1, q1, q)
-    return q, q
+    proposed_position, proposed_momentum = lax.fori_loop(0, 10, step, (position, initial_momentum))
+    initial_energy, proposed_energy = potential(position) + 0.5 * jnp.sum(initial_momentum ** 2), potential(proposed_position) + 0.5 * jnp.sum(proposed_momentum ** 2)
+    position = jnp.where(jnp.log(random.uniform(accept_key)) < initial_energy - proposed_energy, proposed_position, position)
+    return position, position
 
 
-res = {
-    "split": R.split(key, 3),
-    "uniform": jax.jit(lambda k: R.uniform(k, (8,)))(key),
-    "normal": jax.jit(lambda k: R.normal(k, (8,)))(key),
-    "categorical": jax.jit(lambda k: R.categorical(k, jnp.log(jnp.array([0.2, 0.3, 0.5])), shape=(8,)))(key),
-    "randint": jax.jit(lambda k: R.randint(k, (8,), 0, 100))(key),
-    "scan_ys": L.scan(lambda c, x: (c * 0.5 + x, c), 0.0, jnp.arange(5.0))[1],
-    "while": L.while_loop(lambda s: s < 50.0, lambda s: s * 1.7, 1.0),
-    "grad": jax.grad(lambda x: jnp.sum(jnp.sin(x) * x[::-1] ** 2))(jnp.array([0.1, 0.5, 2.0])),
-    "hessian": jax.hessian(lambda x: jnp.sum(x ** 3))(jnp.array([1.0, 2.0])),
-    "grad_scan": jax.grad(lambda a: jnp.sum(L.scan(lambda c, x: (c * a + jnp.sin(x), c ** 2), 0.0, jnp.arange(5.0))[1]))(0.8),
-    "hmc": jax.jit(lambda k, q0: L.scan(hmc_step, q0, R.split(k, 50))[1])(key, jnp.zeros(2)),
+results = {
+    "split": random.split(key, 3),
+    "uniform": jax.jit(lambda key_in: random.uniform(key_in, (8,)))(key),
+    "normal": jax.jit(lambda key_in: random.normal(key_in, (8,)))(key),
+    "categorical": jax.jit(lambda key_in: random.categorical(key_in, jnp.log(jnp.array([0.2, 0.3, 0.5])), shape=(8,)))(key),
+    "randint": jax.jit(lambda key_in: random.randint(key_in, (8,), 0, 100))(key),
+    "scan_ys": lax.scan(lambda carry, value: (carry * 0.5 + value, carry), 0.0, jnp.arange(5.0))[1],
+    "while": lax.while_loop(lambda state: state < 50.0, lambda state: state * 1.7, 1.0),
+    "grad": jax.grad(lambda value: jnp.sum(jnp.sin(value) * value[::-1] ** 2))(jnp.array([0.1, 0.5, 2.0])),
+    "hessian": jax.hessian(lambda value: jnp.sum(value ** 3))(jnp.array([1.0, 2.0])),
+    "grad_scan": jax.grad(lambda factor: jnp.sum(lax.scan(lambda carry, value: (carry * factor + jnp.sin(value), carry ** 2), 0.0, jnp.arange(5.0))[1]))(0.8),
+    "hmc": jax.jit(lambda key_in, initial_position: lax.scan(hmc_step, initial_position, random.split(key_in, 50))[1])(key, jnp.zeros(2)),
 }
-print(json.dumps({k: numpy.asarray(v, dtype=float).round(5).tolist() for k, v in res.items()}))
+print(json.dumps({key_in: numpy.asarray(result, dtype=float).round(5).tolist() for key_in, result in results.items()}))

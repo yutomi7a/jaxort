@@ -29,7 +29,7 @@ You can also skip `install()` and write `import jaxort as jax` and `import jaxor
 ## How it works
 
 - **Tracing**: a `jit` function is traced once per combination of argument types. Computations on
-  argument-dependent values (`_trace.T`) are recorded as ONNX nodes; values that do not depend on the arguments
+  argument-dependent values (`_trace.Traced`) are recorded as ONNX nodes; values that do not depend on the arguments
   (memo's domains and constant tables) are computed eagerly with NumPy.
 - **Batch axis**: every recorded value has a leading batch axis B. A single call uses B=1, and
   `jax.vmap` folds the mapped axis into the batch axis, so N points are computed in a single run.
@@ -83,7 +83,7 @@ def leapfrog(q, p):
 
 ```python
 import micropip
-await micropip.install("jaxort-0.3.0-py3-none-any.whl")   # URL of the wheel
+await micropip.install("jaxort-0.3.1-py3-none-any.whl")   # URL of the wheel
 await micropip.install("memo-lang==1.3.3", deps=False)     # memo-lang declares a dependency on jax, hence deps=False
 import jaxort
 await jaxort.init_web()   # load onnxruntime-web (otherwise it is loaded on the first computation)

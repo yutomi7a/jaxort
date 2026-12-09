@@ -18,18 +18,18 @@ class PyTreeDef:
     def num_leaves(self):
         if self.kind == "leaf":
             return 1
-        return sum(c.num_leaves for c in self.children)
+        return sum(child.num_leaves for child in self.children)
 
     def unflatten(self, leaves):
-        it = iter(leaves)
-        out = _build(self, it)
-        rest = list(it)
-        if rest:
-            raise ValueError(f"too many leaves ({len(rest)} left over)")
-        return out
+        leaf_iter = iter(leaves)
+        tree = _build(self, leaf_iter)
+        leftover = list(leaf_iter)
+        if leftover:
+            raise ValueError(f"too many leaves ({len(leftover)} left over)")
+        return tree
 
     def _key(self):
-        return (self.kind, self.aux, tuple(c._key() for c in self.children))
+        return (self.kind, self.aux, tuple(child._key() for child in self.children))
 
     def __eq__(self, other):
         return isinstance(other, PyTreeDef) and self._key() == other._key()
@@ -44,7 +44,7 @@ class PyTreeDef:
             return "None"
         inner = ", ".join(map(repr, self.children))
         if self.kind == "dict":
-            return "{" + ", ".join(f"{k!r}: {c!r}" for k, c in zip(self.aux, self.children)) + "}"
+            return "{" + ", ".join(f"{key!r}: {child!r}" for key, child in zip(self.aux, self.children)) + "}"
         if self.kind == "list":
             return f"[{inner}]"
         return f"({inner}{',' if len(self.children) == 1 else ''})"
@@ -53,48 +53,48 @@ class PyTreeDef:
 _LEAF = PyTreeDef("leaf")
 
 
-def _is_namedtuple(x):
-    return isinstance(x, tuple) and hasattr(type(x), "_fields")
+def _is_namedtuple(value):
+    return isinstance(value, tuple) and hasattr(type(value), "_fields")
 
 
-def _flatten(x, leaves, is_leaf):
-    if is_leaf is not None and is_leaf(x):
-        leaves.append(x)
+def _flatten(node, leaves, is_leaf):
+    if is_leaf is not None and is_leaf(node):
+        leaves.append(node)
         return _LEAF
-    if x is None:
+    if node is None:
         return PyTreeDef("none")
-    if isinstance(x, tuple):
-        kind = "namedtuple" if _is_namedtuple(x) else "tuple"
-        aux = type(x) if kind == "namedtuple" else None
-        return PyTreeDef(kind, aux, [_flatten(e, leaves, is_leaf) for e in x])
-    if isinstance(x, list):
-        return PyTreeDef("list", None, [_flatten(e, leaves, is_leaf) for e in x])
-    if isinstance(x, dict):
-        keys = tuple(sorted(x))
-        return PyTreeDef("dict", keys, [_flatten(x[k], leaves, is_leaf) for k in keys])
-    leaves.append(x)
+    if isinstance(node, tuple):
+        kind = "namedtuple" if _is_namedtuple(node) else "tuple"
+        aux = type(node) if kind == "namedtuple" else None
+        return PyTreeDef(kind, aux, [_flatten(element, leaves, is_leaf) for element in node])
+    if isinstance(node, list):
+        return PyTreeDef("list", None, [_flatten(element, leaves, is_leaf) for element in node])
+    if isinstance(node, dict):
+        keys = tuple(sorted(node))
+        return PyTreeDef("dict", keys, [_flatten(node[key], leaves, is_leaf) for key in keys])
+    leaves.append(node)
     return _LEAF
 
 
-def _build(td, it):
-    if td.kind == "leaf":
-        return next(it)
-    if td.kind == "none":
+def _build(treedef, leaf_iter):
+    if treedef.kind == "leaf":
+        return next(leaf_iter)
+    if treedef.kind == "none":
         return None
-    kids = [_build(c, it) for c in td.children]
-    if td.kind == "tuple":
-        return tuple(kids)
-    if td.kind == "namedtuple":
-        return td.aux(*kids)
-    if td.kind == "list":
-        return kids
-    return dict(zip(td.aux, kids))
+    children = [_build(child, leaf_iter) for child in treedef.children]
+    if treedef.kind == "tuple":
+        return tuple(children)
+    if treedef.kind == "namedtuple":
+        return treedef.aux(*children)
+    if treedef.kind == "list":
+        return children
+    return dict(zip(treedef.aux, children))
 
 
 def tree_flatten(tree, is_leaf=None):
     leaves = []
-    td = _flatten(tree, leaves, is_leaf)
-    return leaves, td
+    treedef = _flatten(tree, leaves, is_leaf)
+    return leaves, treedef
 
 
 def tree_unflatten(treedef, leaves):
@@ -110,15 +110,15 @@ def tree_structure(tree, is_leaf=None):
 
 
 def tree_map(f, tree, *rest, is_leaf=None):
-    leaves, td = tree_flatten(tree, is_leaf)
-    others = [_flatten_like(td, r) for r in rest]
-    return td.unflatten([f(*xs) for xs in zip(leaves, *others)])
+    leaves, treedef = tree_flatten(tree, is_leaf)
+    others = [_flatten_like(treedef, other) for other in rest]
+    return treedef.unflatten([f(*args) for args in zip(leaves, *others)])
 
 
-def _flatten_like(td, tree):
-    leaves, td2 = tree_flatten(tree)
-    if td2 != td:
-        raise ValueError(f"pytree structures differ: {td} and {td2}")
+def _flatten_like(treedef, tree):
+    leaves, other_treedef = tree_flatten(tree)
+    if other_treedef != treedef:
+        raise ValueError(f"pytree structures differ: {treedef} and {other_treedef}")
     return leaves
 
 

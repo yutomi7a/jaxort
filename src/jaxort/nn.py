@@ -1,16 +1,16 @@
 """Stand-in for `jax.nn`."""
-from . import _trace as _t
+from . import _trace as core
 from ._trace import _logsumexp as logsumexp
 from ._trace import _sigmoid as sigmoid  # noqa: F401
 
 
 def relu(x):
-    return _t.maximum(x, 0.0)
+    return core.maximum(x, 0.0)
 
 
 def softplus(x):
     # compute log(1 + exp(x)) without overflow for large x
-    return _t.maximum(x, 0.0) + _t.log1p(_t.exp(-_t.abs(x)))
+    return core.maximum(x, 0.0) + core.log1p(core.exp(-core.abs(x)))
 
 
 def log_sigmoid(x):
@@ -22,4 +22,4 @@ def log_softmax(x, axis=-1):
 
 
 def softmax(x, axis=-1):
-    return _t.exp(log_softmax(x, axis))
+    return core.exp(log_softmax(x, axis))
