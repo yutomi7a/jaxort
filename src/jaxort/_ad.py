@@ -158,18 +158,43 @@ def _vjp_transpose(inputs, output, attrs, cotangent):
     return [core.permute_dims(cotangent, list(np.argsort(perm)))]
 
 
+def _scatter_add(data, indices, updates, axis):
+    """Zeros shaped like `data` with `updates` added at `indices` (the transpose of a gather). Names except `data` and `updates`."""
+    graph = _current_graph()
+    zeros = graph.op("Expand", [graph.const(np.float32(0)), graph.op("Shape", [data.name])])
+    scattered = graph.op("ScatterElements", [zeros, indices, updates.name], axis=axis, reduction="add")
+    return Traced(scattered, data.shape, F32)
+
+
 def _vjp_gather(inputs, output, attrs, cotangent):
     data = _val(inputs[0])
-    if attrs.get("axis", 0) != 1 or inputs[1] not in _current_graph().constants:
-        raise NotImplementedError("grad: this Gather (with a traced index) is not supported")
-    indices = np.asarray(_current_graph().constants[inputs[1]]).reshape(-1)
-    num_indices = indices.size
     graph = _current_graph()
-    flat_cotangent = core.reshape(cotangent, (num_indices,))
-    zeros = graph.op("Expand", [graph.const(np.float32(0)), graph.op("Shape", [data.name])])
-    batched_indices = graph.op("Expand", [graph.const(indices[None]), graph.op("Shape", [flat_cotangent.name])])
-    scattered = graph.op("ScatterElements", [zeros, batched_indices, flat_cotangent.name], axis=1, reduction="add")
-    return [Traced(scattered, data.shape, F32), None]
+    axis = attrs.get("axis", 0)
+    if axis < 1 or inputs[1] not in graph.constants:
+        raise NotImplementedError("grad: this Gather (with a traced index) is not supported")
+    indices = np.asarray(graph.constants[inputs[1]]).reshape(-1)
+    dim = axis - 1
+    flat_cotangent = core.reshape(cotangent, data.shape[:dim] + (indices.size,) + data.shape[dim + 1:])
+    index_shape = [1] * (data.ndim + 1)
+    index_shape[axis] = indices.size
+    batched_indices = graph.op("Expand", [graph.const(indices.reshape(index_shape)), graph.op("Shape", [flat_cotangent.name])])
+    return [_scatter_add(data, batched_indices, flat_cotangent, axis), None]
+
+
+def _vjp_gather_elements(inputs, output, attrs, cotangent):
+    return [_scatter_add(_val(inputs[0]), inputs[1], cotangent, attrs.get("axis", 0)), None]
+
+
+def _vjp_reduce_prod(inputs, output, attrs, cotangent):
+    """The derivative is the product of the other elements; written so that zeros do not cause 0/0."""
+    operand = _val(inputs[0])
+    axes = tuple(_reduce_axes(inputs, operand))
+    is_zero = operand == 0
+    safe = core.where(is_zero, 1.0, operand)
+    nonzero_product = core.prod(safe, axis=axes, keepdims=True)
+    zero_count = core._cast(is_zero, F32).sum(axis=axes, keepdims=True)
+    others = core.where(zero_count == 0, nonzero_product / safe, core.where((zero_count == 1) & is_zero, nonzero_product, 0.0))
+    return [_restore_axes(cotangent, list(axes), attrs.get("keepdims", 1)) * others, None]
 
 
 def _vjp_scatter(inputs, output, attrs, cotangent):
@@ -238,10 +263,10 @@ _RULES = {
     "Sin": _unary(lambda operand, result, cotangent: cotangent * core.cos(operand)),
     "Cos": _unary(lambda operand, result, cotangent: -cotangent * core.sin(operand)),
     "ReduceSum": _vjp_reduce_sum, "ReduceMax": _vjp_reduce_minmax, "ReduceMin": _vjp_reduce_minmax,
-    "ReduceLogSumExp": _vjp_logsumexp,
+    "ReduceLogSumExp": _vjp_logsumexp, "ReduceProd": _vjp_reduce_prod,
     "Reshape": _vjp_reshape, "Unsqueeze": _vjp_reshape, "Squeeze": _vjp_reshape,
     "Expand": _vjp_expand, "Transpose": _vjp_transpose,
-    "Gather": _vjp_gather, "GatherND": _vjp_gather_nd, "ScatterElements": _vjp_scatter,
+    "Gather": _vjp_gather, "GatherElements": _vjp_gather_elements, "GatherND": _vjp_gather_nd, "ScatterElements": _vjp_scatter,
     "Where": _vjp_where, "Concat": _vjp_concat, "CumSum": _vjp_cumsum,
 }
 
