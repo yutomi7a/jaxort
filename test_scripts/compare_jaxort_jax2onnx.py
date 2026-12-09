@@ -24,6 +24,9 @@
 #   - jaxort 0.3.1（JAX を使わずに Python の実行を記録して ONNX にし、onnxruntime で実行する）
 # で計算し、ONNX のノード一覧と数値結果を並べる。
 #
+# wheel は git で管理していないので、先にプロジェクトのルートで作る:
+#   uv build --wheel --out-dir test_scripts
+#
 # 実行方法（このファイルと jaxort-0.3.1-py3-none-any.whl を同じフォルダに置く）:
 #   uvx marimo edit --sandbox compare_jaxort_jax2onnx.py
 # または
