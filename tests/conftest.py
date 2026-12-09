@@ -11,5 +11,5 @@ def installed():
     jaxort.install()
     yield jaxort
     jaxort.uninstall()
-    for k in [m for m in sys.modules if m == "memo" or m.startswith("memo.")]:
-        del sys.modules[k]
+    for module_name in [name for name in sys.modules if name == "memo" or name.startswith("memo.")]:
+        del sys.modules[module_name]

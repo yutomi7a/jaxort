@@ -15,7 +15,7 @@ from ._runtime import ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # n
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = [
     "STATS",
     "Array",
@@ -74,17 +74,17 @@ def install():
     """
     global _saved
     if _saved is None:
-        _saved = {k: v for k, v in sys.modules.items() if _replaced(k)}
-    for k in [m for m in sys.modules if _replaced(m)]:
-        del sys.modules[k]
+        _saved = {module_name: module for module_name, module in sys.modules.items() if _replaced(module_name)}
+    for module_name in [name for name in sys.modules if _replaced(name)]:
+        del sys.modules[module_name]
     sys.modules.update(_ALIASES)
 
 
 def uninstall():
     """Restore the state from before `install()`."""
     global _saved
-    for k in [m for m in sys.modules if _replaced(m)]:
-        del sys.modules[k]
+    for module_name in [name for name in sys.modules if _replaced(name)]:
+        del sys.modules[module_name]
     if _saved:
         sys.modules.update(_saved)
     _saved = None

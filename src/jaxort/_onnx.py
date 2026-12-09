@@ -31,25 +31,25 @@ _A_FLOAT, _A_INT, _A_STRING, _A_GRAPH, _A_FLOATS, _A_INTS = 1, 2, 3, 5, 6, 7
 # ---------------------------------------------------------------- protobuf encoding
 
 
-def _varint(n):
-    n &= (1 << 64) - 1  # negative int64 values are 10 bytes in two's complement
-    out = bytearray()
+def _varint(value):
+    value &= (1 << 64) - 1  # negative int64 values are 10 bytes in two's complement
+    encoded = bytearray()
     while True:
-        b = n & 0x7F
-        n >>= 7
-        if n:
-            out.append(b | 0x80)
+        low_bits = value & 0x7F
+        value >>= 7
+        if value:
+            encoded.append(low_bits | 0x80)
         else:
-            out.append(b)
-            return bytes(out)
+            encoded.append(low_bits)
+            return bytes(encoded)
 
 
-def _key(field, wire):
-    return _varint((field << 3) | wire)
+def _key(field, wire_type):
+    return _varint((field << 3) | wire_type)
 
 
-def _int(field, n):
-    return _key(field, 0) + _varint(int(n))
+def _int(field, value):
+    return _key(field, 0) + _varint(int(value))
 
 
 def _bytes(field, data):
@@ -58,21 +58,21 @@ def _bytes(field, data):
     return _key(field, 2) + _varint(len(data)) + data
 
 
-def _float(field, x):
-    return _key(field, 5) + struct.pack("<f", float(x))
+def _float(field, value):
+    return _key(field, 5) + struct.pack("<f", float(value))
 
 
 # ---------------------------------------------------------------- ONNX messages
 
 
-def tensor(name, arr):
+def tensor(name, array):
     """TensorProto (a constant). Values go into raw_data in little-endian order."""
-    arr = np.array(arr, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
-    dt = DTYPE_TO_ONNX[arr.dtype]
-    out = b"".join(_int(1, d) for d in arr.shape)
-    out += _int(2, dt) + _bytes(8, name)
-    out += _bytes(9, arr.astype(arr.dtype.newbyteorder("<"), copy=False).tobytes())
-    return out
+    array = np.array(array, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
+    onnx_type = DTYPE_TO_ONNX[array.dtype]
+    message = b"".join(_int(1, size) for size in array.shape)
+    message += _int(2, onnx_type) + _bytes(8, name)
+    message += _bytes(9, array.astype(array.dtype.newbyteorder("<"), copy=False).tobytes())
+    return message
 
 
 class SubGraph:
@@ -83,50 +83,50 @@ class SubGraph:
 
 
 def _attribute(name, value):
-    out = _bytes(1, name)
+    message = _bytes(1, name)
     if isinstance(value, SubGraph):
-        g = graph(value.nodes, [], value.inputs, value.outputs, value.name)
-        return out + _bytes(6, g) + _int(20, _A_GRAPH)
+        body = graph(value.nodes, [], value.inputs, value.outputs, value.name)
+        return message + _bytes(6, body) + _int(20, _A_GRAPH)
     if isinstance(value, (bool, int, np.integer)):
-        return out + _int(3, value) + _int(20, _A_INT)
+        return message + _int(3, value) + _int(20, _A_INT)
     if isinstance(value, (float, np.floating)):
-        return out + _float(2, value) + _int(20, _A_FLOAT)
+        return message + _float(2, value) + _int(20, _A_FLOAT)
     if isinstance(value, (str, bytes)):
-        return out + _bytes(4, value) + _int(20, _A_STRING)
+        return message + _bytes(4, value) + _int(20, _A_STRING)
     if isinstance(value, (list, tuple)):
-        if all(isinstance(v, (int, np.integer)) for v in value):
-            return out + b"".join(_int(8, v) for v in value) + _int(20, _A_INTS)
-        return out + b"".join(_float(7, v) for v in value) + _int(20, _A_FLOATS)
+        if all(isinstance(item, (int, np.integer)) for item in value):
+            return message + b"".join(_int(8, item) for item in value) + _int(20, _A_INTS)
+        return message + b"".join(_float(7, item) for item in value) + _int(20, _A_FLOATS)
     raise TypeError(f"cannot serialize value {value!r} of ONNX attribute {name}")
 
 
 def node(op_type, inputs, outputs, attrs=None):
-    out = b"".join(_bytes(1, i) for i in inputs)
-    out += b"".join(_bytes(2, o) for o in outputs)
-    out += _bytes(4, op_type)
-    for k, v in sorted((attrs or {}).items()):
-        out += _bytes(5, _attribute(k, v))
-    return out
+    message = b"".join(_bytes(1, input_name) for input_name in inputs)
+    message += b"".join(_bytes(2, output_name) for output_name in outputs)
+    message += _bytes(4, op_type)
+    for attr_name, attr_value in sorted((attrs or {}).items()):
+        message += _bytes(5, _attribute(attr_name, attr_value))
+    return message
 
 
 def value_info(name, elem_type, dims):
     """ValueInfoProto. Each element of dims is an int (a size) or a str (a symbolic size such as "B")."""
     shape = b""
-    for d in dims:
-        dim = _bytes(2, d) if isinstance(d, str) else _int(1, d)
-        shape += _bytes(1, dim)
+    for size in dims:
+        dimension = _bytes(2, size) if isinstance(size, str) else _int(1, size)
+        shape += _bytes(1, dimension)
     tensor_type = _int(1, elem_type) + _bytes(2, shape)
     return _bytes(1, name) + _bytes(2, _bytes(1, tensor_type))
 
 
 def graph(nodes, initializers, inputs, outputs, name="jaxort"):
     """Bytes of a GraphProto."""
-    out = b"".join(_bytes(1, node(*n)) for n in nodes)
-    out += _bytes(2, name)
-    out += b"".join(_bytes(5, tensor(n, a)) for n, a in initializers)
-    out += b"".join(_bytes(11, value_info(*v)) for v in inputs)
-    out += b"".join(_bytes(12, value_info(*v)) for v in outputs)
-    return out
+    message = b"".join(_bytes(1, node(*item)) for item in nodes)
+    message += _bytes(2, name)
+    message += b"".join(_bytes(5, tensor(item, array)) for item, array in initializers)
+    message += b"".join(_bytes(11, value_info(*info)) for info in inputs)
+    message += b"".join(_bytes(12, value_info(*info)) for info in outputs)
+    return message
 
 
 def model(nodes, initializers, inputs, outputs, name="jaxort"):
@@ -135,11 +135,11 @@ def model(nodes, initializers, inputs, outputs, name="jaxort"):
     nodes: [(op_type, inputs, outputs, attrs)], initializers: [(name, ndarray)],
     inputs / outputs: [(name, elem_type, dims)]. Attribute values may also be a SubGraph (body of a Loop / If).
     """
-    graph_ = graph(nodes, initializers, inputs, outputs, name)
+    graph_bytes = graph(nodes, initializers, inputs, outputs, name)
     opset = _bytes(1, "") + _int(2, OPSET)
     return (
         _int(1, IR_VERSION)
         + _bytes(2, "jaxort")
-        + _bytes(7, graph_)
+        + _bytes(7, graph_bytes)
         + _bytes(8, opset)
     )

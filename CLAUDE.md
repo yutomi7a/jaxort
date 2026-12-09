@@ -7,13 +7,13 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.
-2. Argument-dependent values (`T`) are recorded as ONNX nodes; values that don't depend on arguments (`CArr`) are computed eagerly with NumPy.
+2. Argument-dependent values (`Traced`) are recorded as ONNX nodes; values that don't depend on arguments (`ConstArray`) are computed eagerly with NumPy.
 3. Every recorded value has a leading batch axis B, so `vmap` folds the mapped axis into B and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18; Pyodide has no `onnx` package).
 5. The model runs on onnxruntime-web (via Pyodide `run_sync`) or onnxruntime; sessions are cached by model bytes.
 
 ## Layout (src/jaxort, ~3k lines)
-- `_trace.py` tracing core (`T`, `CArr`, jit, vmap, jnp ops)
+- `_trace.py` tracing core (`Traced`, `ConstArray`, jit, vmap, jnp ops)
 - `_ad.py` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
@@ -44,3 +44,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - `random`, `lax` and `grad` tests compare against real JAX (installed only for tests)
 - `tests/web/`: runs the same checks in Pyodide + onnxruntime-web on Node.js 22
 - CI: GitHub Actions (`.github/workflows/test.yml`)
+
+## Naming
+- Use descriptive names (`value`, `dtype`, `treedef`, `batch_ref`), not shorthand (`x`, `dt`, `td`, `ref`).
+- Exception: public functions keep JAX's parameter names (`x`, `a`, `xs`, `key`, `f`, `p`, ...) so keyword calls work.

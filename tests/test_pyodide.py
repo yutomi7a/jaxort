@@ -19,15 +19,15 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _last_json(out):
-    return json.loads(out.strip().splitlines()[-1])
+def _last_json(output):
+    return json.loads(output.strip().splitlines()[-1])
 
 
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory):
-    out = tmp_path_factory.mktemp("wheel")
-    subprocess.run(["uv", "build", "-q", "--wheel", "-o", str(out), str(ROOT)], check=True)
-    return next(out.glob("jaxort-*.whl"))
+    output = tmp_path_factory.mktemp("wheel")
+    subprocess.run(["uv", "build", "-q", "--wheel", "-o", str(output), str(ROOT)], check=True)
+    return next(output.glob("jaxort-*.whl"))
 
 
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
@@ -45,5 +45,5 @@ def test_pyodide_matches_cpython(wheel, script):
     )
     got, expected = _last_json(web.stdout), _last_json(local.stdout)
     assert got.keys() == expected.keys()
-    for k in expected:
-        numpy.testing.assert_allclose(got[k], expected[k], atol=1e-5, err_msg=k)
+    for name in expected:
+        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, err_msg=name)

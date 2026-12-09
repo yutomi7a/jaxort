@@ -6,63 +6,63 @@ import jaxort
 import jaxort.numpy as jnp
 import jaxort.scipy.special as jsp
 
-A = np.array([[0.2, 1.5, -0.3], [2.0, -1.0, 0.7]], dtype=np.float32)
+MATRIX = np.array([[0.2, 1.5, -0.3], [2.0, -1.0, 0.7]], dtype=np.float32)
 
 CASES = {
-    "arith": (lambda x: (x + A) * 2 - A / (x + 3) + x ** 2, lambda x: (x + A) * 2 - A / (x + 3) + x ** 2),
-    "exp_log": (lambda x: jnp.log(jnp.exp(A * x) + 1), lambda x: np.log(np.exp(A * x) + 1)),
-    "sum_axis": (lambda x: (A * x).sum(axis=1), lambda x: (A * x).sum(axis=1)),
-    "max_keep": (lambda x: jnp.max(A * x, axis=0, keepdims=True), lambda x: np.max(A * x, axis=0, keepdims=True)),
-    "where": (lambda x: jnp.where(A > x, A, -x), lambda x: np.where(A > x, A, -x)),
-    "transpose": (lambda x: jnp.transpose(A * x), lambda x: (A * x).T),
-    "reshape": (lambda x: jnp.reshape(A * x, (3, 2)), lambda x: (A * x).reshape(3, 2)),
-    "stack": (lambda x: jnp.stack([x, x * 2, A[0, 0]]), lambda x: np.stack([x, x * 2, A[0, 0]])),
-    "index": (lambda x: (A * x)[1], lambda x: (A * x)[1]),
-    "argmax": (lambda x: jnp.argmax(A * x, axis=1), lambda x: np.argmax(A * x, axis=1)),
-    "clip": (lambda x: jnp.clip(A * x, -0.5, 0.5), lambda x: np.clip(A * x, -0.5, 0.5)),
-    "logsumexp": (lambda x: jsp.logsumexp(A * x, axis=1),
-                  lambda x: np.log(np.exp(A * x).sum(axis=1))),
-    "sigmoid": (lambda x: jaxort.nn.sigmoid(A * x), lambda x: 1 / (1 + np.exp(-A * x))),
-    "nan_to_num": (lambda x: jnp.nan_to_num(jnp.log(A * x)), lambda x: np.nan_to_num(np.log(A * x).astype(np.float32))),
+    "arith": (lambda value: (value + MATRIX) * 2 - MATRIX / (value + 3) + value ** 2, lambda value: (value + MATRIX) * 2 - MATRIX / (value + 3) + value ** 2),
+    "exp_log": (lambda value: jnp.log(jnp.exp(MATRIX * value) + 1), lambda value: np.log(np.exp(MATRIX * value) + 1)),
+    "sum_axis": (lambda value: (MATRIX * value).sum(axis=1), lambda value: (MATRIX * value).sum(axis=1)),
+    "max_keep": (lambda value: jnp.max(MATRIX * value, axis=0, keepdims=True), lambda value: np.max(MATRIX * value, axis=0, keepdims=True)),
+    "where": (lambda value: jnp.where(MATRIX > value, MATRIX, -value), lambda value: np.where(MATRIX > value, MATRIX, -value)),
+    "transpose": (lambda value: jnp.transpose(MATRIX * value), lambda value: (MATRIX * value).T),
+    "reshape": (lambda value: jnp.reshape(MATRIX * value, (3, 2)), lambda value: (MATRIX * value).reshape(3, 2)),
+    "stack": (lambda value: jnp.stack([value, value * 2, MATRIX[0, 0]]), lambda value: np.stack([value, value * 2, MATRIX[0, 0]])),
+    "index": (lambda value: (MATRIX * value)[1], lambda value: (MATRIX * value)[1]),
+    "argmax": (lambda value: jnp.argmax(MATRIX * value, axis=1), lambda value: np.argmax(MATRIX * value, axis=1)),
+    "clip": (lambda value: jnp.clip(MATRIX * value, -0.5, 0.5), lambda value: np.clip(MATRIX * value, -0.5, 0.5)),
+    "logsumexp": (lambda value: jsp.logsumexp(MATRIX * value, axis=1),
+                  lambda value: np.log(np.exp(MATRIX * value).sum(axis=1))),
+    "sigmoid": (lambda value: jaxort.nn.sigmoid(MATRIX * value), lambda value: 1 / (1 + np.exp(-MATRIX * value))),
+    "nan_to_num": (lambda value: jnp.nan_to_num(jnp.log(MATRIX * value)), lambda value: np.nan_to_num(np.log(MATRIX * value).astype(np.float32))),
 }
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_jit(name):
-    f, ref = CASES[name]
+    func, numpy_func = CASES[name]
     with np.errstate(all="ignore"):
-        for x in (0.5, 2.0):
-            np.testing.assert_allclose(jaxort.jit(f)(np.float32(x)), ref(np.float32(x)), rtol=1e-5, atol=1e-6)
+        for value in (0.5, 2.0):
+            np.testing.assert_allclose(jaxort.jit(func)(np.float32(value)), numpy_func(np.float32(value)), rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_vmap(name):
-    f, ref = CASES[name]
-    xs = np.array([0.5, 1.0, 2.0], dtype=np.float32)
+    func, numpy_func = CASES[name]
+    values = np.array([0.5, 1.0, 2.0], dtype=np.float32)
     with np.errstate(all="ignore"):
-        got = jaxort.vmap(jaxort.jit(f))(xs)
-        np.testing.assert_allclose(got, np.stack([ref(x) for x in xs]), rtol=1e-5, atol=1e-6)
+        got = jaxort.vmap(jaxort.jit(func))(values)
+        np.testing.assert_allclose(got, np.stack([numpy_func(value) for value in values]), rtol=1e-5, atol=1e-6)
 
 
 def test_traced_gather_from_constant():
     table = np.array([[1, 1, 0], [0, 1, 1], [0, 0, 1]], dtype=np.int32)
-    f = jaxort.jit(lambda u, o: jnp.array(table)[u, o])
-    for u in range(3):
-        for o in range(3):
-            assert int(f(np.int32(u), np.int32(o))) == table[u, o]
+    func = jaxort.jit(lambda utterance, obj: jnp.array(table)[utterance, obj])
+    for utterance in range(3):
+        for obj in range(3):
+            assert int(func(np.int32(utterance), np.int32(obj))) == table[utterance, obj]
 
 
 def test_int_dtype_and_python_scalars():
-    f = jaxort.jit(lambda i: (i + 1) * 2)
-    out = f(np.int32(3))
-    assert out.dtype == np.int32 and int(out) == 8
-    g = jaxort.jit(lambda i: i / 2)
-    assert g(np.int32(3)).dtype == np.float32
+    func = jaxort.jit(lambda number: (number + 1) * 2)
+    result = func(np.int32(3))
+    assert result.dtype == np.int32 and int(result) == 8
+    halve = jaxort.jit(lambda number: number / 2)
+    assert halve(np.int32(3)).dtype == np.float32
 
 
 def test_session_cache():
-    f = lambda x: jnp.exp(x) + A
+    func = lambda value: jnp.exp(value) + MATRIX
     before = jaxort.STATS["sessions"]
     for _ in range(3):
-        jaxort.vmap(f)(np.array([1.0, 2.0], dtype=np.float32))
+        jaxort.vmap(func)(np.array([1.0, 2.0], dtype=np.float32))
     assert jaxort.STATS["sessions"] - before <= 1

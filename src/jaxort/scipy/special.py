@@ -1,5 +1,5 @@
 """Stand-in for `jax.scipy.special`. Functions not defined here fall back to SciPy (not usable on traced values)."""
-from .._trace import _anyT, _c
+from .._trace import _as_constant, _first_traced
 from .._trace import _erf as erf
 from .._trace import _logsumexp as logsumexp
 from .._trace import _sigmoid as expit
@@ -13,12 +13,12 @@ def __getattr__(name):
         raise AttributeError(name)
     import scipy.special as sp
 
-    f = getattr(sp, name)
+    scipy_func = getattr(sp, name)
 
-    def g(*a, **k):
-        if _anyT(*a, *k.values()) is not None:
+    def wrapper(*args, **kwargs):
+        if _first_traced(*args, *kwargs.values()) is not None:
             raise NotImplementedError(f"jax.scipy.special.{name} is not yet supported on traced values")
-        return _c(f(*a, **k))
+        return _as_constant(scipy_func(*args, **kwargs))
 
-    g.__name__ = name
-    return g
+    wrapper.__name__ = name
+    return wrapper

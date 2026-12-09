@@ -9,38 +9,38 @@ from jaxort import tree_util
 
 
 def test_flatten_roundtrip():
-    P = collections.namedtuple("P", "a b")
-    t = {"z": [1, (2, None)], "a": P(3, {"k": 4})}
-    leaves, td = tree_util.tree_flatten(t)
+    Pair = collections.namedtuple("P", "a b")
+    tree = {"z": [1, (2, None)], "a": Pair(3, {"k": 4})}
+    leaves, treedef = tree_util.tree_flatten(tree)
     assert leaves == [3, 4, 1, 2]  # dicts in key order
-    assert td.unflatten(leaves) == t
-    assert tree_util.tree_map(lambda x, y: x + y, t, t) == td.unflatten([6, 8, 2, 4])
+    assert treedef.unflatten(leaves) == tree
+    assert tree_util.tree_map(lambda value, other: value + other, tree, tree) == treedef.unflatten([6, 8, 2, 4])
 
 
 def test_jit_pytree_and_array_inputs():
     calls = []
 
-    def f(p, x):
+    def func(params, value):
         calls.append(1)
-        return {"y": p["w"] * x + p["b"], "s": jnp.sum(x)}, x * 2
+        return {"y": params["w"] * value + params["b"], "s": jnp.sum(value)}, value * 2
 
-    g = jaxort.jit(f)
-    for w in (1.0, 2.0, 3.0):
-        x = np.arange(3, dtype=np.float32) * w
-        out, x2 = g({"w": np.float32(w), "b": np.float32(1.0)}, x)
-        np.testing.assert_allclose(out["y"], w * x + 1)
-        np.testing.assert_allclose(out["s"], x.sum())
-        np.testing.assert_allclose(x2, x * 2)
+    jitted = jaxort.jit(func)
+    for weight in (1.0, 2.0, 3.0):
+        value = np.arange(3, dtype=np.float32) * weight
+        result, doubled = jitted({"w": np.float32(weight), "b": np.float32(1.0)}, value)
+        np.testing.assert_allclose(result["y"], weight * value + 1)
+        np.testing.assert_allclose(result["s"], value.sum())
+        np.testing.assert_allclose(doubled, value * 2)
     assert len(calls) == 1  # changing array values does not trigger re-recording
 
 
 def test_static_argnums():
-    g = jaxort.jit(lambda x, n: x * n, static_argnums=1)
-    assert float(g(np.float32(2.0), 3)) == 6.0
-    assert float(g(np.float32(2.0), 4)) == 8.0
+    jitted = jaxort.jit(lambda value, factor: value * factor, static_argnums=1)
+    assert float(jitted(np.float32(2.0), 3)) == 6.0
+    assert float(jitted(np.float32(2.0), 4)) == 8.0
 
 
 def test_vmap_pytree():
-    out = jaxort.vmap(lambda p: {"a": p[0] * 2, "b": p[1] + p[0]})((np.arange(3.0), np.ones(3)))
-    np.testing.assert_allclose(out["a"], [0, 2, 4])
-    np.testing.assert_allclose(out["b"], [1, 2, 3])
+    result = jaxort.vmap(lambda params: {"a": params[0] * 2, "b": params[1] + params[0]})((np.arange(3.0), np.ones(3)))
+    np.testing.assert_allclose(result["a"], [0, 2, 4])
+    np.testing.assert_allclose(result["b"], [1, 2, 3])
