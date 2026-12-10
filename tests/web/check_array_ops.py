@@ -45,13 +45,21 @@ cases.update({
 # Cases that are also checked with grad.
 # Integer dtypes need other kernels than floats (Pow and Where in int64 for uint32, division by zero).
 cases.update({
-    "int_power": (lambda x: (x ** 2, x ** -1, jnp.power(2, jnp.abs(x))), ints),
+    "int_power": (lambda x: (x ** 2, x ** 40, x ** x, jnp.power(2, jnp.abs(x))), ints),
     "uint_ops": (lambda x: (x ** 2, jnp.where(x > 2, x, 0), jnp.negative(x), x // (x % 2), x % 0, x < jnp.int32(-1)), keys),
     "int_zero_division": (lambda x: (x // 0, x % 0, x // (x > 0), x % (x > 0)), ints),
+    "wide_reductions": (lambda x: (jnp.sum(x), jnp.prod(x, axis=0), jnp.max(x), jnp.min(x, axis=1), jnp.argmax(x), jnp.cumsum(x),
+                                   jnp.dot(x, x[0]), jnp.max(x > 2), jnp.argmin(x > 2), jnp.cumsum(x > 2)), keys),
+    # values above int32, where kernels can truncate
+    "large_values": (lambda x: (jnp.max(x), jnp.min(x, axis=0), jnp.argmax(x), jnp.maximum(x, jnp.int32(5)), jnp.minimum(x, jnp.int32(5)),
+                                x > jnp.int32(-1), x // jnp.int32(3), x % jnp.int32(3), jnp.sum(x), jnp.sum(jnp.full((3,), 2 ** 30) * (x[0, :3] * 0 + 1)),
+                                x[0, :3] ** 40), numpy.tile(keys * numpy.uint32(1000003) << 12, (1, 11))),
+    "float_division": (lambda x: (x // 0.75, x % 0.75, x % -0.75, jax.lax.rem(x, jnp.float32(0.75)), jax.lax.div(jnp.int32(7), jnp.round(x).astype(jnp.int32)),
+                                  jax.lax.rem(jnp.int32(-7), jnp.round(x).astype(jnp.int32))), floats),
     "bool_ops": (lambda x: (jnp.add(x > 0, x > 1), jnp.multiply(x > 0, x > 1), jnp.maximum(x > 0, x > 1), (x > 0) + 1,
                             jnp.less(x > 0, x > 1), jnp.square(x > 0)), floats),
 })
-differentiable = ("pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles")
+differentiable = ("float_division", "pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles")
 
 
 # A scalar function of all outputs, so that grad can be applied.

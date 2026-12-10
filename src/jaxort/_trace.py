@@ -85,7 +85,54 @@ class Graph:
 
 
 class ConstArray(np.ndarray):
-    """Eager constant. Only difference from ndarray: indexing with a traced index records a Gather."""
+    """Eager constant. Differences from ndarray: indexing with a traced index records a Gather, and operators and
+    reductions return the dtypes JAX returns instead of NumPy's (no int64 / float64)."""
+
+    # Operators go through the jnp functions defined further down, which handle constants and traced values alike.
+    def __add__(self, other): return add(self, other)
+    def __radd__(self, other): return add(other, self)
+    def __sub__(self, other): return subtract(self, other)
+    def __rsub__(self, other): return subtract(other, self)
+    def __mul__(self, other): return multiply(self, other)
+    def __rmul__(self, other): return multiply(other, self)
+    def __truediv__(self, other): return divide(self, other)
+    def __rtruediv__(self, other): return divide(other, self)
+    def __floordiv__(self, other): return floor_divide(self, other)
+    def __rfloordiv__(self, other): return floor_divide(other, self)
+    def __mod__(self, other): return mod(self, other)
+    def __rmod__(self, other): return mod(other, self)
+    def __pow__(self, other): return power(self, other)
+    def __rpow__(self, other): return power(other, self)
+    def __matmul__(self, other): return matmul(self, other)
+    def __rmatmul__(self, other): return matmul(other, self)
+    def __eq__(self, other): return equal(self, other)
+    def __ne__(self, other): return not_equal(self, other)
+    def __lt__(self, other): return less(self, other)
+    def __le__(self, other): return less_equal(self, other)
+    def __gt__(self, other): return greater(self, other)
+    def __ge__(self, other): return greater_equal(self, other)
+    def __and__(self, other): return bitwise_and(self, other)
+    __rand__ = __and__
+    def __or__(self, other): return bitwise_or(self, other)
+    __ror__ = __or__
+    def __xor__(self, other): return bitwise_xor(self, other)
+    __rxor__ = __xor__
+    def __lshift__(self, other): return left_shift(self, other)
+    def __rshift__(self, other): return right_shift(self, other)
+    def __neg__(self): return negative(self)
+    def __abs__(self): return abs(self)
+    def __invert__(self): return invert(self)
+
+    # Reductions keep NumPy's computation and only narrow the result.
+    def _narrowed(name):
+        def method(self, *args, **kwargs):
+            return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))
+        method.__name__ = name
+        return method
+
+    sum, prod, mean, var = _narrowed("sum"), _narrowed("prod"), _narrowed("mean"), _narrowed("var")
+    std, max, min = _narrowed("std"), _narrowed("max"), _narrowed("min")
+    cumsum, dot = _narrowed("cumsum"), _narrowed("dot")
 
     # `key` may be a scalar index or a tuple of indices; look for a traced one in either form.
     def __getitem__(self, key):
@@ -186,10 +233,10 @@ class Traced:
     def __rsub__(self, other): return _binary("Sub", other, self)
     def __mul__(self, other): return _binary("Mul", self, other)
     def __rmul__(self, other): return _binary("Mul", other, self)
-    def __truediv__(self, other): return _binary("Div", self, other, force=F32)
-    def __rtruediv__(self, other): return _binary("Div", other, self, force=F32)
-    def __pow__(self, other): return _power(self, other)
-    def __rpow__(self, other): return _power(other, self)
+    def __truediv__(self, other): return _divide(self, other)
+    def __rtruediv__(self, other): return _divide(other, self)
+    def __pow__(self, other): return power(self, other)
+    def __rpow__(self, other): return power(other, self)
     def __floordiv__(self, other): return _floordiv(self, other)
     def __rfloordiv__(self, other): return _floordiv(other, self)
     def __mod__(self, other): return _mod(self, other)
@@ -255,16 +302,14 @@ def _is_weak(value):
 
 
 def _promote(lhs, rhs):
-    """(dtype of the result, dtype to compute in) of a binary operation, following JAX."""
+    """dtype of a binary operation, following JAX. uint32 with int32 gives int32: as in JAX, large uint32 values wrap."""
     lhs_dtype, rhs_dtype = _dtype_of(lhs), _dtype_of(rhs)
     # A weak scalar takes the other operand's dtype, unless its kind (bool < int < float) ranks higher.
     if _is_weak(lhs) and not _is_weak(rhs) and _KIND_RANK[rhs_dtype.kind] >= _KIND_RANK[lhs_dtype.kind]:
         lhs_dtype = rhs_dtype
     if _is_weak(rhs) and not _is_weak(lhs) and _KIND_RANK[lhs_dtype.kind] >= _KIND_RANK[rhs_dtype.kind]:
         rhs_dtype = lhs_dtype
-    dtype = builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
-    # uint32 with int32 gives int32, but int64 is needed to hold both while computing (e.g. comparisons).
-    return dtype, I64 if {lhs_dtype, rhs_dtype} == {U32, I32} else dtype
+    return builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
 
 
 # Record an elementwise binary op with broadcasting and dtype promotion.
@@ -272,7 +317,7 @@ def _promote(lhs, rhs):
 # output_dtype: dtype of the result if it differs from the compute dtype (bool for comparisons).
 def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
     lhs_traced, rhs_traced = isinstance(lhs, Traced), isinstance(rhs, Traced)
-    result_dtype, dtype = _promote(lhs, rhs) if force is None else (force, force)
+    result_dtype = dtype = _promote(lhs, rhs) if force is None else force
     # ONNX has no arithmetic on booleans. As in JAX, + is "or", * is "and" and - is an error.
     if force is None and dtype == BOOL:
         if op_type == "Sub":
@@ -281,8 +326,6 @@ def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
             op_type = "Or" if op_type == "Add" else "And"
         elif op_type != "Equal":  # Max, Min and the order comparisons
             dtype = I32
-    if op_type == "Pow" and dtype == U32:  # ONNX Pow has no uint32 kernel
-        dtype = I64
     lhs_shape, rhs_shape = (lhs.shape if lhs_traced else np.shape(lhs)), (rhs.shape if rhs_traced else np.shape(rhs))
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
 
@@ -320,60 +363,114 @@ def _is_integer(value):
     return np.dtype(dtype).kind in "iub"
 
 
+# True division, in float32.
+def _divide(lhs, rhs):
+    quotient = _binary("Div", lhs, rhs, force=F32)
+    # JAX (through XLA) gives 0 for False / scalar even where 0 / scalar would be NaN.
+    if _dtype_of(lhs) == BOOL and shape(rhs) == ():
+        return where(lhs, quotient, 0.0)
+    return quotient
+
+
 # Floor division with NumPy / JAX rounding (toward negative infinity).
 def _floordiv(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
         return _integer_division(lhs, rhs, remainder=False)
-    return floor(_binary("Div", lhs, rhs, force=F32))
+    # JAX's float_divmod (as in CPython): divide what is left after taking out the remainder, so that
+    # infinite operands give the same results.
+    lhs, rhs = array(lhs).astype(F32), array(rhs).astype(F32)
+    remainder = _binary("Mod", lhs, rhs, fmod=1)
+    quotient = _binary("Div", where(equal(rhs, 0), lhs, _binary("Sub", lhs, remainder)), rhs)
+    step_down = (remainder != 0) & (sign(rhs) != sign(remainder))
+    return round(where(step_down, quotient - 1, quotient))
 
 
-# Remainder with the sign of the divisor, as in Python. For floats it is written as
-# x - floor(x / y) * y.
+# Remainder with the sign of the divisor, as in Python. For floats, ONNX Mod gives the remainder with
+# the sign of the dividend (like C's fmod); add the divisor where the signs differ.
 def _mod(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
         return _integer_division(lhs, rhs, remainder=True)
-    return lhs - floor(_binary("Div", lhs, rhs, force=F32)) * rhs
+    remainder = _binary("Mod", lhs, rhs, force=F32, fmod=1)
+    signs_differ = (remainder < 0) != less(rhs, 0)
+    return where(signs_differ & (remainder != 0), _binary("Add", remainder, rhs, force=F32), remainder)
 
 
-# Integer // and %. onnxruntime fails on a zero divisor, so divide by 1 there and then write the
-# values that JAX returns: x % 0 is 0; x // 0 is -2 (-1 for x == 0), or the largest value for uint32.
+# What JAX returns for integer division by zero: x % 0 is 0; x // 0 is -2 (-1 for x == 0), or the
+# largest value for uint32.
+def _zero_divisor_result(lhs, result_dtype, remainder):
+    if remainder:
+        return 0
+    return np.uint32(0xFFFFFFFF) if result_dtype == U32 else where(equal(lhs, 0), -1, -2)
+
+
+# Integer // and % of traced values. onnxruntime fails on a zero divisor, so divide by 1 there and
+# then write JAX's result.
 def _integer_division(lhs, rhs, remainder):
-    result_dtype, dtype = _promote(lhs, rhs)
-    if result_dtype == BOOL:
-        result_dtype = dtype = I32
+    result_dtype = _promote(lhs, rhs)
+    dtype = I32 if result_dtype == BOOL else result_dtype
+    lhs, rhs = array(lhs).astype(dtype), array(rhs).astype(dtype)
     by_zero = equal(rhs, 0)
     may_be_zero = isinstance(by_zero, Traced) or bool(np.any(by_zero))
     divisor = where(by_zero, 1, rhs) if may_be_zero else rhs
     if remainder:
-        output = _binary("Mod", lhs, divisor, force=dtype)
-        fill = 0
+        output = _binary("Mod", lhs, divisor)
     else:
-        quotient = _binary("Div", lhs, divisor, force=dtype)  # truncates toward zero, so step down where the signs differ and it is inexact
-        inexact = _binary("Sub", lhs, _binary("Mul", quotient, divisor, force=dtype), force=dtype) != 0
+        quotient = _binary("Div", lhs, divisor)  # truncates toward zero, so step down where the signs differ and it is inexact
+        inexact = _binary("Sub", lhs, _binary("Mul", quotient, divisor)) != 0
         signs_differ = less(lhs, 0) != less(divisor, 0)
-        output = _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), dtype), force=dtype)
-        if may_be_zero:
-            fill = np.uint32(0xFFFFFFFF) if result_dtype == U32 else where(equal(lhs, 0), -1, -2)
+        output = _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), dtype))
     if may_be_zero:
-        output = where(by_zero, fill, output)
-    return _cast(output, result_dtype)
+        output = where(by_zero, _zero_divisor_result(lhs, dtype, remainder), output)
+    return _cast(output, dtype)
 
 
-# ** and jnp.power. Floating-point powers compute in float32; integer powers stay integers.
-def _power(base, exponent):
-    dtype, _ = _promote(base, exponent)
-    exponent_dtype = _dtype_of(exponent)
-    # As in JAX, a constant integer scalar exponent keeps the dtype of an integer or boolean base.
-    if not isinstance(exponent, Traced) and np.ndim(exponent) == 0 and exponent_dtype.kind in "biu" and _dtype_of(base).kind != "f":
-        dtype = _dtype_of(base)
+# jax.lax.div and lax.rem. Unlike // and %, integers truncate toward zero, as in C.
+def _lax_division(lhs, rhs, remainder):
+    dtype = _promote(lhs, rhs)
+    if dtype == BOOL:
+        raise TypeError("lax.div and lax.rem do not accept booleans")
+    traced = _first_traced(lhs, rhs) is not None
+    lhs, rhs = array(lhs).astype(dtype), array(rhs).astype(dtype)
     if dtype.kind == "f":
-        return _binary("Pow", base, exponent, force=F32)
-    dtype = I32 if dtype == BOOL else dtype
-    result = _binary("Pow", base, exponent, force=dtype)
-    # 0 ** negative is infinite, which has no integer value; JAX returns 0.
-    if exponent_dtype.kind == "i" and (isinstance(exponent, Traced) or np.any(np.asarray(exponent) < 0)):
-        result = where(logical_and(equal(base, 0), less(exponent, 0)), 0, result)
-    return result
+        if not traced:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return _as_constant(np.fmod(lhs, rhs) if remainder else np.divide(lhs, rhs))
+        return _binary("Mod", lhs, rhs, fmod=1) if remainder else _binary("Div", lhs, rhs)
+    # JAX returns x for x rem 0, and -1 (the largest value for uint32) for x div 0.
+    by_zero = equal(rhs, 0)
+    divisor = where(by_zero, 1, rhs)
+    if not traced:
+        result = np.fmod(lhs, divisor) if remainder else np.subtract(lhs, np.fmod(lhs, divisor)) // np.asarray(divisor)
+        result = _as_constant(result)
+    else:
+        result = _binary("Mod", lhs, divisor, fmod=1) if remainder else _binary("Div", lhs, divisor)
+    fill = lhs if remainder else np.uint32(0xFFFFFFFF) if dtype == U32 else -1
+    return where(by_zero, fill, result).astype(dtype)
+
+
+# Integer ** of constants or traced values, following JAX: products that wrap around on overflow.
+def _integer_power(base, exponent, dtype, scalar_exponent):
+    base = array(base).astype(dtype)
+    with np.errstate(over="ignore"):
+        if scalar_exponent:  # lax.integer_pow: square and multiply over all bits of the known exponent
+            count = int(exponent)
+            if count < 0:
+                raise TypeError("integers cannot be raised to negative powers")
+            result = None
+            while count:
+                if count & 1:
+                    result = base if result is None else multiply(result, base)
+                count >>= 1
+                if count:
+                    base = multiply(base, base)
+            return ones_like(base) if result is None else result
+        # Otherwise JAX looks only at the low 6 bits of the exponent (so -1 acts as 63).
+        exponent = array(exponent).astype(dtype)
+        result = where(logical_and(equal(base, 0), not_equal(exponent, 0)), 0, 1).astype(dtype)
+        for bit in range(6):
+            result = where(not_equal(bitwise_and(exponent, 1 << bit), 0), multiply(result, base), result)
+            base = multiply(base, base)
+        return result
 
 
 # Elementwise op that keeps shape and dtype. float_only casts integer / bool inputs to float32.
@@ -402,16 +499,35 @@ def _normalize_axes(value, axis):
     return [int(dim) % value.ndim for dim in axis]
 
 
-# Shared by sum / max / min / prod / logsumexp. Booleans are reduced as int32.
+# onnxruntime reductions and CumSum have no kernels for bool and uint32, so compute these in a wider type.
+_WIDENED = {BOOL: I32, U32: I64}
+
+
+# For max / min / argmax / argmin, uint32 is shifted into the int32 range instead (which keeps the order),
+# because int64 ReduceMax is wrong in some onnxruntime builds.
+def _shift_to_int32(value):
+    return _cast(_binary("Sub", value, 2 ** 31, force=I64), I32)
+
+
+def _shift_to_uint32(value):
+    return _cast(_binary("Add", value, 2 ** 31, force=I64), U32)
+
+
+# Shared by sum / max / min / prod / logsumexp. As in JAX, sums and products of booleans are int32,
+# while max and min stay boolean.
 def _reduce(op_type, value, axis, keepdims):
     axes = _normalize_axes(value, axis)
-    if value.dtype == BOOL:
-        value = _cast(value, I32)
+    result_dtype = I32 if value.dtype == BOOL and op_type not in ("ReduceMax", "ReduceMin") else value.dtype
     if not axes:
-        return value
+        return _cast(value, result_dtype)
+    shifted = value.dtype == U32 and op_type in ("ReduceMax", "ReduceMin")
+    # onnxruntime's int32 ReduceSum saturates on overflow, but JAX wraps around: sum in int64 and cast back.
+    wide = I64 if op_type == "ReduceSum" and value.dtype == I32 else _WIDENED.get(value.dtype, value.dtype)
+    value = _shift_to_int32(value) if shifted else _cast(value, wide)
     output = _graph.op(op_type, [value.name, _graph.const([dim + 1 for dim in axes], I64)], keepdims=int(keepdims))
     shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)
-    return Traced(output, shape, value.dtype)
+    result = Traced(output, shape, value.dtype)
+    return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
 
 def _gather_const(table, key):
@@ -636,7 +752,7 @@ def where(c, a, b):
     if _first_traced(c, a, b) is None:
         return _as_constant(np.where(c, a, b))
     a_traced, b_traced = isinstance(a, Traced), isinstance(b, Traced)
-    dtype, _ = _promote(a, b)
+    dtype = _promote(a, b)
     c_shape = c.shape if isinstance(c, Traced) else np.shape(c)
     a_shape, b_shape = (a.shape if a_traced else np.shape(a)), (b.shape if b_traced else np.shape(b))
     shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
@@ -722,7 +838,15 @@ def reciprocal(x):
 
 
 def power(a, b):
-    return _as_constant(np.power(a, b)) if _first_traced(a, b) is None else _power(a, b)
+    dtype = _promote(a, b)
+    base_dtype, exponent_dtype = _dtype_of(a), _dtype_of(b)
+    # As in JAX, a constant integer scalar exponent keeps the dtype of an integer or boolean base.
+    scalar_exponent = not isinstance(b, Traced) and np.ndim(b) == 0 and exponent_dtype.kind in "biu" and base_dtype.kind != "f"
+    if scalar_exponent:
+        dtype = base_dtype
+    if dtype.kind == "f":
+        return _as_constant(np.power(a, b)) if _first_traced(a, b) is None else _binary("Pow", a, b, force=F32)
+    return _integer_power(a, b, I32 if dtype == BOOL else dtype, scalar_exponent)
 
 
 def min(x, axis=None, keepdims=False, **kwargs):
@@ -768,6 +892,11 @@ def dot(a, b):
     """Vector/matrix product (1-D and 2-D only). Written with multiply and sum, so it is differentiable as is."""
     if _first_traced(a, b) is None:
         return _as_constant(np.dot(a, b))
+    dtype = _promote(a, b)
+    return _cast(_dot(a, b), dtype)
+
+
+def _dot(a, b):
     a_ndim, b_ndim = ndim(a), ndim(b)
     if a_ndim == 0 or b_ndim == 0:
         return a * b
@@ -807,13 +936,19 @@ def cumsum(x, axis=None):
     if axis is None:
         x, axis = reshape(x, (-1,)), 0
     dim = axis % x.ndim
-    return Traced(_graph.op("CumSum", [x.name, _graph.const(dim + 1, I64)]), x.shape, x.dtype)
+    result_dtype = I32 if x.dtype == BOOL else x.dtype
+    x = _cast(x, _WIDENED.get(x.dtype, x.dtype))
+    return _cast(Traced(_graph.op("CumSum", [x.name, _graph.const(dim + 1, I64)]), x.shape, x.dtype), result_dtype)
 
 
 # Same criterion as NumPy: |a - b| <= atol + rtol * |b|.
 def isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
     if _first_traced(a, b) is None:
         return _as_constant(np.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
+    # Compare as floats, as JAX does: integers could wrap around and booleans cannot be subtracted.
+    dtype = _promote(a, b)
+    if dtype.kind != "f":
+        a, b = array(a).astype(F32), array(b).astype(F32)
     return abs(a - b) <= atol + rtol * abs(b)
 
 
@@ -875,6 +1010,7 @@ def _arg_reduce(op_type, numpy_func, value, axis, keepdims):
         value = reshape(value, (-1,))
         axis = 0
     dim = axis % value.ndim
+    value = _shift_to_int32(value) if value.dtype == U32 else _cast(value, _WIDENED.get(value.dtype, value.dtype))
     output = _graph.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))
     shape = tuple((1 if dim_index == dim else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index != dim)
     return _cast(Traced(output, shape, I64), I32)
@@ -929,9 +1065,37 @@ def _onnx_binary(op_type, **options):
 add = _binary_function(np.add, _onnx_binary("Add"))
 subtract = _binary_function(np.subtract, _onnx_binary("Sub"))
 multiply = _binary_function(np.multiply, _onnx_binary("Mul"))
-divide = true_divide = _binary_function(np.divide, _onnx_binary("Div", force=F32))
-floor_divide = _binary_function(np.floor_divide, _floordiv)
-mod = remainder = _binary_function(np.mod, _mod)
+
+
+def divide(x1, x2):
+    if _first_traced(x1, x2) is not None:
+        return _divide(x1, x2)
+    result = _as_constant(np.divide(x1, x2))
+    if _dtype_of(x1) == BOOL and np.ndim(x2) == 0:  # as in _divide
+        return where(x1, result, 0.0)
+    return result
+
+
+true_divide = divide
+
+
+# // and % of constants: NumPy, except that integer division by zero gives JAX's results.
+def _division_function(numpy_func, traced_func, remainder):
+    def function(x1, x2):
+        if _first_traced(x1, x2) is not None:
+            return traced_func(x1, x2)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            result = _as_constant(numpy_func(x1, x2))
+        by_zero = np.asarray(x2) == 0
+        if result.dtype.kind in "iu" and np.any(by_zero):
+            result = where(by_zero, _zero_divisor_result(x1, result.dtype, remainder), result).astype(result.dtype)
+        return result
+    function.__name__ = numpy_func.__name__
+    return function
+
+
+floor_divide = _division_function(np.floor_divide, _floordiv, remainder=False)
+mod = remainder = _division_function(np.mod, _mod, remainder=True)
 pow = float_power = power
 equal = _binary_function(np.equal, _onnx_binary("Equal", output_dtype=BOOL))
 not_equal = _binary_function(np.not_equal, lambda lhs, rhs: logical_not(equal(lhs, rhs)))

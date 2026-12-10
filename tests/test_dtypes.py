@@ -41,7 +41,7 @@ def check(func, *args):
     np.testing.assert_allclose(got, expected, rtol=1e-6)
 
 
-# JAX has no meaningful result for a negative integer power, and under jit it returns 0 (not NaN) for False / 0.
+# Negative integer exponents are covered by test_integer_power.
 def _skip(name, left, right):
     right = np.asarray(right)
     if name == "power":
@@ -49,7 +49,7 @@ def _skip(name, left, right):
     # float // 0 and % 0 are left out as well
     if name in ("floor_divide", "mod") and "f" in np.asarray(left).dtype.kind + right.dtype.kind:
         return np.any(right == 0)
-    return name == "divide" and np.asarray(left).dtype == bool and np.any(right == 0)
+    return False
 
 
 @pytest.mark.parametrize("name", BINARY)
@@ -80,11 +80,117 @@ def test_where_dtypes():
         check(lambda np_, c, a, right=right: np_.where(c, a, right), condition, left)
 
 
-def test_negative_integer_power():
-    base = np.array([2, -2, 1, -1, 0], np.int32)
-    got = jaxort.jit(lambda x: x ** -1)(base)
-    assert got.dtype == np.int32
-    np.testing.assert_array_equal(got, [0, 0, 1, -1, 0])
+# Values that overflow int32 / uint32 when raised, summed or multiplied.
+LARGE = {
+    "int32": np.array([[7, -7, 0], [1, -1, 2 ** 30]], np.int32),
+    "uint32": np.array([[7, 2 ** 31, 0], [1, 3, 2 ** 32 - 1]], np.uint32),
+}
+
+
+@pytest.mark.parametrize("dtype", LARGE)
+def test_integer_power(dtype):
+    base = LARGE[dtype]
+    for exponent in (0, 1, 2, 31, 40, 70):  # constant exponent
+        check(lambda np_, x, exponent=exponent: x ** exponent, base)
+    check(lambda np_, x: x ** -1, base)  # both raise TypeError
+    for exponent in (-3, -1, 0, 2, 31, 63, 64, 101):  # traced and constant array exponents
+        exponents = np.full(base.shape, exponent, np.int32)
+        check(lambda np_, x, e: np_.power(x, e), base, exponents)
+        check(lambda np_, x, exponents=exponents: x ** exponents, base)
+    check(lambda np_, e: np_.power(2, e), np.array([0, 5, 31, 32], np.int32))
+
+
+@pytest.mark.parametrize("name", BINARY)
+def test_binary_large_values(name):
+    # Repeated so that onnxruntime's vectorized loops run, which have had bugs that short inputs do not show.
+    arrays = [np.tile(array, (1, 11)) for array in LARGE.values()]
+    for left, right in itertools.product(arrays, arrays):
+        right = np.roll(right, 1, axis=1)
+        if not _skip(name, left, right) and name != "power":
+            check(lambda np_, a, b: getattr(np_, name)(a, b), left, right)
+
+
+REDUCTIONS = ["sum", "prod", "max", "min", "mean", "argmax", "argmin", "cumsum", "all", "any"]
+
+
+@pytest.mark.parametrize("name", REDUCTIONS)
+def test_reductions(name):
+    for array in [*LEFT.values(), *LARGE.values(), *(np.tile(array, (1, 11)) for array in LARGE.values())]:
+        if name == "mean" and np.abs(array.astype(float)).max() > 100:
+            continue  # float rounding of large values
+        matrix = array.reshape(2, -1)
+        check(lambda np_, x: getattr(np_, name)(x), matrix)
+        if name != "cumsum":
+            check(lambda np_, x: getattr(np_, name)(x, axis=0), matrix)
+
+
+@pytest.mark.parametrize("name", ["dot", "matmul", "vdot", "outer", "isclose"])
+def test_products_and_isclose(name):
+    for array in [*LEFT.values(), *LARGE.values()]:
+        matrix = array.reshape(2, -1)[:2, :2]
+        check(lambda np_, x: getattr(np_, name)(x, x), matrix)
+
+
+def test_bool_divided_by_scalar():
+    values = np.array([True, False])
+    for divisor in (0, 0.0, -1, np.nan, 2):
+        check(lambda np_, x, divisor=divisor: x / divisor, values)
+        check(lambda np_, x, d: np_.divide(x, d), values, np.float32(divisor))
+
+
+# Constants computed outside a trace must have the same dtypes (and values) as JAX's.
+CONSTANTS = {
+    "bool": lambda np_: np_.array([True, False, True]),
+    "int": lambda np_: np_.arange(3),
+    "uint": lambda np_: np_.array([1, 2, 3], np_.uint32),
+    "float": lambda np_: np_.arange(3.0),
+}
+CONSTANT_OPS = {
+    "add": lambda a: a + 1, "add_float": lambda a: a + 1.5, "mul": lambda a: a * a, "reflected": lambda a: 2 - a * 1,
+    "divide": lambda a: a / 2, "floor_divide": lambda a: a // 2, "zero_division": lambda a: (a * 1) // 0, "mod_zero": lambda a: (a * 1) % 0,
+    "power": lambda a: a ** 2, "negate": lambda a: -(a * 1), "compare": lambda a: a == 1, "matmul": lambda a: a @ a,
+    "sum": lambda a: a.sum(), "prod": lambda a: a.prod(), "max": lambda a: a.max(), "mean": lambda a: a.mean(), "cumsum": lambda a: a.cumsum(),
+}
+
+
+@pytest.mark.parametrize("name", CONSTANT_OPS)
+def test_constants(name):
+    for make in CONSTANTS.values():
+        expected = np.asarray(CONSTANT_OPS[name](make(jax.numpy)))
+        got = CONSTANT_OPS[name](make(jnp))
+        assert got.dtype == expected.dtype
+        np.testing.assert_allclose(got, expected, rtol=1e-6)
+
+
+FLOAT_SPECIAL = np.array([7.0, -7.0, 0.0, 1.5, np.inf, -np.inf, np.nan], np.float32)
+
+
+@pytest.mark.parametrize("name", ["divide", "floor_divide", "mod"])
+def test_float_division_by_special_values(name):
+    for divisor in (0.0, -0.0, 2.0, -2.0, np.inf, -np.inf, np.nan):
+        divisors = np.full(FLOAT_SPECIAL.shape, divisor, np.float32)
+        check(lambda np_, a, b: getattr(np_, name)(a, b), FLOAT_SPECIAL, divisors)
+
+
+def test_mod_gradient():
+    x, y = np.array([7.5, -7.5, 2.0], np.float32), np.array([2.0, 2.0, -0.75], np.float32)
+    for func in (lambda np_, a, b: np_.sum(a % b), lambda np_, a, b: np_.sum(a // b * a)):
+        expected = jax.grad(lambda a, b, func=func: func(jax.numpy, a, b), argnums=(0, 1))(x, y)
+        got = jaxort.grad(lambda a, b, func=func: func(jnp, a, b), argnums=(0, 1))(x, y)
+        for ours, theirs in zip(got, expected):
+            np.testing.assert_allclose(ours, theirs)
+
+
+@pytest.mark.parametrize("name", ["div", "rem"])
+def test_lax_division(name):
+    for dtype in ("int32", "uint32", "float32"):
+        x = LARGE["uint32"] if dtype == "uint32" else LEFT[dtype]
+        y = np.array([[2, 0, 3], [1, 0, 2]], dtype) if dtype == "uint32" else np.array([2, -2, 0, 3], dtype)
+        func = getattr(jaxort.lax, name)
+        expected = np.asarray(getattr(jax.lax, name)(x, y))
+        for got in (jaxort.jit(func)(x, y), func(jnp.array(x), jnp.array(y))):
+            assert got.dtype == expected.dtype
+            np.testing.assert_allclose(got, expected)
 
 
 def test_eval_shape_dtypes():
