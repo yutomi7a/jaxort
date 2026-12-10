@@ -3,6 +3,7 @@ import sys
 import pytest
 
 
+# For tests of third-party code that does `import jax` itself.
 @pytest.fixture
 def installed():
     """Make `import jax` / `import memo` use jaxort (restored after the test)."""

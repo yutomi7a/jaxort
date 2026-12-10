@@ -9,6 +9,8 @@ from typing import Any
 class PyTreeDef:
     """Structure of a pytree (the nesting without the leaves). Supports equality and can be used as a dict key."""
 
+    # kind: leaf, none, tuple, namedtuple, list or dict. aux: dict keys or the namedtuple class.
+    # children: one PyTreeDef per element.
     __slots__ = ("aux", "children", "kind")
 
     def __init__(self, kind, aux: Any = None, children=()):
@@ -20,6 +22,7 @@ class PyTreeDef:
             return 1
         return sum(child.num_leaves for child in self.children)
 
+    # Rebuild the tree from exactly num_leaves leaves.
     def unflatten(self, leaves):
         leaf_iter = iter(leaves)
         tree = _build(self, leaf_iter)
@@ -28,6 +31,7 @@ class PyTreeDef:
             raise ValueError(f"too many leaves ({len(leftover)} left over)")
         return tree
 
+    # Nested tuple used for equality and hashing.
     def _key(self):
         return (self.kind, self.aux, tuple(child._key() for child in self.children))
 
@@ -50,6 +54,7 @@ class PyTreeDef:
         return f"({inner}{',' if len(self.children) == 1 else ''})"
 
 
+# All leaves share one PyTreeDef instance.
 _LEAF = PyTreeDef("leaf")
 
 
@@ -57,6 +62,8 @@ def _is_namedtuple(value):
     return isinstance(value, tuple) and hasattr(type(value), "_fields")
 
 
+# Depth-first traversal that appends leaves to `leaves` and returns the structure.
+# None is a node without leaves, not a leaf (as in JAX).
 def _flatten(node, leaves, is_leaf):
     if is_leaf is not None and is_leaf(node):
         leaves.append(node)
@@ -76,6 +83,7 @@ def _flatten(node, leaves, is_leaf):
     return _LEAF
 
 
+# Inverse of _flatten: consume leaves in the same depth-first order.
 def _build(treedef, leaf_iter):
     if treedef.kind == "leaf":
         return next(leaf_iter)
@@ -91,6 +99,7 @@ def _build(treedef, leaf_iter):
     return dict(zip(treedef.aux, children))
 
 
+# Public functions with the signatures of jax.tree_util.
 def tree_flatten(tree, is_leaf=None):
     leaves = []
     treedef = _flatten(tree, leaves, is_leaf)
@@ -109,12 +118,14 @@ def tree_structure(tree, is_leaf=None):
     return tree_flatten(tree, is_leaf)[1]
 
 
+# Apply f leaf by leaf; extra trees must have the same structure as the first.
 def tree_map(f, tree, *rest, is_leaf=None):
     leaves, treedef = tree_flatten(tree, is_leaf)
     others = [_flatten_like(treedef, other) for other in rest]
     return treedef.unflatten([f(*args) for args in zip(leaves, *others)])
 
 
+# Leaves of `tree`, after checking that its structure is `treedef`.
 def _flatten_like(treedef, tree):
     leaves, other_treedef = tree_flatten(tree)
     if other_treedef != treedef:

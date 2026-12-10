@@ -5,6 +5,7 @@ import onnxruntime as ort
 
 def raw_key(seed):
     """uint32[2] key data for a JAX PRNG seed."""
+    # JAX is imported inside the function so that the other helpers work without it.
     import jax
     return np.asarray(jax.random.key_data(jax.random.key(seed)))
 
@@ -12,6 +13,7 @@ def raw_key(seed):
 def op_types(model):
     """Sorted set of ONNX op types used in a model (ModelProto or serialized bytes)."""
     import onnx
+    # Accept the serialized form as well, which is what jaxort's export_onnx returns.
     if isinstance(model, (bytes, bytearray)):
         model = onnx.load_from_string(bytes(model))
     return sorted({node.op_type for node in model.graph.node})

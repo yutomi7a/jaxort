@@ -11,6 +11,7 @@ sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 # same model as tests/test_memo.py
 from rsa_model import L0, L1, S1
 
+# Single calls, a vmap over the memo model and a plain jitted function.
 results = {
     "L0": L0(),
     "S1": S1(1.5),

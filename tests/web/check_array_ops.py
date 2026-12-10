@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy
 
+# The test checks this line to be sure which backend ran.
 sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 
 floats = numpy.array([[0.5, -1.5, 2.0], [3.0, 0.25, -2.0]], numpy.float32)
@@ -20,6 +21,7 @@ keys = numpy.array([[1, 2, 1024], [3, 4, 5]], numpy.uint32)
 
 # name -> (function, input)
 cases = {}
+# `name=name` binds the current name; a plain closure would see only the last one.
 for name in ("add", "subtract", "multiply", "divide", "floor_divide", "mod", "pow", "equal", "not_equal", "less",
              "less_equal", "greater", "greater_equal", "logical_and", "logical_or", "logical_xor"):
     cases[name] = (lambda x, name=name: getattr(jnp, name)(x, other), floats)
@@ -40,9 +42,11 @@ cases.update({
     "pad": (lambda x: (jnp.pad(x, 1, constant_values=3), jnp.pad(x, 1, mode="reflect")), floats),
     "triangles": (lambda x: (jnp.diag(x), jnp.diag(x[0]), jnp.tril(x), jnp.triu(x, 1), jnp.diff(x, n=2)), floats),
 })
+# Cases that are also checked with grad.
 differentiable = ("pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles")
 
 
+# A scalar function of all outputs, so that grad can be applied.
 def loss(func, x):
     # nan_to_num: take's default mode fills out-of-bounds positions with NaN
     return sum(jnp.sum(jnp.nan_to_num(leaf) ** 2) for leaf in jax.tree_util.tree_leaves(func(x)))
@@ -51,11 +55,13 @@ def loss(func, x):
 results = {}
 
 
+# Store every output leaf, rounded, under a unique "case:mode:position" key.
 def record(name, tree):
     for position, leaf in enumerate(jax.tree_util.tree_leaves(tree)):
         results[f"{name}:{position}"] = numpy.asarray(leaf, dtype=float).round(5).tolist()
 
 
+# Run each case under jit and vmap (and grad), then print everything as one JSON line.
 for name, (func, value) in cases.items():
     record(f"{name}:jit", jax.jit(func)(value))
     record(f"{name}:vmap", jax.vmap(func)(numpy.stack([value, value[::-1]])))

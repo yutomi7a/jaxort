@@ -8,6 +8,7 @@ import jaxort.scipy.special as jsp
 
 MATRIX = np.array([[0.2, 1.5, -0.3], [2.0, -1.0, 0.7]], dtype=np.float32)
 
+# name -> (jaxort function, NumPy reference). The argument is a traced scalar.
 CASES = {
     "arith": (lambda value: (value + MATRIX) * 2 - MATRIX / (value + 3) + value ** 2, lambda value: (value + MATRIX) * 2 - MATRIX / (value + 3) + value ** 2),
     "exp_log": (lambda value: jnp.log(jnp.exp(MATRIX * value) + 1), lambda value: np.log(np.exp(MATRIX * value) + 1)),
@@ -35,6 +36,7 @@ def test_jit(name):
             np.testing.assert_allclose(jaxort.jit(func)(np.float32(value)), numpy_func(np.float32(value)), rtol=1e-5, atol=1e-6)
 
 
+# The same cases mapped over a batch of arguments.
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_vmap(name):
     func, numpy_func = CASES[name]
@@ -44,6 +46,7 @@ def test_vmap(name):
         np.testing.assert_allclose(got, np.stack([numpy_func(value) for value in values]), rtol=1e-5, atol=1e-6)
 
 
+# Indexing a constant table with argument-dependent indices.
 def test_traced_gather_from_constant():
     table = np.array([[1, 1, 0], [0, 1, 1], [0, 0, 1]], dtype=np.int32)
     func = jaxort.jit(lambda utterance, obj: jnp.array(table)[utterance, obj])
@@ -52,6 +55,7 @@ def test_traced_gather_from_constant():
             assert int(func(np.int32(utterance), np.int32(obj))) == table[utterance, obj]
 
 
+# Python scalars must not widen int32, and `/` must produce float32.
 def test_int_dtype_and_python_scalars():
     func = jaxort.jit(lambda number: (number + 1) * 2)
     result = func(np.int32(3))
@@ -60,6 +64,7 @@ def test_int_dtype_and_python_scalars():
     assert halve(np.int32(3)).dtype == np.float32
 
 
+# Identical graphs share one onnxruntime session.
 def test_session_cache():
     func = lambda value: jnp.exp(value) + MATRIX
     before = jaxort.STATS["sessions"]

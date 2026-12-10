@@ -16,6 +16,8 @@ COVARIANCE = np.array([[2.0, 0.5], [0.5, 1.0]], np.float32)
 MEAN = np.array([1.0, -1.0], np.float32)
 
 # name: (call with the same signature in jaxort and JAX, whether it matches bit for bit)
+# Cases marked False go through floating-point functions, so they are compared with a
+# tolerance instead of bit for bit.
 CASES = {
     "split": (lambda random_impl, key: random_impl.split(key), True),
     "split5": (lambda random_impl, key: random_impl.split(key, 5), True),
@@ -48,17 +50,20 @@ CASES = {
 }
 
 
+# Seeds include a negative one and the largest int32.
 @pytest.mark.parametrize("seed", [0, 42, 2 ** 31 - 1, -1, 123456789])
 def test_prngkey(seed):
     np.testing.assert_array_equal(jaxort_random.PRNGKey(seed), real_random.PRNGKey(seed))
 
 
+# Concrete key: computed with NumPy.
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_eager(name):
     func, exact = CASES[name]
     assert_tree_close(func(jaxort_random, jaxort_random.PRNGKey(7)), func(real_random, real_random.PRNGKey(7)), tol=2e-5, exact=exact)
 
 
+# Traced key: recorded as ONNX uint32 operations.
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_jit(name):
     func, exact = CASES[name]
@@ -74,6 +79,7 @@ def test_vmap_over_keys():
     assert_tree_close(got, jax.vmap(lambda key: real_random.normal(key, (3,)))(keys), tol=2e-5)
 
 
+# The seed and the distribution parameters can themselves be arguments of a jitted function.
 def test_traced_seed_and_params():
     got = jaxort.jit(lambda seed_value: jaxort_random.normal(jaxort_random.PRNGKey(seed_value), (4,)))(np.int32(5))
     assert_tree_close(got, jax.jit(lambda seed_value: real_random.normal(real_random.PRNGKey(seed_value), (4,)))(5), tol=2e-5)
@@ -87,6 +93,7 @@ def test_known_bits_without_jax_semantics_change():
     np.testing.assert_array_equal(jaxort_random.split(jaxort_random.PRNGKey(0)), [[1797259609, 2579123966], [928981903, 3453687069]])
 
 
+# An array of keys has to be mapped with vmap.
 def test_key_must_be_single():
     with pytest.raises(TypeError):
         jaxort_random.normal(jaxort_random.split(jaxort_random.PRNGKey(0), 3))

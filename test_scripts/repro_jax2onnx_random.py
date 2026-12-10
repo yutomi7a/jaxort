@@ -8,6 +8,8 @@ from _common import format_values, op_types, raw_key, session
 from jax2onnx import to_onnx
 
 
+# Run the exported model with key0, key0, key1: if the key were used, only the third output
+# would differ.
 def main():
     print("jax2onnx", metadata.version("jax2onnx"), "onnxruntime", ort.__version__)
     func = lambda key: jax.random.normal(jax.random.wrap_key_data(key), (4,))

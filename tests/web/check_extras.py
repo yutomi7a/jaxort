@@ -14,10 +14,12 @@ random, lax = jax.random, jax.lax
 key = random.PRNGKey(0)
 
 
+# Negative log density of a banana-shaped distribution, sampled below with HMC.
 def potential(position):
     return 0.5 * (position[0] ** 2 / 4.0 + (position[1] - 0.5 * position[0] ** 2) ** 2)
 
 
+# One HMC step: draw a momentum, run 10 leapfrog steps, then accept or reject.
 def hmc_step(position, key_in):
     momentum_key, accept_key = random.split(key_in)
     initial_momentum = random.normal(momentum_key, position.shape)
@@ -35,6 +37,7 @@ def hmc_step(position, key_in):
     return position, position
 
 
+# One entry per feature to compare between the two backends.
 results = {
     "split": random.split(key, 3),
     "uniform": jax.jit(lambda key_in: random.uniform(key_in, (8,)))(key),
