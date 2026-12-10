@@ -14,7 +14,7 @@ from typing import cast
 import numpy as np
 
 from . import _onnx, _runtime
-from ._tree import tree_flatten, tree_leaves
+from ._tree import tree_flatten, tree_leaves, tree_map
 
 # The graph currently being recorded; None outside tracing (ops on Traced only run while tracing).
 _graph = cast("Graph", None)
@@ -178,7 +178,7 @@ class Traced:
         return Traced(output, indices.shape, self.dtype)
 
     # Python operators. The r-variants cover `constant <op> traced`.
-    # `/` and `**` always compute in float32.
+    # `/` always computes in float32.
     # arithmetic
     def __add__(self, other): return _binary("Add", self, other)
     def __radd__(self, other): return _binary("Add", other, self)
@@ -188,8 +188,8 @@ class Traced:
     def __rmul__(self, other): return _binary("Mul", other, self)
     def __truediv__(self, other): return _binary("Div", self, other, force=F32)
     def __rtruediv__(self, other): return _binary("Div", other, self, force=F32)
-    def __pow__(self, other): return _binary("Pow", self, other, force=F32)
-    def __rpow__(self, other): return _binary("Pow", other, self, force=F32)
+    def __pow__(self, other): return _power(self, other)
+    def __rpow__(self, other): return _power(other, self)
     def __floordiv__(self, other): return _floordiv(self, other)
     def __rfloordiv__(self, other): return _floordiv(other, self)
     def __mod__(self, other): return _mod(self, other)
@@ -239,9 +239,32 @@ def _pad(value, rank):
     return Traced(output, (1,) * num_new_axes + value.shape, value.dtype)
 
 
-# Promotion order for mixed-dtype operations: the operand with the higher rank wins
-# (bool < integers < float32).
-_DTYPE_RANK = {BOOL: 0, I32: 1, I64: 1, U32: 1, F32: 2, np.dtype("float64"): 3}  # float64 is only used internally (FMA in random)
+# Promotion order for mixed-dtype operations: the operand with the higher rank wins, as in JAX with
+# x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally (FMA in random).
+_DTYPE_RANK = {BOOL: 0, U32: 1, I32: 2, I64: 3, F32: 4, np.dtype("float64"): 5}
+_KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}
+
+
+def _dtype_of(value):
+    return value.dtype if isinstance(value, Traced) else _canonical_dtype(np.asarray(value).dtype)
+
+
+# Only plain Python scalars are "weak" in JAX; NumPy scalars and arrays keep their dtype.
+def _is_weak(value):
+    return isinstance(value, (bool, int, float)) and not isinstance(value, np.generic)
+
+
+def _promote(lhs, rhs):
+    """(dtype of the result, dtype to compute in) of a binary operation, following JAX."""
+    lhs_dtype, rhs_dtype = _dtype_of(lhs), _dtype_of(rhs)
+    # A weak scalar takes the other operand's dtype, unless its kind (bool < int < float) ranks higher.
+    if _is_weak(lhs) and not _is_weak(rhs) and _KIND_RANK[rhs_dtype.kind] >= _KIND_RANK[lhs_dtype.kind]:
+        lhs_dtype = rhs_dtype
+    if _is_weak(rhs) and not _is_weak(lhs) and _KIND_RANK[lhs_dtype.kind] >= _KIND_RANK[rhs_dtype.kind]:
+        rhs_dtype = lhs_dtype
+    dtype = builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
+    # uint32 with int32 gives int32, but int64 is needed to hold both while computing (e.g. comparisons).
+    return dtype, I64 if {lhs_dtype, rhs_dtype} == {U32, I32} else dtype
 
 
 # Record an elementwise binary op with broadcasting and dtype promotion.
@@ -249,18 +272,17 @@ _DTYPE_RANK = {BOOL: 0, I32: 1, I64: 1, U32: 1, F32: 2, np.dtype("float64"): 3} 
 # output_dtype: dtype of the result if it differs from the compute dtype (bool for comparisons).
 def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
     lhs_traced, rhs_traced = isinstance(lhs, Traced), isinstance(rhs, Traced)
-    lhs_dtype = lhs.dtype if lhs_traced else _canonical_dtype(np.asarray(lhs).dtype)
-    rhs_dtype = rhs.dtype if rhs_traced else _canonical_dtype(np.asarray(rhs).dtype)
-    # Python scalars are "weak" in JAX: they take the traced operand's dtype if compatible
-    # A weak scalar whose own kind ranks above the other operand's makes the result float32.
-    if not lhs_traced and np.ndim(lhs) == 0 and not isinstance(lhs, np.ndarray):
-        lhs_dtype = rhs_dtype if _DTYPE_RANK[rhs_dtype] >= _DTYPE_RANK[_canonical_dtype(np.asarray(lhs).dtype)] else F32
-    if not rhs_traced and np.ndim(rhs) == 0 and not isinstance(rhs, np.ndarray):
-        rhs_dtype = lhs_dtype if _DTYPE_RANK[lhs_dtype] >= _DTYPE_RANK[_canonical_dtype(np.asarray(rhs).dtype)] else F32
-    # The compute dtype. ONNX has no arithmetic on booleans, so bool + bool etc. runs in int32.
-    dtype = force or builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
-    if op_type in ("Add", "Sub", "Mul") and dtype == BOOL:
-        dtype = I32
+    result_dtype, dtype = _promote(lhs, rhs) if force is None else (force, force)
+    # ONNX has no arithmetic on booleans. As in JAX, + is "or", * is "and" and - is an error.
+    if force is None and dtype == BOOL:
+        if op_type == "Sub":
+            raise TypeError("subtracting booleans is not supported (use ^ or logical_xor)")
+        if op_type in ("Add", "Mul"):
+            op_type = "Or" if op_type == "Add" else "And"
+        elif op_type != "Equal":  # Max, Min and the order comparisons
+            dtype = I32
+    if op_type == "Pow" and dtype == U32:  # ONNX Pow has no uint32 kernel
+        dtype = I64
     lhs_shape, rhs_shape = (lhs.shape if lhs_traced else np.shape(lhs)), (rhs.shape if rhs_traced else np.shape(rhs))
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
 
@@ -272,7 +294,8 @@ def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
         return _graph.const(np.asarray(operand), dtype)
 
     lhs_name, rhs_name = as_input(lhs, lhs_traced), as_input(rhs, rhs_traced)
-    return Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
+    output = Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
+    return output if output_dtype else _cast(output, result_dtype)
 
 
 def _bitwise(kind, lhs, rhs):
@@ -300,10 +323,7 @@ def _is_integer(value):
 # Floor division with NumPy / JAX rounding (toward negative infinity).
 def _floordiv(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
-        quotient = _binary("Div", lhs, rhs)  # truncates toward zero, so step down where the signs differ and it is inexact
-        inexact = _binary("Sub", lhs, _binary("Mul", quotient, rhs)) != 0
-        signs_differ = less(lhs, 0) != less(rhs, 0)
-        return _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), quotient.dtype))
+        return _integer_division(lhs, rhs, remainder=False)
     return floor(_binary("Div", lhs, rhs, force=F32))
 
 
@@ -311,14 +331,66 @@ def _floordiv(lhs, rhs):
 # x - floor(x / y) * y.
 def _mod(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
-        return _binary("Mod", lhs, rhs)
+        return _integer_division(lhs, rhs, remainder=True)
     return lhs - floor(_binary("Div", lhs, rhs, force=F32)) * rhs
+
+
+# Integer // and %. onnxruntime fails on a zero divisor, so divide by 1 there and then write the
+# values that JAX returns: x % 0 is 0; x // 0 is -2 (-1 for x == 0), or the largest value for uint32.
+def _integer_division(lhs, rhs, remainder):
+    result_dtype, dtype = _promote(lhs, rhs)
+    if result_dtype == BOOL:
+        result_dtype = dtype = I32
+    by_zero = equal(rhs, 0)
+    may_be_zero = isinstance(by_zero, Traced) or bool(np.any(by_zero))
+    divisor = where(by_zero, 1, rhs) if may_be_zero else rhs
+    if remainder:
+        output = _binary("Mod", lhs, divisor, force=dtype)
+        fill = 0
+    else:
+        quotient = _binary("Div", lhs, divisor, force=dtype)  # truncates toward zero, so step down where the signs differ and it is inexact
+        inexact = _binary("Sub", lhs, _binary("Mul", quotient, divisor, force=dtype), force=dtype) != 0
+        signs_differ = less(lhs, 0) != less(divisor, 0)
+        output = _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), dtype), force=dtype)
+        if may_be_zero:
+            fill = np.uint32(0xFFFFFFFF) if result_dtype == U32 else where(equal(lhs, 0), -1, -2)
+    if may_be_zero:
+        output = where(by_zero, fill, output)
+    return _cast(output, result_dtype)
+
+
+# ** and jnp.power. Floating-point powers compute in float32; integer powers stay integers.
+def _power(base, exponent):
+    dtype, _ = _promote(base, exponent)
+    exponent_dtype = _dtype_of(exponent)
+    # As in JAX, a constant integer scalar exponent keeps the dtype of an integer or boolean base.
+    if not isinstance(exponent, Traced) and np.ndim(exponent) == 0 and exponent_dtype.kind in "biu" and _dtype_of(base).kind != "f":
+        dtype = _dtype_of(base)
+    if dtype.kind == "f":
+        return _binary("Pow", base, exponent, force=F32)
+    dtype = I32 if dtype == BOOL else dtype
+    result = _binary("Pow", base, exponent, force=dtype)
+    # 0 ** negative is infinite, which has no integer value; JAX returns 0.
+    if exponent_dtype.kind == "i" and (isinstance(exponent, Traced) or np.any(np.asarray(exponent) < 0)):
+        result = where(logical_and(equal(base, 0), less(exponent, 0)), 0, result)
+    return result
 
 
 # Elementwise op that keeps shape and dtype. float_only casts integer / bool inputs to float32.
 def _unary(op_type, value, float_only=False):
     if float_only:
         value = _cast(value, F32)
+    elif op_type in ("Floor", "Ceil") and value.dtype.kind != "f":
+        return value  # already whole numbers
+    elif op_type == "Not":
+        value = _cast(value, BOOL)
+    elif value.dtype == BOOL:
+        if op_type == "Abs":
+            return value
+        if op_type in ("Neg", "Sign"):
+            raise TypeError(f"{op_type} is not defined for booleans")
+    elif value.dtype == U32 and op_type == "Neg":
+        return _binary("Sub", 0, value)  # ONNX Neg has no uint32 kernel
     return Traced(_graph.op(op_type, [value.name]), value.shape, value.dtype)
 
 
@@ -563,15 +635,8 @@ def stack(xs, axis=0):
 def where(c, a, b):
     if _first_traced(c, a, b) is None:
         return _as_constant(np.where(c, a, b))
-    # promote a, b to a common dtype via a no-op binary op trick
     a_traced, b_traced = isinstance(a, Traced), isinstance(b, Traced)
-    a_dtype = a.dtype if a_traced else _canonical_dtype(np.asarray(a).dtype)
-    b_dtype = b.dtype if b_traced else _canonical_dtype(np.asarray(b).dtype)
-    if not a_traced and np.ndim(a) == 0 and not isinstance(a, np.ndarray) and b_traced:
-        a_dtype = b_dtype if _DTYPE_RANK[b_dtype] >= _DTYPE_RANK[a_dtype] else F32
-    if not b_traced and np.ndim(b) == 0 and not isinstance(b, np.ndarray) and a_traced:
-        b_dtype = a_dtype if _DTYPE_RANK[a_dtype] >= _DTYPE_RANK[b_dtype] else F32
-    dtype = builtins.max(a_dtype, b_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
+    dtype, _ = _promote(a, b)
     c_shape = c.shape if isinstance(c, Traced) else np.shape(c)
     a_shape, b_shape = (a.shape if a_traced else np.shape(a)), (b.shape if b_traced else np.shape(b))
     shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
@@ -581,7 +646,7 @@ def where(c, a, b):
             return _pad(_cast(operand, dtype), len(shape)).name
         return _graph.const(np.asarray(operand), dtype)
 
-    select_dtype = I32 if dtype == BOOL else dtype  # onnxruntime has no Where kernel for booleans
+    select_dtype = {BOOL: I32, U32: I64}.get(dtype, dtype)  # onnxruntime has no Where kernel for bool or uint32
     output = _graph.op("Where", [as_input(c, BOOL), as_input(a, select_dtype), as_input(b, select_dtype)])
     return _cast(Traced(output, shape, select_dtype), dtype)
 
@@ -602,12 +667,12 @@ def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
 
 
 # Build a unary jnp function: NumPy for constants, one ONNX node for traced values.
-# Ops other than Abs / Neg / Not compute in float32.
+# Ops other than Abs / Neg / Not / Floor / Ceil / Sign compute in float32.
 def _ufunc(numpy_func, onnx_op):
     def ufunc(x, *args, **kwargs):
         if not isinstance(x, Traced):
             return _as_constant(numpy_func(x, *args, **kwargs))
-        return _unary(onnx_op, x, float_only=onnx_op not in ("Abs", "Neg", "Not"))
+        return _unary(onnx_op, x, float_only=onnx_op not in ("Abs", "Neg", "Not", "Floor", "Ceil", "Sign"))
     ufunc.__name__ = numpy_func.__name__
     return ufunc
 
@@ -623,6 +688,10 @@ logical_not = _ufunc(np.logical_not, "Not")
 def round(x, decimals=0):
     if not isinstance(x, Traced):
         return _as_constant(np.round(x, decimals))
+    if x.dtype == BOOL:
+        raise TypeError("jnp.round is not defined for booleans")
+    if x.dtype.kind in "iu" and decimals >= 0:
+        return x
     if decimals:
         return _unary("Round", _cast(x, F32) * 10.0 ** decimals) / 10.0 ** decimals
     return _unary("Round", x, float_only=True)
@@ -641,7 +710,11 @@ sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "
 
 
 def square(x):
-    return x * x if isinstance(x, Traced) else _as_constant(np.square(x))
+    if not isinstance(x, Traced):
+        return _as_constant(np.square(x))
+    if x.dtype == BOOL:  # as in JAX, the square of a boolean is an int32
+        x = _cast(x, I32)
+    return x * x
 
 
 def reciprocal(x):
@@ -649,7 +722,7 @@ def reciprocal(x):
 
 
 def power(a, b):
-    return _as_constant(np.power(a, b)) if _first_traced(a, b) is None else _binary("Pow", a, b, force=F32)
+    return _as_constant(np.power(a, b)) if _first_traced(a, b) is None else _power(a, b)
 
 
 def min(x, axis=None, keepdims=False, **kwargs):
@@ -1229,8 +1302,7 @@ class ShapeDtypeStruct:
         self.shape, self.dtype = tuple(shape), np.dtype(dtype)
 
 
-# Trace f into a throwaway graph to learn the output shape without computing anything.
-# The reported dtype is always float32, and only a single (non-pytree) output is handled.
+# Trace f into a throwaway graph to learn the output shapes and dtypes without computing anything.
 def eval_shape(f, *args, **kwargs):
     global _graph
     saved_graph, _graph = _graph, Graph()
@@ -1239,8 +1311,13 @@ def eval_shape(f, *args, **kwargs):
             if isinstance(arg, ShapeDtypeStruct):
                 return Traced(_graph.fresh("x"), arg.shape, _canonical_dtype(arg.dtype))
             return arg
+
+        def describe(value):
+            value = value if isinstance(value, Traced) else _as_constant(value)
+            return ShapeDtypeStruct(value.shape, value.dtype)
+
         output = f(*[as_traced(a) for a in args], **{name: as_traced(arg_value) for name, arg_value in kwargs.items()})
-        return ShapeDtypeStruct(np.shape(output) if not isinstance(output, Traced) else output.shape, F32)
+        return tree_map(describe, output)
     finally:
         _graph = saved_graph
 

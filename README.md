@@ -66,7 +66,7 @@ def leapfrog(q, p):
 - **`jax.random`**: computes JAX's threefry2x32 (with the `jax_threefry_partitionable=True` layout) using uint32
   additions, XORs and shifts. `PRNGKey` / `key`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
   `categorical`, `choice` and `rademacher` match JAX bit for bit; `normal`, `gumbel`, `exponential`, `laplace`,
-  `logistic`, `cauchy`, `truncated_normal` and `multivariate_normal` (with a concrete `cov`) match up to ~1e-5
+  `logistic`, `cauchy`, `truncated_normal` and `multivariate_normal` (with a concrete `cov`) match up to ~2e-5
   rounding differences. A key is a uint32 array of shape `(2,)`, and `jax.random.key` returns the same thing.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` are recorded as ONNX Loop; `cond`, `switch` and `select`
   compute both branches and select (same as vmapped JAX). Called outside `jit`, the whole loop is still computed as one model.

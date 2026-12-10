@@ -43,6 +43,14 @@ cases.update({
     "triangles": (lambda x: (jnp.diag(x), jnp.diag(x[0]), jnp.tril(x), jnp.triu(x, 1), jnp.diff(x, n=2)), floats),
 })
 # Cases that are also checked with grad.
+# Integer dtypes need other kernels than floats (Pow and Where in int64 for uint32, division by zero).
+cases.update({
+    "int_power": (lambda x: (x ** 2, x ** -1, jnp.power(2, jnp.abs(x))), ints),
+    "uint_ops": (lambda x: (x ** 2, jnp.where(x > 2, x, 0), jnp.negative(x), x // (x % 2), x % 0, x < jnp.int32(-1)), keys),
+    "int_zero_division": (lambda x: (x // 0, x % 0, x // (x > 0), x % (x > 0)), ints),
+    "bool_ops": (lambda x: (jnp.add(x > 0, x > 1), jnp.multiply(x > 0, x > 1), jnp.maximum(x > 0, x > 1), (x > 0) + 1,
+                            jnp.less(x > 0, x > 1), jnp.square(x > 0)), floats),
+})
 differentiable = ("pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles")
 
 
