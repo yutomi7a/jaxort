@@ -13,7 +13,7 @@
 # ]
 #
 # [tool.uv.sources]
-# jaxort = { path = "jaxort-0.3.1-py3-none-any.whl" }
+# jaxort = { path = "..", editable = true }
 # ///
 #
 # Comparing jaxort with jax2onnx
@@ -21,17 +21,15 @@
 # The same small functions (exp/sum, grad, vmap, loop, cond, grad through a loop, random numbers) are computed with
 #   - real JAX
 #   - jax2onnx 0.19.1 (converts a JAX jaxpr to ONNX)
-#   - jaxort 0.3.1 (records the Python execution as ONNX without using JAX, and runs it on onnxruntime)
+#   - jaxort (records the Python execution as ONNX without using JAX, and runs it on onnxruntime)
 # and the ONNX node lists and numerical results are shown side by side.
 #
-# The wheel is not tracked by git, so build it first from the project root:
-#   uv build --wheel --out-dir test_scripts
-#
-# How to run (with this file and jaxort-0.3.1-py3-none-any.whl in the same folder):
-#   uvx marimo edit --sandbox compare_jaxort_jax2onnx.py
+# How to run, from the project root (jaxort is installed from this checkout):
+#   uvx marimo edit --sandbox test_scripts/compare_jaxort_jax2onnx.py
 # or
-#   uv run -p 3.14 --with marimo --with numpy --with pandas --with altair --with jax --with jax2onnx==0.19.1 \
-#     --with onnx --with onnxruntime --with ./jaxort-0.3.1-py3-none-any.whl marimo edit compare_jaxort_jax2onnx.py
+#   uv run --no-project -p 3.14 --with marimo --with numpy --with pandas --with altair --with jax \
+#     --with jax2onnx==0.19.1 --with onnx --with onnxruntime --with-editable . \
+#     marimo edit test_scripts/compare_jaxort_jax2onnx.py
 #
 # It needs real JAX, so it does not run in the browser (WASM).
 
@@ -607,7 +605,7 @@ def _(mo):
     mo.md(r"""
     ## 6. Summary
 
-    | | jax2onnx 0.19.1 | jaxort 0.3.1 |
+    | | jax2onnx 0.19.1 | jaxort |
     |---|---|---|
     | What it does | Converts JAX to an ONNX file | Both records and runs, as a substitute for JAX |
     | JAX itself | Required | Not needed (runs in the browser) |
@@ -616,7 +614,8 @@ def _(mo):
     | Differentiation | Converts the jaxpr after JAX has differentiated it (not through a whole loop) | Walks the recorded graph backwards itself (also through `fori_loop` / `scan`) |
     | cond | `If` (computes one side) | Computes both and uses `Where` |
     | Random numbers | `RandomNormal` and the like that ignore the key (issue #11) | threefry, the same stream as JAX |
-    | Graph size | Fewer nodes (especially for derivatives) | More nodes, since derivatives keep the original function's nodes, though often fewer bytes |
+    | Node count | The same or fewer, except for `cond` | More for derivatives (the original function's nodes remain) and random numbers (threefry) |
+    | Bytes | Smaller for `grad` and random numbers (though its random numbers ignore the key) | Smaller for `exp/sum`, `vmap`, the loop and `cond` |
 
     In short: use jax2onnx to **export a fixed model in advance and distribute it**, and
     jaxort to **run code that learners have edited (such as memo models) on the spot in the browser**.
