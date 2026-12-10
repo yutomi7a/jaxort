@@ -93,7 +93,9 @@ def test_integer_power(dtype):
     for exponent in (0, 1, 2, 31, 40, 70):  # constant exponent
         check(lambda np_, x, exponent=exponent: x ** exponent, base)
     check(lambda np_, x: x ** -1, base)  # both raise TypeError
-    for exponent in (-3, -1, 0, 2, 31, 63, 64, 101):  # traced and constant array exponents
+    # Traced and constant array exponents. Only 0 to 63: outside that range JAX's results are
+    # implementation details (jax.numpy.power documents negative ones as implementation-defined).
+    for exponent in (0, 2, 31, 63):
         exponents = np.full(base.shape, exponent, np.int32)
         check(lambda np_, x, e: np_.power(x, e), base, exponents)
         check(lambda np_, x, exponents=exponents: x ** exponents, base)
