@@ -1,6 +1,6 @@
 // Install the jaxort wheel into Pyodide and compute a real memo-lang model with onnxruntime-web.
-// Usage: node --experimental-wasm-jspi run_pyodide.mjs <jaxort wheel> <Python script>
-// (Pyodide's run_sync uses JSPI, so Node.js 22 needs --experimental-wasm-jspi)
+// Usage: node [--experimental-wasm-jspi] run_pyodide.mjs <jaxort wheel> <Python script>
+// (Pyodide's run_sync uses JSPI. Node.js 22 needs the flag to enable it; Node.js 26 rejects the flag)
 import { loadPyodide } from "pyodide";
 import fs from "node:fs";
 import path from "node:path";
