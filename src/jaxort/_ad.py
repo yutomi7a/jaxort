@@ -15,7 +15,7 @@ from ._tree import tree_flatten
 _NONDIFF = {
     "Shape", "Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual", "Not", "And", "Or",
     "BitwiseAnd", "BitwiseOr", "BitwiseXor", "BitwiseNot", "BitShift", "ArgMax", "ArgMin", "IsNaN", "IsInf",
-    "Floor", "Ceil", "Round", "Sign", "Mod",
+    "Floor", "Ceil", "Round", "Sign",
 }
 
 
@@ -105,6 +105,14 @@ def _vjp_mul(inputs, output, attrs, cotangent):
 def _vjp_div(inputs, output, attrs, cotangent):
     lhs, rhs = _val(inputs[0]), _val(inputs[1])
     return [_sum_to(cotangent / rhs, _shape_of(lhs)), _sum_to(-cotangent * lhs / (rhs * rhs), _shape_of(rhs))]
+
+
+# fmod(a, b) = a - trunc(a / b) * b, where the truncated quotient is constant. (Integer Mod has no
+# gradient and never reaches this rule.)
+def _vjp_mod(inputs, output, attrs, cotangent):
+    lhs, rhs, result = _val(inputs[0]), _val(inputs[1]), _val(output)
+    quotient = core.round((lhs - result) / rhs)
+    return [_sum_to(cotangent, _shape_of(lhs)), _sum_to(-cotangent * quotient, _shape_of(rhs))]
 
 
 # d/da a^b = b * a^(b-1); d/db a^b = a^b * log(a), taken as 0 at a = 0. The exponent's
@@ -281,7 +289,7 @@ def _vjp_cast(inputs, output, attrs, cotangent):
 # ONNX op type -> VJP rule. An op that takes part in differentiation and is missing here
 # raises NotImplementedError.
 _RULES = {
-    "Add": _vjp_add, "Sub": _vjp_sub, "Mul": _vjp_mul, "Div": _vjp_div, "Pow": _vjp_pow,
+    "Add": _vjp_add, "Sub": _vjp_sub, "Mul": _vjp_mul, "Div": _vjp_div, "Mod": _vjp_mod, "Pow": _vjp_pow,
     "Max": _vjp_max, "Min": lambda *args: _vjp_max(*args, less=True),
     "Neg": _unary(lambda operand, result, cotangent: -cotangent),
     "Identity": _unary(lambda operand, result, cotangent: cotangent),

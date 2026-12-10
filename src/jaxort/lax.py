@@ -258,8 +258,9 @@ def stop_gradient(x):
 add = lambda x, y: x + y
 sub = lambda x, y: x - y
 mul = lambda x, y: x * y
-div = lambda x, y: x / y
-rem = lambda x, y: x % y
+# div and rem are not `/` and `%`: on integers they truncate toward zero.
+div = lambda x, y: core._lax_division(x, y, remainder=False)
+rem = lambda x, y: core._lax_division(x, y, remainder=True)
 neg = core.negative
 exp, log, log1p, expm1, sqrt, tanh = core.exp, core.log, core.log1p, core.expm1, core.sqrt, core.tanh
 sin, cos, abs, sign, floor, ceil, round = core.sin, core.cos, core.abs, core.sign, core.floor, core.ceil, core.round
