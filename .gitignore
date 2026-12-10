@@ -224,3 +224,6 @@ __marimo__/
 
 # tests/web
 node_modules/
+
+# Built wheels (create with `uv build --wheel`)
+*.whl

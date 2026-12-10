@@ -1,8 +1,8 @@
 """Core of the jax / jax.numpy stand-in: records computations as an ONNX graph.
 
 memo-lang (pure Python) compiles `@memo` models into `@jax.jit` functions. jaxort's `jit` traces such a function once
-per combination of argument types and records computations on argument-dependent values (class `T`) as ONNX nodes.
-Values that do not depend on the arguments (domains, constants) are computed eagerly with NumPy (class `CArr`).
+per combination of argument types and records computations on argument-dependent values (class `Traced`) as ONNX nodes.
+Values that do not depend on the arguments (domains, constants) are computed eagerly with NumPy (class `ConstArray`).
 The recorded graph is serialized to an ONNX model (`_onnx.py`) and run with onnxruntime (onnxruntime-web in the browser).
 Every recorded value has a leading batch axis B, so the same model computes both a single call (B=1) and
 a call mapped with `jax.vmap` (B=N).
@@ -16,24 +16,24 @@ import numpy as np
 from . import _onnx, _runtime
 from ._tree import tree_flatten, tree_leaves
 
-# The graph currently being recorded; None outside tracing (ops on T only run while tracing).
-_G = cast("Graph", None)
+# The graph currently being recorded; None outside tracing (ops on Traced only run while tracing).
+_graph = cast("Graph", None)
 
-_ONNX_T = _onnx.DTYPE_TO_ONNX
-F32, I32, I64, BOOL, U32 = (np.dtype(x) for x in ("float32", "int32", "int64", "bool", "uint32"))
+_ONNX_TYPE = _onnx.DTYPE_TO_ONNX
+F32, I32, I64, BOOL, U32 = (np.dtype(name) for name in ("float32", "int32", "int64", "bool", "uint32"))
 
 
-def _canon(dt):
-    dt = np.dtype(dt)
-    if dt.kind == "f":
+def _canonical_dtype(dtype):
+    dtype = np.dtype(dtype)
+    if dtype.kind == "f":
         return F32
-    if dt.kind == "u" and dt.itemsize >= 4:
+    if dtype.kind == "u" and dtype.itemsize >= 4:
         return U32  # PRNG keys (jax.random) are uint32
-    if dt.kind in "iu":
+    if dtype.kind in "iu":
         return I32
-    if dt.kind == "b":
+    if dtype.kind == "b":
         return BOOL
-    raise TypeError(f"unsupported dtype {dt}")
+    raise TypeError(f"unsupported dtype {dtype}")
 
 
 class Graph:
@@ -42,67 +42,67 @@ class Graph:
     def __init__(self, parent=None):
         self.nodes, self.parent = [], parent
         if parent is None:
-            self.root, self.inits, self.n = self, [], 0
-            self.info = {}      # name -> (shape without the batch axis, dtype). Registered when a T is created (used by grad)
-            self.consts = {}    # constant name -> value
-            self.nograd = set()  # outputs of stop_gradient
+            self.root, self.initializers, self.name_count = self, [], 0
+            self.value_specs = {}      # name -> (shape without the batch axis, dtype). Registered when a Traced is created (used by grad)
+            self.constants = {}    # constant name -> value
+            self.no_grad = set()  # outputs of stop_gradient
             self.loops = {}     # name of a Loop's first output -> information for differentiation (see _loop)
             self.stacked = {}   # name of per-iteration Loop outputs reordered to (B, iterations, ...) -> name of the Loop output
         else:
-            self.root, self.inits = parent.root, parent.inits
-            self.info, self.consts, self.nograd = parent.info, parent.consts, parent.nograd
+            self.root, self.initializers = parent.root, parent.initializers
+            self.value_specs, self.constants, self.no_grad = parent.value_specs, parent.constants, parent.no_grad
             self.loops, self.stacked = parent.loops, parent.stacked
-        self.ref = None  # a traced value used to get the size of the batch axis B (used by _batch_const)
+        self.batch_ref = None  # a traced value used to get the size of the batch axis B (used by _batch_const)
 
-    def fresh(self, p="v"):
-        self.root.n += 1
-        return f"{p}{self.root.n}"
+    def fresh(self, prefix="v"):
+        self.root.name_count += 1
+        return f"{prefix}{self.root.name_count}"
 
-    def const(self, arr, dt=None):
-        arr = np.asarray(arr)
-        if dt is not None:
-            arr = arr.astype(dt)
+    def const(self, np_array, dtype=None):
+        np_array = np.asarray(np_array)
+        if dtype is not None:
+            np_array = np_array.astype(dtype)
         name = self.fresh("c")
-        arr = np.array(arr, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
-        self.inits.append((name, arr))
-        self.consts[name] = arr
+        np_array = np.array(np_array, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
+        self.initializers.append((name, np_array))
+        self.constants[name] = np_array
         return name
 
-    def op(self, op, inputs, **attrs):
-        out = self.fresh()
-        self.nodes.append((op, list(inputs), [out], attrs))
-        return out
+    def op(self, op_type, inputs, **attrs):
+        output = self.fresh()
+        self.nodes.append((op_type, list(inputs), [output], attrs))
+        return output
 
 
-class CArr(np.ndarray):
+class ConstArray(np.ndarray):
     """Eager constant. Only difference from ndarray: indexing with a traced index records a Gather."""
 
     def __getitem__(self, key):
-        k = key if isinstance(key, tuple) else (key,)
-        if builtins.any(isinstance(x, T) for x in k):
-            return _gather_const(np.asarray(self), k)
+        keys = key if isinstance(key, tuple) else (key,)
+        if builtins.any(isinstance(item, Traced) for item in keys):
+            return _gather_const(np.asarray(self), keys)
         return super().__getitem__(key)
 
 
-def _c(x):
-    """Eager value → CArr with JAX-like default dtypes."""
-    a = np.asarray(x)
-    if a.dtype.kind in "fiu" and a.dtype not in (F32, I32, U32):
-        a = a.astype(_canon(a.dtype))
-    return a.view(CArr)
+def _as_constant(value):
+    """Eager value → ConstArray with JAX-like default dtypes."""
+    np_array = np.asarray(value)
+    if np_array.dtype.kind in "fiu" and np_array.dtype not in (F32, I32, U32):
+        np_array = np_array.astype(_canonical_dtype(np_array.dtype))
+    return np_array.view(ConstArray)
 
 
-class T:
+class Traced:
     """Traced value: ONNX tensor of physical shape (B, *shape)."""
     __array_ufunc__ = None  # make NumPy defer to our reflected operators
 
     def __init__(self, name, shape, dtype):
-        self.name, self.shape, self.dtype = name, tuple(int(s) for s in shape), np.dtype(dtype)
-        if _G is not None:
-            _G.info[name] = (self.shape, self.dtype)
+        self.name, self.shape, self.dtype = name, tuple(int(size) for size in shape), np.dtype(dtype)
+        if _graph is not None:
+            _graph.value_specs[name] = (self.shape, self.dtype)
 
-    ndim = property(lambda s: len(s.shape))
-    size = property(lambda s: int(np.prod(s.shape)))
+    ndim = property(lambda self: len(self.shape))
+    size = property(lambda self: int(np.prod(self.shape)))
 
     def __len__(self):
         return self.shape[0]
@@ -111,10 +111,10 @@ class T:
         raise TypeError("traced value used in Python control flow (not allowed in memo/JAX either)")
 
     def __repr__(self):
-        return f"T({self.name}, {self.shape}, {self.dtype})"
+        return f"Traced({self.name}, {self.shape}, {self.dtype})"
 
-    def astype(self, dt):
-        return _cast(self, _canon(dt))
+    def astype(self, dtype):
+        return _cast(self, _canonical_dtype(dtype))
 
     def sum(self, axis=None, keepdims=False):
         return _reduce("ReduceSum", self, axis, keepdims)
@@ -132,7 +132,7 @@ class T:
         return reshape(self, (-1,))
 
     flatten = ravel
-    T = property(lambda s: permute_dims(s))
+    T = property(lambda self: permute_dims(self))
 
     def squeeze(self, axis=None):
         return squeeze(self, axis)
@@ -148,397 +148,404 @@ class T:
         return reshape(self, shape)
 
     def __getitem__(self, key):
-        k = key if isinstance(key, tuple) else (key,)
-        if builtins.any(isinstance(x, T) for x in k):
-            return _gather_traced(self, k)
-        idx = np.arange(self.size).reshape(self.shape)[key]
-        flat = T(_G.op("Reshape", [self.name, _G.const([0, -1], I64)]), (self.size,), self.dtype).name
-        out = _G.op("Gather", [flat, _G.const(idx, I64)], axis=1)
-        return T(out, idx.shape, self.dtype)
+        keys = key if isinstance(key, tuple) else (key,)
+        if builtins.any(isinstance(item, Traced) for item in keys):
+            return _gather_traced(self, keys)
+        indices = np.arange(self.size).reshape(self.shape)[key]
+        flat = Traced(_graph.op("Reshape", [self.name, _graph.const([0, -1], I64)]), (self.size,), self.dtype).name
+        output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
+        return Traced(output, indices.shape, self.dtype)
 
     # arithmetic
-    def __add__(s, o): return _bin("Add", s, o)
-    def __radd__(s, o): return _bin("Add", o, s)
-    def __sub__(s, o): return _bin("Sub", s, o)
-    def __rsub__(s, o): return _bin("Sub", o, s)
-    def __mul__(s, o): return _bin("Mul", s, o)
-    def __rmul__(s, o): return _bin("Mul", o, s)
-    def __truediv__(s, o): return _bin("Div", s, o, force=F32)
-    def __rtruediv__(s, o): return _bin("Div", o, s, force=F32)
-    def __pow__(s, o): return _bin("Pow", s, o, force=F32)
-    def __rpow__(s, o): return _bin("Pow", o, s, force=F32)
-    def __floordiv__(s, o): return _floordiv(s, o)
-    def __rfloordiv__(s, o): return _floordiv(o, s)
-    def __mod__(s, o): return _mod(s, o)
-    def __rmod__(s, o): return _mod(o, s)
-    def __eq__(s, o): return _bin("Equal", s, o, out=BOOL)
-    def __ne__(s, o): return _unary("Not", _bin("Equal", s, o, out=BOOL))
-    def __lt__(s, o): return _bin("Less", s, o, out=BOOL)
-    def __le__(s, o): return _bin("LessOrEqual", s, o, out=BOOL)
-    def __gt__(s, o): return _bin("Greater", s, o, out=BOOL)
-    def __ge__(s, o): return _bin("GreaterOrEqual", s, o, out=BOOL)
-    def __and__(s, o): return _bitwise("And", s, o)
+    def __add__(self, other): return _binary("Add", self, other)
+    def __radd__(self, other): return _binary("Add", other, self)
+    def __sub__(self, other): return _binary("Sub", self, other)
+    def __rsub__(self, other): return _binary("Sub", other, self)
+    def __mul__(self, other): return _binary("Mul", self, other)
+    def __rmul__(self, other): return _binary("Mul", other, self)
+    def __truediv__(self, other): return _binary("Div", self, other, force=F32)
+    def __rtruediv__(self, other): return _binary("Div", other, self, force=F32)
+    def __pow__(self, other): return _binary("Pow", self, other, force=F32)
+    def __rpow__(self, other): return _binary("Pow", other, self, force=F32)
+    def __floordiv__(self, other): return _floordiv(self, other)
+    def __rfloordiv__(self, other): return _floordiv(other, self)
+    def __mod__(self, other): return _mod(self, other)
+    def __rmod__(self, other): return _mod(other, self)
+    def __eq__(self, other): return _binary("Equal", self, other, output_dtype=BOOL)
+    def __ne__(self, other): return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))
+    def __lt__(self, other): return _binary("Less", self, other, output_dtype=BOOL)
+    def __le__(self, other): return _binary("LessOrEqual", self, other, output_dtype=BOOL)
+    def __gt__(self, other): return _binary("Greater", self, other, output_dtype=BOOL)
+    def __ge__(self, other): return _binary("GreaterOrEqual", self, other, output_dtype=BOOL)
+    def __and__(self, other): return _bitwise("And", self, other)
     __rand__ = __and__
-    def __or__(s, o): return _bitwise("Or", s, o)
+    def __or__(self, other): return _bitwise("Or", self, other)
     __ror__ = __or__
-    def __xor__(s, o): return _bitwise("Xor", s, o)
+    def __xor__(self, other): return _bitwise("Xor", self, other)
     __rxor__ = __xor__
-    def __lshift__(s, o): return _shift(s, o, "LEFT")
-    def __rshift__(s, o): return _shift(s, o, "RIGHT")
-    def __matmul__(s, o): return matmul(s, o)
-    def __rmatmul__(s, o): return matmul(o, s)
+    def __lshift__(self, other): return _shift(self, other, "LEFT")
+    def __rshift__(self, other): return _shift(self, other, "RIGHT")
+    def __matmul__(self, other): return matmul(self, other)
+    def __rmatmul__(self, other): return matmul(other, self)
 
-    def __invert__(s):
-        if s.dtype == BOOL:
-            return _unary("Not", s)
-        return _unary("BitwiseNot", s)
-    def __neg__(s): return _unary("Neg", s)
-    def __abs__(s): return _unary("Abs", s)
+    def __invert__(self):
+        if self.dtype == BOOL:
+            return _unary("Not", self)
+        return _unary("BitwiseNot", self)
+    def __neg__(self): return _unary("Neg", self)
+    def __abs__(self): return _unary("Abs", self)
     __hash__ = object.__hash__
 
 
-def _cast(t, dt):
-    if t.dtype == dt:
-        return t
-    return T(_G.op("Cast", [t.name], to=_ONNX_T[dt]), t.shape, dt)
+def _cast(value, dtype):
+    if value.dtype == dtype:
+        return value
+    return Traced(_graph.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)
 
 
-def _pad(t, rank):
+def _pad(value, rank):
     """Insert logical axes at the front (after the batch axis) to reach `rank`."""
-    k = rank - t.ndim
-    if k <= 0:
-        return t
-    out = _G.op("Unsqueeze", [t.name, _G.const(list(range(1, 1 + k)), I64)])
-    return T(out, (1,) * k + t.shape, t.dtype)
+    num_new_axes = rank - value.ndim
+    if num_new_axes <= 0:
+        return value
+    output = _graph.op("Unsqueeze", [value.name, _graph.const(list(range(1, 1 + num_new_axes)), I64)])
+    return Traced(output, (1,) * num_new_axes + value.shape, value.dtype)
 
 
-_RANK = {BOOL: 0, I32: 1, I64: 1, U32: 1, F32: 2, np.dtype("float64"): 3}  # float64 is only used internally (FMA in random)
+_DTYPE_RANK = {BOOL: 0, I32: 1, I64: 1, U32: 1, F32: 2, np.dtype("float64"): 3}  # float64 is only used internally (FMA in random)
 
 
-def _bin(op, a, b, force=None, out=None, **attrs):
-    ta, tb = isinstance(a, T), isinstance(b, T)
-    da = a.dtype if ta else _canon(np.asarray(a).dtype)
-    db = b.dtype if tb else _canon(np.asarray(b).dtype)
+def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
+    lhs_traced, rhs_traced = isinstance(lhs, Traced), isinstance(rhs, Traced)
+    lhs_dtype = lhs.dtype if lhs_traced else _canonical_dtype(np.asarray(lhs).dtype)
+    rhs_dtype = rhs.dtype if rhs_traced else _canonical_dtype(np.asarray(rhs).dtype)
     # Python scalars are "weak" in JAX: they take the traced operand's dtype if compatible
-    if not ta and np.ndim(a) == 0 and not isinstance(a, np.ndarray):
-        da = db if _RANK[db] >= _RANK[_canon(np.asarray(a).dtype)] else F32
-    if not tb and np.ndim(b) == 0 and not isinstance(b, np.ndarray):
-        db = da if _RANK[da] >= _RANK[_canon(np.asarray(b).dtype)] else F32
-    dt = force or builtins.max(da, db, key=lambda d: _RANK[d])
-    if op in ("Add", "Sub", "Mul") and dt == BOOL:
-        dt = I32
-    sa, sb = (a.shape if ta else np.shape(a)), (b.shape if tb else np.shape(b))
-    shape = np.broadcast_shapes(sa, sb)
+    if not lhs_traced and np.ndim(lhs) == 0 and not isinstance(lhs, np.ndarray):
+        lhs_dtype = rhs_dtype if _DTYPE_RANK[rhs_dtype] >= _DTYPE_RANK[_canonical_dtype(np.asarray(lhs).dtype)] else F32
+    if not rhs_traced and np.ndim(rhs) == 0 and not isinstance(rhs, np.ndarray):
+        rhs_dtype = lhs_dtype if _DTYPE_RANK[lhs_dtype] >= _DTYPE_RANK[_canonical_dtype(np.asarray(rhs).dtype)] else F32
+    dtype = force or builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
+    if op_type in ("Add", "Sub", "Mul") and dtype == BOOL:
+        dtype = I32
+    lhs_shape, rhs_shape = (lhs.shape if lhs_traced else np.shape(lhs)), (rhs.shape if rhs_traced else np.shape(rhs))
+    shape = np.broadcast_shapes(lhs_shape, rhs_shape)
 
-    def prep(x, t):
-        if t:
-            return _pad(_cast(x, dt), len(shape)).name
-        return _G.const(np.asarray(x), dt)
+    def as_input(operand, is_traced):
+        if is_traced:
+            return _pad(_cast(operand, dtype), len(shape)).name
+        return _graph.const(np.asarray(operand), dtype)
 
-    na, nb = prep(a, ta), prep(b, tb)
-    return T(_G.op(op, [na, nb], **attrs), shape, out or dt)
+    lhs_name, rhs_name = as_input(lhs, lhs_traced), as_input(rhs, rhs_traced)
+    return Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
 
 
-def _bitwise(kind, a, b):
+def _bitwise(kind, lhs, rhs):
     """& | ^. Logical ops for booleans, bitwise ops for integers (same as JAX)."""
-    da = a.dtype if isinstance(a, T) else _canon(np.asarray(a).dtype)
-    db = b.dtype if isinstance(b, T) else _canon(np.asarray(b).dtype)
-    if da == BOOL and db == BOOL:
-        return _bin(kind, a, b, force=BOOL)
-    return _bin("Bitwise" + kind, a, b)
+    lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
+    rhs_dtype = rhs.dtype if isinstance(rhs, Traced) else _canonical_dtype(np.asarray(rhs).dtype)
+    if lhs_dtype == BOOL and rhs_dtype == BOOL:
+        return _binary(kind, lhs, rhs, force=BOOL)
+    return _binary("Bitwise" + kind, lhs, rhs)
 
 
-def _shift(a, b, direction):
+def _shift(lhs, rhs, direction):
     """<< and >>. ONNX BitShift only supports unsigned integers, so these work only on uint32 (PRNG keys)."""
-    da = a.dtype if isinstance(a, T) else _canon(np.asarray(a).dtype)
-    if da != U32:
+    lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
+    if lhs_dtype != U32:
         raise NotImplementedError("<< and >> on traced values only support uint32")
-    return _bin("BitShift", a, b, force=U32, direction=direction)
+    return _binary("BitShift", lhs, rhs, force=U32, direction=direction)
 
 
-def _isint(x):
-    d = x.dtype if isinstance(x, T) else np.asarray(x).dtype
-    return np.dtype(d).kind in "iub"
+def _is_integer(value):
+    dtype = value.dtype if isinstance(value, Traced) else np.asarray(value).dtype
+    return np.dtype(dtype).kind in "iub"
 
 
-def _floordiv(a, b):
-    if _isint(a) and _isint(b):
-        q = _bin("Div", a, b)  # truncates toward zero; memo only uses non-negative indices
-        return q
-    return floor(_bin("Div", a, b, force=F32))
+def _floordiv(lhs, rhs):
+    if _is_integer(lhs) and _is_integer(rhs):
+        quotient = _binary("Div", lhs, rhs)  # truncates toward zero, so step down where the signs differ and it is inexact
+        inexact = _binary("Sub", lhs, _binary("Mul", quotient, rhs)) != 0
+        signs_differ = less(lhs, 0) != less(rhs, 0)
+        return _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), quotient.dtype))
+    return floor(_binary("Div", lhs, rhs, force=F32))
 
 
-def _mod(a, b):
-    if _isint(a) and _isint(b):
-        return _bin("Mod", a, b)
-    return a - floor(_bin("Div", a, b, force=F32)) * b
+def _mod(lhs, rhs):
+    if _is_integer(lhs) and _is_integer(rhs):
+        return _binary("Mod", lhs, rhs)
+    return lhs - floor(_binary("Div", lhs, rhs, force=F32)) * rhs
 
 
-def _unary(op, t, float_only=False):
+def _unary(op_type, value, float_only=False):
     if float_only:
-        t = _cast(t, F32)
-    return T(_G.op(op, [t.name]), t.shape, t.dtype)
+        value = _cast(value, F32)
+    return Traced(_graph.op(op_type, [value.name]), value.shape, value.dtype)
 
 
-def _axes(t, axis):
+def _normalize_axes(value, axis):
     if axis is None:
-        return list(range(t.ndim))
+        return list(range(value.ndim))
     axis = axis if isinstance(axis, (tuple, list)) else (axis,)
-    return [int(a) % t.ndim for a in axis]
+    return [int(dim) % value.ndim for dim in axis]
 
 
-def _reduce(op, t, axis, keepdims):
-    ax = _axes(t, axis)
-    if t.dtype == BOOL:
-        t = _cast(t, I32)
-    if not ax:
-        return t
-    out = _G.op(op, [t.name, _G.const([a + 1 for a in ax], I64)], keepdims=int(keepdims))
-    shape = tuple((1 if i in ax else s) for i, s in enumerate(t.shape) if keepdims or i not in ax)
-    return T(out, shape, t.dtype)
+def _reduce(op_type, value, axis, keepdims):
+    axes = _normalize_axes(value, axis)
+    if value.dtype == BOOL:
+        value = _cast(value, I32)
+    if not axes:
+        return value
+    output = _graph.op(op_type, [value.name, _graph.const([dim + 1 for dim in axes], I64)], keepdims=int(keepdims))
+    shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)
+    return Traced(output, shape, value.dtype)
 
 
-def _gather_const(A, key):
-    """A[key] where some key entries are traced integer arrays (memo's array lookups)."""
-    A = np.asarray(A)
-    k = len(key)
-    if k > A.ndim:
+def _gather_const(table, key):
+    """table[key] where some key entries are traced integer arrays (memo's array lookups)."""
+    table = np.asarray(table)
+    num_indexed = len(key)
+    if num_indexed > table.ndim:
         raise IndexError("too many indices")
-    flat, stride = _flat_index(A.shape, key)
-    data = A.reshape((stride,) + A.shape[k:])
-    flat = _cast(flat, I64)
-    out = _G.op("Gather", [_G.const(data, _canon(A.dtype)), flat.name], axis=0)
-    return T(out, flat.shape + A.shape[k:], _canon(A.dtype))
+    flat_index, stride = _flat_index(table.shape, key)
+    data = table.reshape((stride,) + table.shape[num_indexed:])
+    flat_index = _cast(flat_index, I64)
+    output = _graph.op("Gather", [_graph.const(data, _canonical_dtype(table.dtype)), flat_index.name], axis=0)
+    return Traced(output, flat_index.shape + table.shape[num_indexed:], _canonical_dtype(table.dtype))
 
 
 def _flat_index(shape, key):
-    flat, stride = None, 1
-    for j in reversed(range(len(key))):
-        i, n = key[j], shape[j]
-        if isinstance(i, slice) or i is None or i is Ellipsis:
+    flat_index, stride = None, 1
+    for dim in reversed(range(len(key))):
+        index, size = key[dim], shape[dim]
+        if isinstance(index, slice) or index is None or index is Ellipsis:
             raise NotImplementedError("mixing slices and traced indices")
-        if isinstance(i, T):
-            i = _cast(i, I64)
-            i = where(i < 0, i + n, i)
+        if isinstance(index, Traced):
+            index = _cast(index, I64)
+            index = where(index < 0, index + size, index)
         else:
-            i = np.asarray(i) % n
-        term = i * stride
-        flat = term if flat is None else flat + term
-        stride *= n
-    return flat, stride
+            index = np.asarray(index) % size
+        term = index * stride
+        flat_index = term if flat_index is None else flat_index + term
+        stride *= size
+    return flat_index, stride
 
 
-def _gather_traced(x, key):
-    """x[key] where x is traced and key holds integer indices (some traced) for the leading axes."""
-    k = len(key)
-    flat, M = _flat_index(x.shape, key)
-    flat = _cast(flat if isinstance(flat, T) else _batch_const(flat, x), I64)
-    rest = list(x.shape[k:])
-    data = T(_G.op("Reshape", [x.name, _G.const([0, M] + rest, I64)]), [M] + rest, x.dtype).name
-    idx = _G.op("Unsqueeze", [flat.name, _G.const([-1], I64)])
-    out = _G.op("GatherND", [data, idx], batch_dims=1)
-    return T(out, flat.shape + tuple(rest), x.dtype)
+def _gather_traced(value, key):
+    """value[key] where value is traced and key holds integer indices (some traced) for the leading axes."""
+    num_indexed = len(key)
+    flat_index, flat_size = _flat_index(value.shape, key)
+    flat_index = _cast(flat_index if isinstance(flat_index, Traced) else _batch_const(flat_index, value), I64)
+    trailing_shape = list(value.shape[num_indexed:])
+    data = Traced(_graph.op("Reshape", [value.name, _graph.const([0, flat_size] + trailing_shape, I64)]), [flat_size] + trailing_shape, value.dtype).name
+    indices = _graph.op("Unsqueeze", [flat_index.name, _graph.const([-1], I64)])
+    output = _graph.op("GatherND", [data, indices], batch_dims=1)
+    return Traced(output, flat_index.shape + tuple(trailing_shape), value.dtype)
 
 
-def _batch_const(c, ref):
-    """Turn an eager constant into a traced value with the batch axis of `ref`."""
-    c = np.asarray(c)
-    B = _G.op("Shape", [ref.name], start=0, end=1)
-    shp = _G.op("Concat", [B, _G.const(list(c.shape), I64)], axis=0)
-    cn = _G.const(c[None], _canon(c.dtype))
-    return T(_G.op("Expand", [cn, shp]), c.shape, _canon(c.dtype))
+def _batch_const(constant, batch_ref):
+    """Turn an eager constant into a traced value with the batch axis of `batch_ref`."""
+    constant = np.asarray(constant)
+    batch_size = _graph.op("Shape", [batch_ref.name], start=0, end=1)
+    target_shape = _graph.op("Concat", [batch_size, _graph.const(list(constant.shape), I64)], axis=0)
+    constant_name = _graph.const(constant[None], _canonical_dtype(constant.dtype))
+    return Traced(_graph.op("Expand", [constant_name, target_shape]), constant.shape, _canonical_dtype(constant.dtype))
 
 
 # ---------------------------------------------------------------- jax.numpy stand-in
 
-def _anyT(*xs):
-    return next((x for x in xs if isinstance(x, T)), None)
+def _first_traced(*values):
+    return next((value for value in values if isinstance(value, Traced)), None)
 
 
-def _hasT(x):
-    if isinstance(x, T):
+def _contains_traced(value):
+    if isinstance(value, Traced):
         return True
-    return isinstance(x, (list, tuple)) and builtins.any(_hasT(e) for e in x)
+    return isinstance(value, (list, tuple)) and builtins.any(_contains_traced(element) for element in value)
 
 
 def array(x, dtype=None, copy=None):
-    if isinstance(x, T):
+    if isinstance(x, Traced):
         return x.astype(dtype) if dtype is not None else x
     if isinstance(x, type):
         x = list(x)
-    if isinstance(x, (list, tuple)) and _hasT(x):
-        return stack([array(e) for e in x])
-    a = _c(x)
-    return _c(a.astype(dtype)) if dtype is not None else a
+    if isinstance(x, (list, tuple)) and _contains_traced(x):
+        return stack([array(element) for element in x])
+    constant = _as_constant(x)
+    return _as_constant(constant.astype(dtype)) if dtype is not None else constant
 
 
 asarray = array
 
 
 def ones(shape, dtype=F32):
-    return _c(np.ones(shape, dtype))
+    return _as_constant(np.ones(shape, dtype))
 
 
 def zeros(shape, dtype=F32):
-    return _c(np.zeros(shape, dtype))
+    return _as_constant(np.zeros(shape, dtype))
 
 
 def zeros_like(x, dtype=None):
-    if isinstance(x, T):
-        return _c(np.zeros(x.shape, dtype or x.dtype))
-    return _c(np.zeros_like(x, dtype=dtype))
+    if isinstance(x, Traced):
+        return _as_constant(np.zeros(x.shape, dtype or x.dtype))
+    return _as_constant(np.zeros_like(x, dtype=dtype))
 
 
 def ones_like(x, dtype=None):
-    if isinstance(x, T):
-        return _c(np.ones(x.shape, dtype or x.dtype))
-    return _c(np.ones_like(x, dtype=dtype))
+    if isinstance(x, Traced):
+        return _as_constant(np.ones(x.shape, dtype or x.dtype))
+    return _as_constant(np.ones_like(x, dtype=dtype))
 
 
 broadcast_shapes = np.broadcast_shapes
 
 
 def broadcast_to(x, shape):
-    shape = tuple(int(s) for s in shape)
-    if not isinstance(x, T):
-        return _c(np.broadcast_to(x, shape))
-    t = _pad(x, len(shape))
-    out = _G.op("Expand", [t.name, _G.const([1] + list(shape), I64)])
-    return T(out, shape, x.dtype)
+    shape = tuple(int(size) for size in shape)
+    if not isinstance(x, Traced):
+        return _as_constant(np.broadcast_to(x, shape))
+    padded = _pad(x, len(shape))
+    output = _graph.op("Expand", [padded.name, _graph.const([1] + list(shape), I64)])
+    return Traced(output, shape, x.dtype)
 
 
 def broadcast_arrays(*xs):
-    shape = np.broadcast_shapes(*[np.shape(x) if not isinstance(x, T) else x.shape for x in xs])
-    return [broadcast_to(x, shape) for x in xs]
+    shape = np.broadcast_shapes(*[np.shape(item) if not isinstance(item, Traced) else item.shape for item in xs])
+    return [broadcast_to(item, shape) for item in xs]
 
 
 def reshape(x, shape):
-    if not isinstance(x, T):
-        return _c(np.reshape(x, shape))
+    if not isinstance(x, Traced):
+        return _as_constant(np.reshape(x, shape))
     shape = list(np.empty(x.shape, dtype=np.int8).reshape(shape).shape)
-    out = _G.op("Reshape", [x.name, _G.const([0] + shape, I64)])
-    return T(out, shape, x.dtype)
+    output = _graph.op("Reshape", [x.name, _graph.const([0] + shape, I64)])
+    return Traced(output, shape, x.dtype)
 
 
 def permute_dims(x, axes=None):
-    if not isinstance(x, T):
-        return _c(np.transpose(x, axes))
-    axes = list(reversed(range(x.ndim))) if axes is None else [int(a) % x.ndim for a in axes]
-    out = _G.op("Transpose", [x.name], perm=[0] + [a + 1 for a in axes])
-    return T(out, tuple(x.shape[a] for a in axes), x.dtype)
+    if not isinstance(x, Traced):
+        return _as_constant(np.transpose(x, axes))
+    axes = list(reversed(range(x.ndim))) if axes is None else [int(dim) % x.ndim for dim in axes]
+    output = _graph.op("Transpose", [x.name], perm=[0] + [dim + 1 for dim in axes])
+    return Traced(output, tuple(x.shape[dim] for dim in axes), x.dtype)
 
 
 transpose = permute_dims
 
 
 def swapaxes(x, a, b):
-    if not isinstance(x, T):
-        return _c(np.swapaxes(x, a, b))
-    p = list(range(x.ndim))
+    if not isinstance(x, Traced):
+        return _as_constant(np.swapaxes(x, a, b))
+    perm = list(range(x.ndim))
     a, b = a % x.ndim, b % x.ndim
-    p[a], p[b] = p[b], p[a]
-    return permute_dims(x, p)
+    perm[a], perm[b] = perm[b], perm[a]
+    return permute_dims(x, perm)
 
 
 def moveaxis(x, src, dst):
-    if not isinstance(x, T):
-        return _c(np.moveaxis(x, src, dst))
-    idx = list(range(x.ndim))
-    src_l = [s % x.ndim for s in (src if isinstance(src, (list, tuple)) else [src])]
-    dst_l = [d % x.ndim for d in (dst if isinstance(dst, (list, tuple)) else [dst])]
-    rest = [i for i in idx if i not in src_l]
+    if not isinstance(x, Traced):
+        return _as_constant(np.moveaxis(x, src, dst))
+    all_axes = list(range(x.ndim))
+    sources = [source % x.ndim for source in (src if isinstance(src, (list, tuple)) else [src])]
+    destinations = [destination % x.ndim for destination in (dst if isinstance(dst, (list, tuple)) else [dst])]
+    remaining = [dim for dim in all_axes if dim not in sources]
     perm = [None] * x.ndim
-    for s, d in zip(src_l, dst_l):
-        perm[d] = s
-    it = iter(rest)
-    perm = [p if p is not None else next(it) for p in perm]
+    for source, destination in zip(sources, destinations):
+        perm[destination] = source
+    remaining_iter = iter(remaining)
+    perm = [entry if entry is not None else next(remaining_iter) for entry in perm]
     return permute_dims(x, perm)
 
 
 def expand_dims(x, axis):
-    if not isinstance(x, T):
-        return _c(np.expand_dims(x, axis))
-    n = x.ndim + (len(axis) if isinstance(axis, (tuple, list)) else 1)
-    ax = sorted(a % n for a in (axis if isinstance(axis, (tuple, list)) else [axis]))
-    out = _G.op("Unsqueeze", [x.name, _G.const([a + 1 for a in ax], I64)])
+    if not isinstance(x, Traced):
+        return _as_constant(np.expand_dims(x, axis))
+    new_ndim = x.ndim + (len(axis) if isinstance(axis, (tuple, list)) else 1)
+    axes = sorted(dim % new_ndim for dim in (axis if isinstance(axis, (tuple, list)) else [axis]))
+    output = _graph.op("Unsqueeze", [x.name, _graph.const([dim + 1 for dim in axes], I64)])
     shape = list(x.shape)
-    for a in ax:
-        shape.insert(a, 1)
-    return T(out, shape, x.dtype)
+    for dim in axes:
+        shape.insert(dim, 1)
+    return Traced(output, shape, x.dtype)
 
 
 def squeeze(x, axis=None):
-    if not isinstance(x, T):
-        return _c(np.squeeze(x, axis))
-    ax = [i for i, s in enumerate(x.shape) if s == 1] if axis is None else _axes(x, axis)
-    if not ax:
+    if not isinstance(x, Traced):
+        return _as_constant(np.squeeze(x, axis))
+    axes = [dim_index for dim_index, size in enumerate(x.shape) if size == 1] if axis is None else _normalize_axes(x, axis)
+    if not axes:
         return x
-    out = _G.op("Squeeze", [x.name, _G.const([a + 1 for a in ax], I64)])
-    return T(out, [s for i, s in enumerate(x.shape) if i not in ax], x.dtype)
+    output = _graph.op("Squeeze", [x.name, _graph.const([dim + 1 for dim in axes], I64)])
+    return Traced(output, [size for dim_index, size in enumerate(x.shape) if dim_index not in axes], x.dtype)
 
 
 def stack(xs, axis=0):
-    ref = _anyT(*xs)
-    if ref is None:
-        return _c(np.stack([np.asarray(x) for x in xs], axis))
+    batch_ref = _first_traced(*xs)
+    if batch_ref is None:
+        return _as_constant(np.stack([np.asarray(item) for item in xs], axis))
     xs = broadcast_arrays(*xs)
-    dt = builtins.max((x.dtype if isinstance(x, T) else _canon(np.asarray(x).dtype) for x in xs), key=lambda d: _RANK[d])
-    xs = [_cast(x if isinstance(x, T) else _batch_const(x, ref), dt) for x in xs]
-    n = xs[0].ndim + 1
-    a = axis % n
-    ushape = list(xs[0].shape)
-    ushape.insert(a, 1)
-    us = [T(_G.op("Unsqueeze", [x.name, _G.const([a + 1], I64)]), ushape, dt).name for x in xs]
+    dtype = builtins.max((item.dtype if isinstance(item, Traced) else _canonical_dtype(np.asarray(item).dtype) for item in xs),
+                       key=lambda candidate: _DTYPE_RANK[candidate])
+    xs = [_cast(item if isinstance(item, Traced) else _batch_const(item, batch_ref), dtype) for item in xs]
+    new_ndim = xs[0].ndim + 1
+    dim = axis % new_ndim
+    unsqueezed_shape = list(xs[0].shape)
+    unsqueezed_shape.insert(dim, 1)
+    unsqueezed = [
+        Traced(_graph.op("Unsqueeze", [item.name, _graph.const([dim + 1], I64)]), unsqueezed_shape, dtype).name for item in xs
+    ]
     shape = list(xs[0].shape)
-    shape.insert(a, len(xs))
-    return T(_G.op("Concat", us, axis=a + 1), shape, dt)
+    shape.insert(dim, len(xs))
+    return Traced(_graph.op("Concat", unsqueezed, axis=dim + 1), shape, dtype)
 
 
 def where(c, a, b):
-    if _anyT(c, a, b) is None:
-        return _c(np.where(c, a, b))
+    if _first_traced(c, a, b) is None:
+        return _as_constant(np.where(c, a, b))
     # promote a, b to a common dtype via a no-op binary op trick
-    ta, tb = isinstance(a, T), isinstance(b, T)
-    da = a.dtype if ta else _canon(np.asarray(a).dtype)
-    db = b.dtype if tb else _canon(np.asarray(b).dtype)
-    if not ta and np.ndim(a) == 0 and not isinstance(a, np.ndarray) and tb:
-        da = db if _RANK[db] >= _RANK[da] else F32
-    if not tb and np.ndim(b) == 0 and not isinstance(b, np.ndarray) and ta:
-        db = da if _RANK[da] >= _RANK[db] else F32
-    dt = builtins.max(da, db, key=lambda d: _RANK[d])
-    sc = c.shape if isinstance(c, T) else np.shape(c)
-    sa, sb = (a.shape if ta else np.shape(a)), (b.shape if tb else np.shape(b))
-    shape = np.broadcast_shapes(sc, sa, sb)
+    a_traced, b_traced = isinstance(a, Traced), isinstance(b, Traced)
+    a_dtype = a.dtype if a_traced else _canonical_dtype(np.asarray(a).dtype)
+    b_dtype = b.dtype if b_traced else _canonical_dtype(np.asarray(b).dtype)
+    if not a_traced and np.ndim(a) == 0 and not isinstance(a, np.ndarray) and b_traced:
+        a_dtype = b_dtype if _DTYPE_RANK[b_dtype] >= _DTYPE_RANK[a_dtype] else F32
+    if not b_traced and np.ndim(b) == 0 and not isinstance(b, np.ndarray) and a_traced:
+        b_dtype = a_dtype if _DTYPE_RANK[a_dtype] >= _DTYPE_RANK[b_dtype] else F32
+    dtype = builtins.max(a_dtype, b_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
+    c_shape = c.shape if isinstance(c, Traced) else np.shape(c)
+    a_shape, b_shape = (a.shape if a_traced else np.shape(a)), (b.shape if b_traced else np.shape(b))
+    shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
 
-    def prep(x, d):
-        if isinstance(x, T):
-            return _pad(_cast(x, d), len(shape)).name
-        return _G.const(np.asarray(x), d)
+    def as_input(operand, dtype):
+        if isinstance(operand, Traced):
+            return _pad(_cast(operand, dtype), len(shape)).name
+        return _graph.const(np.asarray(operand), dtype)
 
-    return T(_G.op("Where", [prep(c, BOOL), prep(a, dt), prep(b, dt)]), shape, dt)
+    select_dtype = I32 if dtype == BOOL else dtype  # onnxruntime has no Where kernel for booleans
+    output = _graph.op("Where", [as_input(c, BOOL), as_input(a, select_dtype), as_input(b, select_dtype)])
+    return _cast(Traced(output, shape, select_dtype), dtype)
 
 
 def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
-    if not isinstance(x, T):
-        return _c(np.nan_to_num(np.asarray(x), nan=nan, posinf=posinf, neginf=neginf))
+    if not isinstance(x, Traced):
+        return _as_constant(np.nan_to_num(np.asarray(x), nan=nan, posinf=posinf, neginf=neginf))
     if x.dtype != F32:
         return x
-    big = float(np.finfo(np.float32).max)
-    isnan = T(_G.op("IsNaN", [x.name]), x.shape, BOOL)
-    y = where(isnan, nan, x)
-    pinf = T(_G.op("IsInf", [y.name], detect_negative=0), x.shape, BOOL)
-    y = where(pinf, big if posinf is None else posinf, y)
-    ninf = T(_G.op("IsInf", [y.name], detect_positive=0), x.shape, BOOL)
-    return where(ninf, -big if neginf is None else neginf, y)
+    float_max = float(np.finfo(np.float32).max)
+    nan_mask = Traced(_graph.op("IsNaN", [x.name]), x.shape, BOOL)
+    result = where(nan_mask, nan, x)
+    posinf_mask = Traced(_graph.op("IsInf", [result.name], detect_negative=0), x.shape, BOOL)
+    result = where(posinf_mask, float_max if posinf is None else posinf, result)
+    neginf_mask = Traced(_graph.op("IsInf", [result.name], detect_positive=0), x.shape, BOOL)
+    return where(neginf_mask, -float_max if neginf is None else neginf, result)
 
 
-def _ufunc(np_f, onnx_op):
-    def f(x, *a, **k):
-        if not isinstance(x, T):
-            return _c(np_f(x, *a, **k))
+def _ufunc(numpy_func, onnx_op):
+    def ufunc(x, *args, **kwargs):
+        if not isinstance(x, Traced):
+            return _as_constant(numpy_func(x, *args, **kwargs))
         return _unary(onnx_op, x, float_only=onnx_op not in ("Abs", "Neg", "Not"))
-    f.__name__ = np_f.__name__
-    return f
+    ufunc.__name__ = numpy_func.__name__
+    return ufunc
 
 
 exp, log, abs, sqrt, tanh, floor, ceil = (_ufunc(np.exp, "Exp"), _ufunc(np.log, "Log"), _ufunc(np.abs, "Abs"),
@@ -549,53 +556,53 @@ logical_not = _ufunc(np.logical_not, "Not")
 
 
 def round(x, decimals=0):
-    if not isinstance(x, T):
-        return _c(np.round(x, decimals))
+    if not isinstance(x, Traced):
+        return _as_constant(np.round(x, decimals))
     if decimals:
         return _unary("Round", _cast(x, F32) * 10.0 ** decimals) / 10.0 ** decimals
     return _unary("Round", x, float_only=True)
 
 
 def log1p(x):
-    return log(1 + x) if isinstance(x, T) else _c(np.log1p(x))
+    return log(1 + x) if isinstance(x, Traced) else _as_constant(np.log1p(x))
 
 
 def expm1(x):
-    return exp(x) - 1 if isinstance(x, T) else _c(np.expm1(x))
+    return exp(x) - 1 if isinstance(x, Traced) else _as_constant(np.expm1(x))
 
 
 sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "Sign")
 
 
 def square(x):
-    return x * x if isinstance(x, T) else _c(np.square(x))
+    return x * x if isinstance(x, Traced) else _as_constant(np.square(x))
 
 
 def reciprocal(x):
-    return 1.0 / x if isinstance(x, T) else _c(np.reciprocal(np.asarray(x, dtype=F32)))
+    return 1.0 / x if isinstance(x, Traced) else _as_constant(np.reciprocal(np.asarray(x, dtype=F32)))
 
 
 def power(a, b):
-    return _c(np.power(a, b)) if _anyT(a, b) is None else _bin("Pow", a, b, force=F32)
+    return _as_constant(np.power(a, b)) if _first_traced(a, b) is None else _binary("Pow", a, b, force=F32)
 
 
-def min(x, axis=None, keepdims=False, **k):
-    return x.min(axis, keepdims) if isinstance(x, T) else _c(np.min(x, axis=axis, keepdims=keepdims, **k))
+def min(x, axis=None, keepdims=False, **kwargs):
+    return x.min(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.min(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
-def mean(x, axis=None, keepdims=False, **k):
-    if not isinstance(x, T):
-        return _c(np.mean(x, axis=axis, keepdims=keepdims, **k))
-    n = int(np.prod([x.shape[a] for a in _axes(x, axis)]))
-    return _cast(x, F32).sum(axis, keepdims) / n
+def mean(x, axis=None, keepdims=False, **kwargs):
+    if not isinstance(x, Traced):
+        return _as_constant(np.mean(x, axis=axis, keepdims=keepdims, **kwargs))
+    count = int(np.prod([x.shape[dim] for dim in _normalize_axes(x, axis)]))
+    return _cast(x, F32).sum(axis, keepdims) / count
 
 
 def var(x, axis=None, keepdims=False, ddof=0):
-    if not isinstance(x, T):
-        return _c(np.var(x, axis=axis, keepdims=keepdims, ddof=ddof))
-    n = int(np.prod([x.shape[a] for a in _axes(x, axis)]))
-    d = x - mean(x, axis, keepdims=True)
-    return (d * d).sum(axis, keepdims) / (n - ddof)
+    if not isinstance(x, Traced):
+        return _as_constant(np.var(x, axis=axis, keepdims=keepdims, ddof=ddof))
+    count = int(np.prod([x.shape[dim] for dim in _normalize_axes(x, axis)]))
+    deviation = x - mean(x, axis, keepdims=True)
+    return (deviation * deviation).sum(axis, keepdims) / (count - ddof)
 
 
 def std(x, axis=None, keepdims=False, ddof=0):
@@ -603,39 +610,39 @@ def std(x, axis=None, keepdims=False, ddof=0):
 
 
 def concatenate(xs, axis=0):
-    ref = _anyT(*xs)
-    if ref is None:
-        return _c(np.concatenate([np.asarray(x) for x in xs], axis))
-    dt = builtins.max((x.dtype if isinstance(x, T) else _canon(np.asarray(x).dtype) for x in xs),
-                      key=lambda d: _RANK[d])
-    xs = [_cast(x if isinstance(x, T) else _batch_const(x, ref), dt) for x in xs]
-    a = axis % xs[0].ndim
+    batch_ref = _first_traced(*xs)
+    if batch_ref is None:
+        return _as_constant(np.concatenate([np.asarray(item) for item in xs], axis))
+    dtype = builtins.max((item.dtype if isinstance(item, Traced) else _canonical_dtype(np.asarray(item).dtype) for item in xs),
+                      key=lambda candidate: _DTYPE_RANK[candidate])
+    xs = [_cast(item if isinstance(item, Traced) else _batch_const(item, batch_ref), dtype) for item in xs]
+    dim = axis % xs[0].ndim
     shape = list(xs[0].shape)
-    shape[a] = builtins.sum(x.shape[a] for x in xs)
-    return T(_G.op("Concat", [x.name for x in xs], axis=a + 1), shape, dt)
+    shape[dim] = builtins.sum(item.shape[dim] for item in xs)
+    return Traced(_graph.op("Concat", [item.name for item in xs], axis=dim + 1), shape, dtype)
 
 
 def dot(a, b):
     """Vector/matrix product (1-D and 2-D only). Written with multiply and sum, so it is differentiable as is."""
-    if _anyT(a, b) is None:
-        return _c(np.dot(a, b))
-    na, nb = ndim(a), ndim(b)
-    if na == 0 or nb == 0:
+    if _first_traced(a, b) is None:
+        return _as_constant(np.dot(a, b))
+    a_ndim, b_ndim = ndim(a), ndim(b)
+    if a_ndim == 0 or b_ndim == 0:
         return a * b
-    if na == 1 and nb == 1:
+    if a_ndim == 1 and b_ndim == 1:
         return sum(a * b)
-    if na == 2 and nb == 1:
+    if a_ndim == 2 and b_ndim == 1:
         return sum(a * expand_dims(b, 0), axis=1)
-    if na == 1 and nb == 2:
+    if a_ndim == 1 and b_ndim == 2:
         return sum(expand_dims(a, 1) * b, axis=0)
-    if na == 2 and nb == 2:
+    if a_ndim == 2 and b_ndim == 2:
         return sum(expand_dims(a, 2) * expand_dims(b, 0), axis=1)
     raise NotImplementedError("jnp.dot on traced values only supports 1-D and 2-D arrays")
 
 
 def matmul(a, b):
-    if _anyT(a, b) is None:
-        return _c(np.matmul(a, b))
+    if _first_traced(a, b) is None:
+        return _as_constant(np.matmul(a, b))
     return dot(a, b)
 
 
@@ -644,110 +651,442 @@ def vdot(a, b):
 
 
 def outer(a, b):
-    if _anyT(a, b) is None:
-        return _c(np.outer(a, b))
+    if _first_traced(a, b) is None:
+        return _as_constant(np.outer(a, b))
     return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)
 
 
 def cumsum(x, axis=None):
-    if not isinstance(x, T):
-        return _c(np.cumsum(x, axis=axis))
+    if not isinstance(x, Traced):
+        return _as_constant(np.cumsum(x, axis=axis))
     if axis is None:
         x, axis = reshape(x, (-1,)), 0
-    a = axis % x.ndim
-    return T(_G.op("CumSum", [x.name, _G.const(a + 1, I64)]), x.shape, x.dtype)
+    dim = axis % x.ndim
+    return Traced(_graph.op("CumSum", [x.name, _graph.const(dim + 1, I64)]), x.shape, x.dtype)
 
 
 def isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
-    if _anyT(a, b) is None:
-        return _c(np.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
+    if _first_traced(a, b) is None:
+        return _as_constant(np.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
     return abs(a - b) <= atol + rtol * abs(b)
 
 
 def maximum(a, b):
-    return _c(np.maximum(a, b)) if _anyT(a, b) is None else _bin("Max", a, b)
+    return _as_constant(np.maximum(a, b)) if _first_traced(a, b) is None else _binary("Max", a, b)
 
 
 def minimum(a, b):
-    return _c(np.minimum(a, b)) if _anyT(a, b) is None else _bin("Min", a, b)
+    return _as_constant(np.minimum(a, b)) if _first_traced(a, b) is None else _binary("Min", a, b)
 
 
 def clip(x, a_min=None, a_max=None, min=None, max=None):
-    lo = a_min if a_min is not None else min
-    hi = a_max if a_max is not None else max
-    if not isinstance(x, T):
-        return _c(np.clip(x, lo, hi))
-    if lo is not None:
-        x = maximum(x, lo)
-    if hi is not None:
-        x = minimum(x, hi)
+    lower = a_min if a_min is not None else min
+    upper = a_max if a_max is not None else max
+    if not isinstance(x, Traced):
+        return _as_constant(np.clip(x, lower, upper))
+    if lower is not None:
+        x = maximum(x, lower)
+    if upper is not None:
+        x = minimum(x, upper)
     return x
 
 
-def sum(x, axis=None, keepdims=False, **k):
-    return x.sum(axis, keepdims) if isinstance(x, T) else _c(np.sum(x, axis=axis, keepdims=keepdims, **k))
+def sum(x, axis=None, keepdims=False, **kwargs):
+    return x.sum(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.sum(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
-def max(x, axis=None, keepdims=False, **k):
-    return x.max(axis, keepdims) if isinstance(x, T) else _c(np.max(x, axis=axis, keepdims=keepdims, **k))
+def max(x, axis=None, keepdims=False, **kwargs):
+    return x.max(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.max(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
 def all(x, axis=None, keepdims=False):
-    if not isinstance(x, T):
-        return _c(np.all(x, axis=axis, keepdims=keepdims))
+    if not isinstance(x, Traced):
+        return _as_constant(np.all(x, axis=axis, keepdims=keepdims))
     return _reduce("ReduceMin", _cast(_cast(x, BOOL), I32), axis, keepdims) > 0
 
 
 def any(x, axis=None, keepdims=False):
-    if not isinstance(x, T):
-        return _c(np.any(x, axis=axis, keepdims=keepdims))
+    if not isinstance(x, Traced):
+        return _as_constant(np.any(x, axis=axis, keepdims=keepdims))
     return _reduce("ReduceMax", _cast(_cast(x, BOOL), I32), axis, keepdims) > 0
 
 
 def argmin(x, axis=None, keepdims=False):
-    return _argx("ArgMin", np.argmin, x, axis, keepdims)
+    return _arg_reduce("ArgMin", np.argmin, x, axis, keepdims)
 
 
 def argmax(x, axis=None, keepdims=False):
-    return _argx("ArgMax", np.argmax, x, axis, keepdims)
+    return _arg_reduce("ArgMax", np.argmax, x, axis, keepdims)
 
 
-def _argx(op, npf, x, axis, keepdims):
-    if not isinstance(x, T):
-        return _c(npf(x, axis=axis, keepdims=keepdims))
+def _arg_reduce(op_type, numpy_func, value, axis, keepdims):
+    if not isinstance(value, Traced):
+        return _as_constant(numpy_func(value, axis=axis, keepdims=keepdims))
     if axis is None:
-        x = reshape(x, (-1,))
+        value = reshape(value, (-1,))
         axis = 0
-    ax = axis % x.ndim
-    out = _G.op(op, [x.name], axis=ax + 1, keepdims=int(keepdims))
-    shape = tuple((1 if i == ax else s) for i, s in enumerate(x.shape) if keepdims or i != ax)
-    return _cast(T(out, shape, I64), I32)
+    dim = axis % value.ndim
+    output = _graph.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))
+    shape = tuple((1 if dim_index == dim else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index != dim)
+    return _cast(Traced(output, shape, I64), I32)
 
 
 def diagonal(x, offset=0, axis1=0, axis2=1):
-    if not isinstance(x, T):
-        return _c(np.diagonal(x, offset, axis1, axis2))
-    idx = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)
-    flat = T(_G.op("Reshape", [x.name, _G.const([0, -1], I64)]), (x.size,), x.dtype).name
-    return T(_G.op("Gather", [flat, _G.const(idx, I64)], axis=1), idx.shape, x.dtype)
+    if not isinstance(x, Traced):
+        return _as_constant(np.diagonal(x, offset, axis1, axis2))
+    indices = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)
+    flat_name = Traced(_graph.op("Reshape", [x.name, _graph.const([0, -1], I64)]), (x.size,), x.dtype).name
+    return Traced(_graph.op("Gather", [flat_name, _graph.const(indices, I64)], axis=1), indices.shape, x.dtype)
 
 
 def isscalar(x):
-    if isinstance(x, T):
+    if isinstance(x, Traced):
         return x.ndim == 0
     return np.isscalar(x) or (isinstance(x, np.ndarray) and x.ndim == 0)
 
 
 def ndim(x):
-    return x.ndim if isinstance(x, T) else np.ndim(x)
+    return x.ndim if isinstance(x, Traced) else np.ndim(x)
 
 
 def shape(x):
-    return x.shape if isinstance(x, T) else np.shape(x)
+    return x.shape if isinstance(x, Traced) else np.shape(x)
 
 
-def errstate(**k):
-    return np.errstate(**k)
+def errstate(**kwargs):
+    return np.errstate(**kwargs)
+
+
+# ---------------------------------------------------------------- function forms of operators
+
+def _binary_function(numpy_func, traced_func):
+    def function(x1, x2):
+        if _first_traced(x1, x2) is None:
+            return _as_constant(numpy_func(x1, x2))
+        return traced_func(x1, x2)
+    function.__name__ = numpy_func.__name__
+    return function
+
+
+def _onnx_binary(op_type, **options):
+    return lambda lhs, rhs: _binary(op_type, lhs, rhs, **options)
+
+
+add = _binary_function(np.add, _onnx_binary("Add"))
+subtract = _binary_function(np.subtract, _onnx_binary("Sub"))
+multiply = _binary_function(np.multiply, _onnx_binary("Mul"))
+divide = true_divide = _binary_function(np.divide, _onnx_binary("Div", force=F32))
+floor_divide = _binary_function(np.floor_divide, _floordiv)
+mod = remainder = _binary_function(np.mod, _mod)
+pow = float_power = power
+equal = _binary_function(np.equal, _onnx_binary("Equal", output_dtype=BOOL))
+not_equal = _binary_function(np.not_equal, lambda lhs, rhs: logical_not(equal(lhs, rhs)))
+less = _binary_function(np.less, _onnx_binary("Less", output_dtype=BOOL))
+less_equal = _binary_function(np.less_equal, _onnx_binary("LessOrEqual", output_dtype=BOOL))
+greater = _binary_function(np.greater, _onnx_binary("Greater", output_dtype=BOOL))
+greater_equal = _binary_function(np.greater_equal, _onnx_binary("GreaterOrEqual", output_dtype=BOOL))
+logical_and = _binary_function(np.logical_and, _onnx_binary("And", force=BOOL))
+logical_or = _binary_function(np.logical_or, _onnx_binary("Or", force=BOOL))
+logical_xor = _binary_function(np.logical_xor, _onnx_binary("Xor", force=BOOL))
+bitwise_and = _binary_function(np.bitwise_and, functools.partial(_bitwise, "And"))
+bitwise_or = _binary_function(np.bitwise_or, functools.partial(_bitwise, "Or"))
+bitwise_xor = _binary_function(np.bitwise_xor, functools.partial(_bitwise, "Xor"))
+left_shift = _binary_function(np.left_shift, functools.partial(_shift, direction="LEFT"))
+right_shift = _binary_function(np.right_shift, functools.partial(_shift, direction="RIGHT"))
+absolute = abs
+
+
+def invert(x):
+    return ~x if isinstance(x, Traced) else _as_constant(np.invert(x))
+
+
+bitwise_not = bitwise_invert = invert
+
+
+def positive(x):
+    return x if isinstance(x, Traced) else _as_constant(np.positive(x))
+
+
+# ---------------------------------------------------------------- common array operations
+
+def isnan(x):
+    if not isinstance(x, Traced):
+        return _as_constant(np.isnan(x))
+    return Traced(_graph.op("IsNaN", [_cast(x, F32).name]), x.shape, BOOL)
+
+
+def isinf(x):
+    if not isinstance(x, Traced):
+        return _as_constant(np.isinf(x))
+    return Traced(_graph.op("IsInf", [_cast(x, F32).name]), x.shape, BOOL)
+
+
+def isfinite(x):
+    if not isinstance(x, Traced):
+        return _as_constant(np.isfinite(x))
+    return ~(isnan(x) | isinf(x))
+
+
+def prod(a, axis=None, dtype=None, out=None, keepdims=False):
+    if not isinstance(a, Traced):
+        return _as_constant(np.prod(a, axis=axis, dtype=dtype, keepdims=keepdims))
+    if dtype is not None:
+        a = a.astype(dtype)
+    result = _reduce("ReduceProd", a, axis, keepdims)
+    return result if dtype is None else result.astype(dtype)
+
+
+def full(shape, fill_value, dtype=None):
+    shape = tuple(shape) if np.iterable(shape) else (shape,)
+    if not _contains_traced(fill_value):
+        return array(np.full(shape, fill_value, dtype))
+    return broadcast_to(array(fill_value, dtype), shape)
+
+
+def full_like(a, fill_value, dtype=None, shape=None):
+    template = a if isinstance(a, Traced) else _as_constant(a)
+    return full(template.shape if shape is None else shape, fill_value, dtype or template.dtype)
+
+
+def linspace(start, stop, num=50, endpoint=True, retstep=False, dtype=None, axis=0):
+    if not (_contains_traced(start) or _contains_traced(stop)):
+        result = np.linspace(start, stop, num, endpoint=endpoint, retstep=retstep, dtype=dtype, axis=axis)
+        return (_as_constant(result[0]), _as_constant(result[1])) if retstep else _as_constant(result)
+    start, stop = broadcast_arrays(array(start), array(stop))
+    num = int(num)
+    divisor = num - 1 if endpoint else num
+    new_ndim = ndim(start) + 1
+    fraction_shape = [1] * new_ndim
+    fraction_shape[axis % new_ndim] = num
+    fraction = (np.arange(num, dtype=np.float32) / np.float32(builtins.max(divisor, 1))).reshape(fraction_shape)
+    result = expand_dims(start, axis) * (1 - fraction) + expand_dims(stop, axis) * fraction
+    if dtype is not None:
+        if _canonical_dtype(dtype).kind != "f":
+            result = floor(result)
+        result = result.astype(dtype)
+    if not retstep:
+        return result
+    return result, (stop - start) / divisor if divisor > 0 else _as_constant(np.nan)
+
+
+def ravel(a, order="C"):
+    if not isinstance(a, Traced):
+        return _as_constant(np.ravel(a, order))
+    if order != "C":
+        raise NotImplementedError("jnp.ravel on a traced value only supports order='C'")
+    return reshape(a, (-1,))
+
+
+def _take_constant(value, indices, axis):
+    """Gather along a logical axis of a traced value with constant, in-range indices."""
+    indices = np.asarray(indices)
+    dim = axis % value.ndim
+    output = _graph.op("Gather", [value.name, _graph.const(indices, I64)], axis=dim + 1)
+    return Traced(output, value.shape[:dim] + indices.shape + value.shape[dim + 1:], value.dtype)
+
+
+def _take_traced(value, indices, axis):
+    """Like _take_constant, but the indices are traced (they differ between batch elements, hence GatherElements)."""
+    dim = axis % value.ndim
+    prefix, size, suffix = value.shape[:dim], value.shape[dim], value.shape[dim + 1:]
+    num_indices, num_before, num_after = (int(np.prod(dims)) for dims in (indices.shape, prefix, suffix))
+    data = reshape(value, (num_before, size, num_after))
+    repeated = broadcast_to(reshape(indices, (1, num_indices, 1)), (num_before, num_indices, num_after))
+    output = _graph.op("GatherElements", [data.name, _cast(repeated, I64).name], axis=2)
+    gathered = Traced(output, (num_before, num_indices, num_after), value.dtype)
+    return reshape(gathered, prefix + indices.shape + suffix)
+
+
+def _default_fill(dtype):
+    if dtype.kind == "f":
+        return np.nan
+    if dtype.kind == "b":
+        return True
+    return np.iinfo(dtype).min if dtype.kind == "i" else np.iinfo(dtype).max
+
+
+def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indices_are_sorted=False, fill_value=None):
+    """As in JAX, the default mode fills out-of-bounds positions (NaN for floats) instead of raising."""
+    mode = mode or "fill"
+    if mode not in ("fill", "clip", "wrap"):
+        raise ValueError(f"jnp.take: unknown mode {mode!r}")
+    batch_ref = _first_traced(a, indices)
+    a, indices = array(a), array(indices)
+    if axis is None:
+        a, axis = ravel(a), 0
+    dim = axis % a.ndim
+    size = a.shape[dim]
+    invalid = None
+    if mode == "wrap":
+        indices = mod(indices, size)
+    else:
+        if mode == "fill":
+            indices = where(less(indices, 0), add(indices, size), indices)
+            invalid = logical_or(less(indices, 0), greater_equal(indices, size))
+        indices = clip(indices, 0, size - 1)
+    if isinstance(indices, Traced):
+        value = a if isinstance(a, Traced) else _batch_const(a, batch_ref)
+        result = _take_traced(value, indices, dim)
+    elif isinstance(a, Traced):
+        result = _take_constant(a, indices, dim)
+    else:
+        result = _as_constant(np.take(np.asarray(a), np.asarray(indices), axis=dim))
+    if invalid is None or (not isinstance(invalid, Traced) and not np.any(invalid)):
+        return result
+    invalid = reshape(invalid, (1,) * dim + shape(invalid) + (1,) * (a.ndim - dim - 1))
+    fill = np.asarray(_default_fill(a.dtype) if fill_value is None else fill_value, a.dtype)
+    return where(invalid, fill, result)
+
+
+def flip(m, axis=None):
+    if not isinstance(m, Traced):
+        return _as_constant(np.flip(m, axis))
+    for dim in _normalize_axes(m, axis):
+        m = _take_constant(m, np.arange(m.shape[dim])[::-1], dim)
+    return m
+
+
+def roll(a, shift, axis=None):
+    if _first_traced(a) is None and not _contains_traced(shift):
+        return _as_constant(np.roll(a, shift, axis))
+    original_shape = shape(a)
+    value = a if isinstance(a, Traced) else _batch_const(array(a), _first_traced(shift))
+    if axis is None:
+        value, axis = ravel(value), 0
+    shifts = shift if isinstance(shift, (tuple, list)) else [shift]
+    axes = axis if isinstance(axis, (tuple, list)) else [axis]
+    count = builtins.max(len(shifts), len(axes))
+    shifts, axes = list(shifts) * (count // len(shifts)), list(axes) * (count // len(axes))
+    for amount, dim in zip(shifts, axes):
+        size = value.shape[dim]
+        if size == 0:
+            continue
+        if isinstance(amount, Traced):
+            value = _take_traced(value, mod(subtract(np.arange(size), amount), size), dim)
+        else:
+            value = _take_constant(value, np.roll(np.arange(size), amount), dim)
+    return reshape(value, original_shape)
+
+
+def repeat(a, repeats, axis=None, *, total_repeat_length=None):
+    if _contains_traced(repeats):
+        raise NotImplementedError("jnp.repeat: traced repeats are not supported yet")
+    a = array(a)
+    if axis is None:
+        a, axis = ravel(a), 0
+    indices = np.repeat(np.arange(a.shape[axis]), repeats)
+    if total_repeat_length is not None:  # truncate, or pad by repeating the last value
+        indices = indices[:total_repeat_length]
+        indices = np.pad(indices, (0, total_repeat_length - len(indices)), mode="edge")
+    if not isinstance(a, Traced):
+        return _as_constant(np.take(np.asarray(a), indices, axis=axis))
+    return _take_constant(a, indices, axis)
+
+
+def tile(A, reps):
+    if not isinstance(A, Traced):
+        return _as_constant(np.tile(A, reps))
+    reps = tuple(reps) if np.iterable(reps) else (reps,)
+    new_ndim = builtins.max(A.ndim, len(reps))
+    reps = (1,) * (new_ndim - len(reps)) + reps
+    result = reshape(A, (1,) * (new_ndim - A.ndim) + A.shape)
+    for dim, count in enumerate(reps):
+        if count != 1:
+            result = _take_constant(result, np.tile(np.arange(result.shape[dim]), count), dim)
+    return result
+
+
+def split(ary, indices_or_sections, axis=0):
+    if not isinstance(ary, Traced):
+        return [_as_constant(part) for part in np.split(np.asarray(ary), indices_or_sections, axis)]
+    parts = np.split(np.arange(ary.shape[axis]), indices_or_sections)
+    return [_take_constant(ary, part, axis) for part in parts]
+
+
+_PAD_INDEX_MODES = ("edge", "reflect", "symmetric", "wrap")
+
+
+def pad(array, pad_width, mode="constant", **kwargs):
+    if not isinstance(array, Traced):
+        return _as_constant(np.pad(np.asarray(array), pad_width, mode, **kwargs))
+    allowed = {"constant_values"} if mode == "constant" else set()
+    if mode not in ("constant",) + _PAD_INDEX_MODES or set(kwargs) - allowed:
+        raise NotImplementedError(f"jnp.pad on a traced value does not support mode={mode!r} with {sorted(kwargs)}")
+    widths = np.broadcast_to(pad_width, (array.ndim, 2))
+    constant_values = kwargs.get("constant_values", 0)
+    if _contains_traced(constant_values):
+        raise NotImplementedError("jnp.pad: traced constant_values are not supported yet")
+    fills = np.broadcast_to(constant_values, (array.ndim, 2))
+    result = array
+    for dim, (before, after) in enumerate(widths):
+        if before == 0 and after == 0:
+            continue
+        if mode == "constant":
+            parts = [
+                np.full(result.shape[:dim] + (int(width),) + result.shape[dim + 1:], fill).astype(result.dtype)
+                for width, fill in zip((before, after), fills[dim])
+            ]
+            result = concatenate([parts[0], result, parts[1]], axis=dim)
+        else:
+            result = _take_constant(result, np.pad(np.arange(result.shape[dim]), (before, after), mode), dim)
+    return result
+
+
+def diag(v, k=0):
+    if not isinstance(v, Traced):
+        return _as_constant(np.diag(v, k))
+    if v.ndim == 2:
+        return diagonal(v, k)
+    if v.ndim != 1:
+        raise ValueError("jnp.diag requires a 1-D or 2-D array")
+    length = v.shape[0]
+    indices = np.diag(np.arange(1, length + 1), k) - 1
+    indices[indices < 0] = length  # off-diagonal positions read the appended zero
+    return _take_constant(concatenate([v, np.zeros(1, v.dtype)]), indices, 0)
+
+
+def _triangle(m, numpy_func, k):
+    if ndim(m) < 2:
+        raise ValueError(f"jnp.{numpy_func.__name__} requires an array that is at least 2-D")
+    if not isinstance(m, Traced):
+        return _as_constant(numpy_func(m, k))
+    mask = numpy_func(np.ones(m.shape[-2:], bool), k)
+    return where(mask, m, np.zeros((), m.dtype))
+
+
+def tril(m, k=0):
+    return _triangle(m, np.tril, k)
+
+
+def triu(m, k=0):
+    return _triangle(m, np.triu, k)
+
+
+def diff(a, n=1, axis=-1, prepend=None, append=None):
+    if n < 0:
+        raise ValueError("jnp.diff: order must be non-negative")
+    if n == 0:
+        return array(a)
+    a = array(a)
+    dim = axis % a.ndim
+    parts = []
+    for part in (prepend, a, append):
+        if part is None:
+            continue
+        part = array(part)
+        if part.ndim == 0:
+            part = broadcast_to(part, a.shape[:dim] + (1,) + a.shape[dim + 1:])
+        parts.append(part)
+    if len(parts) > 1:
+        a = concatenate(parts, axis=dim)
+    if not isinstance(a, Traced):
+        return _as_constant(np.diff(np.asarray(a), n, dim))
+    for _ in range(n):
+        size = a.shape[dim]
+        upper = _take_constant(a, np.arange(1, size), dim)
+        lower = _take_constant(a, np.arange(builtins.max(size - 1, 0)), dim)
+        a = upper != lower if a.dtype == BOOL else upper - lower
+    return a
 
 
 float32, int32, int64, bool_, uint32 = np.float32, np.int32, np.int64, np.bool_, np.uint32
@@ -759,16 +1098,16 @@ pi, e, inf, nan = np.pi, np.e, np.inf, np.nan
 def _numpy_fallback(name):
     if name.startswith("__"):
         raise AttributeError(name)
-    f = getattr(np, name)
-    if not callable(f) or isinstance(f, type):
-        return f
+    numpy_attr = getattr(np, name)
+    if not callable(numpy_attr) or isinstance(numpy_attr, type):
+        return numpy_attr
 
-    def g(*a, **k):
-        if _anyT(*a, *k.values()) is not None:
+    def wrapper(*args, **kwargs):
+        if _first_traced(*args, *kwargs.values()) is not None:
             raise NotImplementedError(f"jnp.{name} on a traced value is not supported yet")
-        r = f(*a, **k)
-        return _c(r) if isinstance(r, (np.ndarray, np.generic)) else r
-    return g
+        result = numpy_attr(*args, **kwargs)
+        return _as_constant(result) if isinstance(result, (np.ndarray, np.generic)) else result
+    return wrapper
 
 
 # ---------------------------------------------------------------- jax stand-in
@@ -783,141 +1122,150 @@ class ShapeDtypeStruct:
 
 
 def eval_shape(f, *args, **kwargs):
-    global _G
-    saved, _G = _G, Graph()
+    global _graph
+    saved_graph, _graph = _graph, Graph()
     try:
-        def mk(a):
-            if isinstance(a, ShapeDtypeStruct):
-                return T(_G.fresh("x"), a.shape, _canon(a.dtype))
-            return a
-        out = f(*[mk(a) for a in args], **{k: mk(v) for k, v in kwargs.items()})
-        return ShapeDtypeStruct(np.shape(out) if not isinstance(out, T) else out.shape, F32)
+        def as_traced(arg):
+            if isinstance(arg, ShapeDtypeStruct):
+                return Traced(_graph.fresh("x"), arg.shape, _canonical_dtype(arg.dtype))
+            return arg
+        output = f(*[as_traced(a) for a in args], **{name: as_traced(arg_value) for name, arg_value in kwargs.items()})
+        return ShapeDtypeStruct(np.shape(output) if not isinstance(output, Traced) else output.shape, F32)
     finally:
-        _G = saved
+        _graph = saved_graph
 
 
-def _flatten(out):
-    return tree_flatten(out)[0]
+def _flatten(tree):
+    return tree_flatten(tree)[0]
 
 
-def _run_graph(g, inputs, outs, feeds):
-    """Build an ONNX model from graph g and load it. inputs: [(name, dtype, shape without the batch axis)]."""
-    outputs, kept, seen = [], [], set()
-    input_names = {i[0] for i in inputs}
-    for o in outs:
-        if isinstance(o, T):
-            name = o.name
-            if name in seen or name in input_names:
-                name = g.op("Identity", [o.name])
-            seen.add(name)
-            outputs.append((name, _ONNX_T[o.dtype], ["B", *o.shape]))
-            kept.append(None)
+def _run_graph(graph, inputs, output_values, feeds):
+    """Build an ONNX model from `graph` and load it. inputs: [(name, dtype, shape without the batch axis)]."""
+    outputs, constant_outputs, seen_names = [], [], set()
+    input_names = {entry[0] for entry in inputs}
+    for value in output_values:
+        if isinstance(value, Traced):
+            name = value.name
+            if name in seen_names or name in input_names:
+                name = graph.op("Identity", [value.name])
+            seen_names.add(name)
+            outputs.append((name, _ONNX_TYPE[value.dtype], ["B", *value.shape]))
+            constant_outputs.append(None)
         else:
-            kept.append(_c(o))
+            constant_outputs.append(_as_constant(value))
     if outputs:
-        vis = [(n, _ONNX_T[dt], ["B", *rest]) for n, dt, rest in inputs]
-        sess = _runtime.build_and_load(g.nodes, g.inits, vis, outputs)
+        input_infos = [(name, _ONNX_TYPE[dtype], ["B", *dims]) for name, dtype, dims in inputs]
+        session = _runtime.build_and_load(graph.nodes, graph.initializers, input_infos, outputs)
     else:
-        sess = None
-    return sess, kept
+        session = None
+    return session, constant_outputs
 
 
-def _results(sess, kept, feeds, B):
-    res = iter(sess.run(feeds)) if sess is not None else iter(())
-    return [next(res) if k is None else np.broadcast_to(k[None], (B,) + k.shape) for k in kept]
+def _results(session, constant_outputs, feeds, batch_size):
+    computed = iter(session.run(feeds)) if session is not None else iter(())
+    return [
+        next(computed) if constant is None else np.broadcast_to(constant[None], (batch_size,) + constant.shape)
+        for constant in constant_outputs
+    ]
 
 
-def _per_arg(spec, n, what):
+def _per_arg(spec, num_args, what):
     if isinstance(spec, (list, tuple)):
-        if len(spec) != n:
-            raise ValueError(f"length {len(spec)} of {what} does not match the number of arguments {n}")
+        if len(spec) != num_args:
+            raise ValueError(f"length {len(spec)} of {what} does not match the number of arguments {num_args}")
         return list(spec)
-    return [spec] * n
+    return [spec] * num_args
 
 
-def vmap(f, in_axes=0, out_axes=0, **kw):
+def vmap(f, in_axes=0, out_axes=0, **kwargs):
     """Fold the mapped axis (0) into the batch axis and compute f in one go. Arguments and return values may be pytrees."""
     if out_axes != 0:
         raise NotImplementedError("vmap only supports out_axes=0")
 
-    def g(*args):
-        global _G
+    def vmapped(*args):
+        global _graph
         axes = _per_arg(in_axes, len(args), "in_axes")
-        if builtins.any(ax not in (0, None) for ax in axes):
+        if builtins.any(axis not in (0, None) for axis in axes):
             raise NotImplementedError("vmap only supports in_axes of 0 or None")
-        leaves, mapped, tds = [], [], []
-        for a, ax in zip(args, axes):
-            lv, td = tree_flatten(a)
-            tds.append(td)
-            leaves += lv
-            mapped += [ax is not None] * len(lv)
-        idx = [i for i, m in enumerate(mapped) if m]
-        if not idx:
+        leaves, mapped, treedefs = [], [], []
+        for arg, axis in zip(args, axes):
+            arg_leaves, treedef = tree_flatten(arg)
+            treedefs.append(treedef)
+            leaves += arg_leaves
+            mapped += [axis is not None] * len(arg_leaves)
+        mapped_indices = [index for index, is_mapped in enumerate(mapped) if is_mapped]
+        if not mapped_indices:
             raise ValueError("vmap: no mapped arguments")
-        sizes = {int(shape(leaves[i])[0]) for i in idx}
+        sizes = {int(shape(leaves[index])[0]) for index in mapped_indices}
         if len(sizes) != 1:
             raise ValueError(f"vmap: mapped axis sizes differ: {sorted(sizes)}")
-        N = sizes.pop()
+        batch_size = sizes.pop()
 
-        def rebuild(new):
-            it, out = iter(new), []
-            for td in tds:
-                out.append(td.unflatten([next(it) for _ in range(td.num_leaves)]))
-            return out
+        def rebuild(values):
+            values_iter, trees = iter(values), []
+            for treedef in treedefs:
+                trees.append(treedef.unflatten([next(values_iter) for _ in range(treedef.num_leaves)]))
+            return trees
 
-        ref = _anyT(*leaves)
-        if ref is None and _G is not None:
-            ref = _G.ref
-        if _G is not None and ref is not None:
-            new = list(leaves)
-            for i in idx:
-                x = leaves[i] if isinstance(leaves[i], T) else _batch_const(np.asarray(leaves[i]), ref)
-                rest = list(x.shape[1:])
-                new[i] = T(_G.op("Reshape", [x.name, _G.const([-1] + rest, I64)]), rest, x.dtype)
-            for i, a in enumerate(leaves):
-                if not mapped[i] and isinstance(a, T):  # unmapped traced values are repeated along the new axis
-                    u = T(_G.op("Unsqueeze", [a.name, _G.const([1], I64)]), (1,) + a.shape, a.dtype)
-                    e = T(_G.op("Expand", [u.name, _G.const([1, N] + [1] * a.ndim, I64)]), (N,) + a.shape, a.dtype)
-                    new[i] = T(_G.op("Reshape", [e.name, _G.const([-1] + list(a.shape), I64)]), a.shape, a.dtype)
-            saved_ref, _G.ref = _G.ref, new[idx[0]]
+        batch_ref = _first_traced(*leaves)
+        if batch_ref is None and _graph is not None:
+            batch_ref = _graph.batch_ref
+        if _graph is not None and batch_ref is not None:
+            new_leaves = list(leaves)
+            for index in mapped_indices:
+                value = leaves[index]
+                if not isinstance(value, Traced):
+                    value = _batch_const(np.asarray(value), batch_ref)
+                dims = list(value.shape[1:])
+                new_leaves[index] = Traced(_graph.op("Reshape", [value.name, _graph.const([-1] + dims, I64)]), dims, value.dtype)
+            for index, arg in enumerate(leaves):
+                if not mapped[index] and isinstance(arg, Traced):  # unmapped traced values are repeated along the new axis
+                    unsqueezed = Traced(_graph.op("Unsqueeze", [arg.name, _graph.const([1], I64)]), (1,) + arg.shape, arg.dtype)
+                    repeats = _graph.const([1, batch_size] + [1] * arg.ndim, I64)
+                    expanded = Traced(_graph.op("Expand", [unsqueezed.name, repeats]), (batch_size,) + arg.shape, arg.dtype)
+                    flat_shape = _graph.const([-1] + list(arg.shape), I64)
+                    new_leaves[index] = Traced(_graph.op("Reshape", [expanded.name, flat_shape]), arg.shape, arg.dtype)
+            saved_batch_ref, _graph.batch_ref = _graph.batch_ref, new_leaves[mapped_indices[0]]
             try:
-                out = f(*rebuild(new))
+                output = f(*rebuild(new_leaves))
             finally:
-                _G.ref = saved_ref
-            outs, out_td = tree_flatten(out)
-            res = []
-            for o in outs:
-                if isinstance(o, T):
-                    res.append(T(_G.op("Reshape", [o.name, _G.const([-1, N] + list(o.shape), I64)]),
-                                 (N,) + o.shape, o.dtype))
+                _graph.batch_ref = saved_batch_ref
+            output_leaves, output_treedef = tree_flatten(output)
+            reshaped = []
+            for value_out in output_leaves:
+                if isinstance(value_out, Traced):
+                    split_shape = _graph.const([-1, batch_size] + list(value_out.shape), I64)
+                    reshaped.append(Traced(_graph.op("Reshape", [value_out.name, split_shape]),
+                                           (batch_size,) + value_out.shape, value_out.dtype))
                 else:
-                    res.append(broadcast_to(_c(o), (N,) + np.shape(o)))
-            return out_td.unflatten(res)
-        # all mapped arguments are concrete: record f with batch size N and compute it right away with onnxruntime
-        saved, _G = _G, Graph()
+                    reshaped.append(broadcast_to(_as_constant(value_out), (batch_size,) + np.shape(value_out)))
+            return output_treedef.unflatten(reshaped)
+        # all mapped arguments are concrete: record f with batch size `batch_size` and compute it right away with onnxruntime
+        saved_graph, _graph = _graph, Graph()
         try:
-            new, inputs, feeds = list(leaves), [], {}
-            for k, i in enumerate(idx):
-                arr = np.asarray(leaves[i])
-                dt = _canon(arr.dtype)
-                name = f"m{k}"
-                new[i] = T(name, arr.shape[1:], dt)
-                inputs.append((name, dt, list(arr.shape[1:])))
-                feeds[name] = np.ascontiguousarray(arr.astype(dt))
-            _G.ref = new[idx[0]]
-            outs, out_td = tree_flatten(f(*rebuild(new)))
-            g_ = _G
+            new_leaves, inputs, feeds = list(leaves), [], {}
+            for position, index in enumerate(mapped_indices):
+                np_array = np.asarray(leaves[index])
+                dtype = _canonical_dtype(np_array.dtype)
+                name = f"m{position}"
+                new_leaves[index] = Traced(name, np_array.shape[1:], dtype)
+                inputs.append((name, dtype, list(np_array.shape[1:])))
+                feeds[name] = np.ascontiguousarray(np_array.astype(dtype))
+            _graph.batch_ref = new_leaves[mapped_indices[0]]
+            output_leaves, output_treedef = tree_flatten(f(*rebuild(new_leaves)))
+            recorded = _graph
         finally:
-            _G = saved
-        sess, kept = _run_graph(g_, inputs, outs, feeds)
-        return out_td.unflatten([_c(v) for v in _results(sess, kept, feeds, N)])
-    return g
+            _graph = saved_graph
+        session, constant_outputs = _run_graph(recorded, inputs, output_leaves, feeds)
+        results = _results(session, constant_outputs, feeds, batch_size)
+        return output_treedef.unflatten([_as_constant(result) for result in results])
+    return vmapped
 
 
-def _strip(v):
+def _strip(value):
     """Remove the batch axis (of size 1)."""
-    v = np.asarray(v)[0]
-    return v.view(CArr) if v.ndim > 0 else _c(v)
+    value = np.asarray(value)[0]
+    return value.view(ConstArray) if value.ndim > 0 else _as_constant(value)
 
 
 def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
@@ -927,84 +1275,84 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
     are re-recorded for each value (same as JAX).
     """
     if f is None:
-        return lambda g: jit(g, static_argnums=static_argnums, static_argnames=static_argnames, **kwargs)
+        return lambda func: jit(func, static_argnums=static_argnums, static_argnames=static_argnames, **kwargs)
     static = (static_argnums,) if isinstance(static_argnums, int) else tuple(static_argnums)
     cache = {}
 
     def prepare(args):
-        nargs = len(args)
-        st = tuple(sorted(i % nargs for i in static if -nargs <= i < nargs))
-        dyn = tuple(a for i, a in enumerate(args) if i not in st)
-        leaves, td = tree_flatten(dyn)
+        num_args = len(args)
+        static_indices = tuple(sorted(index % num_args for index in static if -num_args <= index < num_args))
+        dynamic_args = tuple(arg for index, arg in enumerate(args) if index not in static_indices)
+        leaves, treedef = tree_flatten(dynamic_args)
         specs, feeds = [], {}
-        for k, leaf in enumerate(leaves):
-            arr = np.asarray(leaf)
-            dt = _canon(arr.dtype)
-            specs.append((arr.shape, dt))
-            feeds[f"x{k}"] = np.ascontiguousarray(arr.astype(dt).reshape((1,) + arr.shape))
-        key = (td, tuple(specs), tuple((i, args[i]) for i in st))
-        if key not in cache:
-            cache[key] = _trace(f, args, st, td, specs)
-        return cache[key], feeds
+        for position, leaf in enumerate(leaves):
+            np_array = np.asarray(leaf)
+            dtype = _canonical_dtype(np_array.dtype)
+            specs.append((np_array.shape, dtype))
+            feeds[f"x{position}"] = np.ascontiguousarray(np_array.astype(dtype).reshape((1,) + np_array.shape))
+        cache_key = (treedef, tuple(specs), tuple((index, args[index]) for index in static_indices))
+        if cache_key not in cache:
+            cache[cache_key] = _trace(f, args, static_indices, treedef, specs)
+        return cache[cache_key], feeds
 
     @functools.wraps(f)
-    def wrapped(*args, **kw):
-        if _G is not None or kw or not args or _anyT(*tree_leaves(args)) is not None:
-            return f(*args, **kw)
-        (sess, kept, out_td), feeds = prepare(args)
-        return out_td.unflatten([_strip(v) for v in _results(sess, kept, feeds, 1)])
+    def wrapped(*args, **kwargs):
+        if _graph is not None or kwargs or not args or _first_traced(*tree_leaves(args)) is not None:
+            return f(*args, **kwargs)
+        (session, constant_outputs, output_treedef), feeds = prepare(args)
+        return output_treedef.unflatten([_strip(value) for value in _results(session, constant_outputs, feeds, 1)])
 
     def export_onnx(*args):
         """Return the bytes of the ONNX model recorded for this argument signature (the pytree leaves of the arguments become inputs x0, x1, ...,
         each with a leading batch axis B). Returns None when every output is a constant independent of the arguments."""
-        (sess, _, _), _ = prepare(args)
-        return None if sess is None else sess.data
+        (session, _, _), _ = prepare(args)
+        return None if session is None else session.data
 
     wrapped.export_onnx = export_onnx  # type: ignore[attr-defined]
     return wrapped
 
 
-def _trace(f, args, static, td, specs):
-    global _G
-    saved, _G = _G, Graph()
+def _trace(func, args, static, treedef, specs):
+    global _graph
+    saved_graph, _graph = _graph, Graph()
     try:
-        ins = [T(f"x{k}", shp, dt) for k, (shp, dt) in enumerate(specs)]
-        _G.ref = ins[0] if ins else None
-        it = iter(td.unflatten(ins))
-        full = [args[i] if i in static else next(it) for i in range(len(args))]
-        outs, out_td = tree_flatten(f(*full))
-        g = _G
+        inputs_traced = [Traced(f"x{position}", dims, dtype) for position, (dims, dtype) in enumerate(specs)]
+        _graph.batch_ref = inputs_traced[0] if inputs_traced else None
+        inputs_iter = iter(treedef.unflatten(inputs_traced))
+        full_args = [args[index] if index in static else next(inputs_iter) for index in range(len(args))]
+        output_leaves, output_treedef = tree_flatten(func(*full_args))
+        graph = _graph
     finally:
-        _G = saved
-    inputs = [(f"x{k}", dt, list(shp)) for k, (shp, dt) in enumerate(specs)]
-    sess, kept = _run_graph(g, inputs, outs, None)
-    return sess, kept, out_td
+        _graph = saved_graph
+    inputs = [(f"x{position}", dtype, list(dims)) for position, (dims, dtype) in enumerate(specs)]
+    session, constant_outputs = _run_graph(graph, inputs, output_leaves, None)
+    return session, constant_outputs, output_treedef
 
 
 # ---------------------------------------------------------------- jax.nn / jax.scipy.special
 
 def _sigmoid(x):
-    return _unary("Sigmoid", x, float_only=True) if isinstance(x, T) else _c(1 / (1 + np.exp(-np.asarray(x))))
+    return _unary("Sigmoid", x, float_only=True) if isinstance(x, Traced) else _as_constant(1 / (1 + np.exp(-np.asarray(x))))
 
 
 def _erf(x):
-    if isinstance(x, T):
+    if isinstance(x, Traced):
         return _unary("Erf", x, float_only=True)
     import math
-    return _c(np.vectorize(math.erf)(np.asarray(x, dtype=np.float64)))
+    return _as_constant(np.vectorize(math.erf)(np.asarray(x, dtype=np.float64)))
 
 
 def _xlogy(x, y):
-    if _anyT(x, y) is None:
+    if _first_traced(x, y) is None:
         import scipy.special as sp
-        return _c(sp.xlogy(x, y))
+        return _as_constant(sp.xlogy(x, y))
     return where(x == 0, 0.0, x * log(y))
 
 
 def _logsumexp(a, axis=None, keepdims=False):
-    if not isinstance(a, T):
+    if not isinstance(a, Traced):
         import scipy.special as sp
-        return _c(sp.logsumexp(a, axis=axis, keepdims=keepdims))
+        return _as_constant(sp.logsumexp(a, axis=axis, keepdims=keepdims))
     return _reduce("ReduceLogSumExp", _cast(a, F32), axis, keepdims)
 
 
@@ -1013,88 +1361,88 @@ def _logsumexp(a, axis=None, keepdims=False):
 # ---------------------------------------------------------------- lax control flow (ONNX Loop)
 
 
-def _to_T(x, ref):
+def _to_traced(value, batch_ref):
     """Keep a traced value as is; turn a concrete value into a traced value with a batch axis."""
-    return x if isinstance(x, T) else _batch_const(_c(x), ref)
+    return value if isinstance(value, Traced) else _batch_const(_as_constant(value), batch_ref)
 
 
 def _loop(n_iter, carries, body, while_cond=None):
     """Record an ONNX Loop.
 
-    n_iter: number of iterations (int). If None, loop while while_cond(carry) is true (for any batch element).
+    n_iter: number of iterations (int). If None, loop while while_cond(carries) is true (for any batch element).
     carries: values passed between iterations (a list of traced values).
-    body(i, carry) -> (list of new carries, list of per-iteration outputs ys). i is an int32 traced value.
+    body(iteration, carries) -> (list of new carries, list of per-iteration outputs). iteration is an int32 traced value.
     For while, batch elements whose condition became false keep their values (same as a vmapped JAX while_loop).
     Returns: (list of final carries, list of per-iteration outputs stacked along the leading axis)
     """
-    global _G
-    parent = _G
-    ref = parent.ref
-    assert ref is not None, "loop recorded outside a trace"
-    g = Graph(parent)
-    g.ref = ref
-    iname, cname = g.fresh("it"), g.fresh("cond")
-    _G = g
+    global _graph
+    parent = _graph
+    batch_ref = parent.batch_ref
+    assert batch_ref is not None, "loop recorded outside a trace"
+    body_graph = Graph(parent)
+    body_graph.batch_ref = batch_ref
+    iter_name, cond_name = body_graph.fresh("it"), body_graph.fresh("cond")
+    _graph = body_graph
     try:
-        cars = [T(g.fresh("carry"), c.shape, c.dtype) for c in carries]
-        it = T(_G.op("Expand", [_G.op("Cast", [_G.op("Reshape", [iname, _G.const([1], I64)])], to=_ONNX_T[I32]),
-                                _G.op("Shape", [ref.name], start=0, end=1)]), (), I32)
-        new, ys = body(it, cars)
-        if len(new) != len(cars):
+        body_carries = [Traced(body_graph.fresh("carry"), carry.shape, carry.dtype) for carry in carries]
+        iteration = Traced(_graph.op("Expand", [_graph.op("Cast", [_graph.op("Reshape", [iter_name, _graph.const([1], I64)])], to=_ONNX_TYPE[I32]),
+                                _graph.op("Shape", [batch_ref.name], start=0, end=1)]), (), I32)
+        new_carries, step_outputs = body(iteration, body_carries)
+        if len(new_carries) != len(body_carries):
             raise TypeError("the number of loop carries changed")
-        outs = []
-        for c, n in zip(cars, new):
-            n = _to_T(n, ref)
-            if n.shape != c.shape:
-                raise TypeError(f"loop carry shape changed: {c.shape} -> {n.shape} (this is an error in JAX too)")
-            outs.append(_cast(n, c.dtype))
+        next_carries = []
+        for carry, new_carry in zip(body_carries, new_carries):
+            new_carry = _to_traced(new_carry, batch_ref)
+            if new_carry.shape != carry.shape:
+                raise TypeError(f"loop carry shape changed: {carry.shape} -> {new_carry.shape} (this is an error in JAX too)")
+            next_carries.append(_cast(new_carry, carry.dtype))
         if while_cond is not None:
-            active = while_cond(cars)
-            outs = [where(active, n, c) for n, c in zip(outs, cars)]
-            nxt = while_cond(outs)
-            cond_out = _any_scalar(nxt)
+            active = while_cond(body_carries)
+            next_carries = [where(active, new_carry, carry) for new_carry, carry in zip(next_carries, body_carries)]
+            next_active = while_cond(next_carries)
+            cond_out = _any_scalar(next_active)
         else:
-            cond_out = _G.op("Identity", [cname])
-        ys = [_to_T(y, ref) for y in ys]
-        out_names = [_G.op("Identity", [x.name]) for x in outs + ys]
+            cond_out = _graph.op("Identity", [cond_name])
+        step_outputs = [_to_traced(step_output, batch_ref) for step_output in step_outputs]
+        out_names = [_graph.op("Identity", [value.name]) for value in next_carries + step_outputs]
     finally:
-        _G = parent
-    vi = lambda name, x: (name, _ONNX_T[x.dtype], ["B", *x.shape])
-    sub = _onnx.SubGraph(
-        g.nodes,
-        [(iname, _onnx.INT64, []), (cname, _onnx.BOOL, [])] + [vi(c.name, c) for c in cars],
-        [(cond_out, _onnx.BOOL, [])] + [vi(nm, x) for nm, x in zip(out_names, outs + ys)],
+        _graph = parent
+    value_info = lambda name, value: (name, _ONNX_TYPE[value.dtype], ["B", *value.shape])
+    subgraph = _onnx.SubGraph(
+        body_graph.nodes,
+        [(iter_name, _onnx.INT64, []), (cond_name, _onnx.BOOL, [])] + [value_info(carry.name, carry) for carry in body_carries],
+        [(cond_out, _onnx.BOOL, [])] + [value_info(output_name, value) for output_name, value in zip(out_names, next_carries + step_outputs)],
     )
     if while_cond is not None:
-        m_in, c_in = "", _any_scalar(while_cond(carries))
+        trip_count_input, cond_input = "", _any_scalar(while_cond(carries))
     else:
-        m_in, c_in = _G.const(np.array(n_iter, np.int64)), ""
-    res = [_G.fresh() for _ in outs + ys]
-    _G.nodes.append(("Loop", [m_in, c_in] + [c.name for c in carries], res, {"body": sub}))
-    final = [T(r, c.shape, c.dtype) for r, c in zip(res, carries)]
+        trip_count_input, cond_input = _graph.const(np.array(n_iter, np.int64)), ""
+    results = [_graph.fresh() for _ in next_carries + step_outputs]
+    _graph.nodes.append(("Loop", [trip_count_input, cond_input] + [carry.name for carry in carries], results, {"body": subgraph}))
+    final = [Traced(result_name, carry.shape, carry.dtype) for result_name, carry in zip(results, carries)]
     stacked = []
-    for r, y in zip(res[len(outs):], ys):
-        perm = [1, 0] + list(range(2, y.ndim + 2))  # Loop stacks as (iterations, B, ...); reorder to (B, iterations, ...)
-        st = T(_G.op("Transpose", [r], perm=perm), (n_iter,) + y.shape, y.dtype)
-        _G.stacked[st.name] = r
-        stacked.append(st)
+    for result_name, step_output in zip(results[len(next_carries):], step_outputs):
+        perm = [1, 0] + list(range(2, step_output.ndim + 2))  # Loop stacks as (iterations, B, ...); reorder to (B, iterations, ...)
+        reordered = Traced(_graph.op("Transpose", [result_name], perm=perm), (n_iter,) + step_output.shape, step_output.dtype)
+        _graph.stacked[reordered.name] = result_name
+        stacked.append(reordered)
     # reverse-mode differentiation (_ad._loop_vjp) re-records and uses the body
-    _G.loops[res[0]] = {"n": n_iter, "body": body, "carries": list(carries), "while": while_cond is not None,
-                        "inputs": [c.name for c in cars] + [iname, cname],
-                        "ys": [(y.shape, y.dtype) for y in ys]}
+    _graph.loops[results[0]] = {"n": n_iter, "body": body, "carries": list(carries), "while": while_cond is not None,
+                        "inputs": [carry.name for carry in body_carries] + [iter_name, cond_name],
+                        "ys": [(step_output.shape, step_output.dtype) for step_output in step_outputs]}
     return final, stacked
 
 
-def _any_scalar(c):
+def _any_scalar(mask):
     """Reduce "any element is true" over all elements, including the batch axis, to an ONNX boolean scalar."""
-    c = _cast(c, BOOL) if c.dtype != BOOL else c
-    m = _G.op("ReduceMax", [_G.op("Cast", [c.name], to=_ONNX_T[I32])], keepdims=0)
-    return _G.op("Greater", [m, _G.const(np.int32(0))])
+    mask = _cast(mask, BOOL) if mask.dtype != BOOL else mask
+    reduced = _graph.op("ReduceMax", [_graph.op("Cast", [mask.name], to=_ONNX_TYPE[I32])], keepdims=0)
+    return _graph.op("Greater", [reduced, _graph.const(np.int32(0))])
 
 
-def _stop_gradient(x):
-    if not isinstance(x, T):
-        return x
-    out = T(_G.op("Identity", [x.name]), x.shape, x.dtype)
-    _G.nograd.add(out.name)
-    return out
+def _stop_gradient(value):
+    if not isinstance(value, Traced):
+        return value
+    output = Traced(_graph.op("Identity", [value.name]), value.shape, value.dtype)
+    _graph.no_grad.add(output.name)
+    return output

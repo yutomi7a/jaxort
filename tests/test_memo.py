@@ -52,11 +52,11 @@ def L1[_u: U, _o: O](alpha):
 
 
 def reference(alpha):
-    M = np.array([[1, 1, 0], [0, 1, 1], [0, 0, 1]], dtype=float)
-    L0 = M / M.sum(axis=1, keepdims=True)  # [u, o]
+    meaning_matrix = np.array([[1, 1, 0], [0, 1, 1], [0, 0, 1]], dtype=float)
+    L0 = meaning_matrix / meaning_matrix.sum(axis=1, keepdims=True)  # [u, o]
     with np.errstate(divide="ignore"):
-        s = np.exp(alpha * np.log(L0.T))  # [o, u]
-    S1 = s / s.sum(axis=1, keepdims=True)
+        unnormalized = np.exp(alpha * np.log(L0.T))  # [o, u]
+    S1 = unnormalized / unnormalized.sum(axis=1, keepdims=True)
     L1 = S1.T / S1.T.sum(axis=1, keepdims=True)  # [u, o]
     return L0, S1, L1
 
@@ -91,4 +91,4 @@ def test_rsa(models, alpha):
 def test_vmap_over_memo_model(models, installed):
     alphas = np.array([1.0, 2.0, 3.0], dtype=np.float32)
     got = installed.vmap(models.L1)(alphas)
-    np.testing.assert_allclose(got, np.stack([reference(a)[2] for a in alphas]), atol=1e-6)
+    np.testing.assert_allclose(got, np.stack([reference(alpha_value)[2] for alpha_value in alphas]), atol=1e-6)

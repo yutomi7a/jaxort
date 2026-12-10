@@ -1,6 +1,6 @@
 """Run jaxort with the same stack as the browser (Pyodide + onnxruntime-web) and compare with plain Python.
 
-Requires Node.js 22+ and `npm install` in tests/web. Skipped otherwise.
+Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise.
 """
 import json
 import pathlib
@@ -19,22 +19,30 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _last_json(out):
-    return json.loads(out.strip().splitlines()[-1])
+def _last_json(output):
+    return json.loads(output.strip().splitlines()[-1])
+
+
+def _jspi_flags():
+    """Node.js 22 needs a flag to enable JSPI; newer versions reject it as an unknown option."""
+    flag = "--experimental-wasm-jspi"
+    accepted = subprocess.run(["node", flag, "-e", ""], capture_output=True, check=False).returncode == 0
+    return [flag] if accepted else []
 
 
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory):
-    out = tmp_path_factory.mktemp("wheel")
-    subprocess.run(["uv", "build", "-q", "--wheel", "-o", str(out), str(ROOT)], check=True)
-    return next(out.glob("jaxort-*.whl"))
+    output = tmp_path_factory.mktemp("wheel")
+    subprocess.run(["uv", "build", "-q", "--wheel", "-o", str(output), str(ROOT)], check=True)
+    return next(output.glob("jaxort-*.whl"))
 
 
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
-@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py"])
+# check_array_ops.py: jnp operator functions and array operations
+@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py"])
 def test_pyodide_matches_cpython(wheel, script):
     web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
-        ["node", "--experimental-wasm-jspi", str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
+        ["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
         capture_output=True, text=True, timeout=600,
     )
     assert web.returncode == 0, web.stderr[-3000:]
@@ -45,5 +53,5 @@ def test_pyodide_matches_cpython(wheel, script):
     )
     got, expected = _last_json(web.stdout), _last_json(local.stdout)
     assert got.keys() == expected.keys()
-    for k in expected:
-        numpy.testing.assert_allclose(got[k], expected[k], atol=1e-5, err_msg=k)
+    for name in expected:
+        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, err_msg=name)

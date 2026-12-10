@@ -33,13 +33,13 @@ _FROM_ORT = {v: k for k, v in _ORT_TYPE.items()}
 
 _JS_HELPERS = """
 (() => {
-  const g = globalThis.__jaxort = globalThis.__jaxort || { sessions: {} };
-  g.init = async (ortUrl) => {
-    if (!g.ort) {
-      g.ort = await import(ortUrl + 'ort.wasm.min.mjs');
-      g.ort.env.wasm.numThreads = 1;
-      g.ort.env.wasm.wasmPaths = ortUrl;
-      g.ort.env.logLevel = 'error';
+  const helpers = globalThis.__jaxort = globalThis.__jaxort || { sessions: {} };
+  helpers.init = async (ortUrl) => {
+    if (!helpers.ort) {
+      helpers.ort = await import(ortUrl + 'ort.wasm.min.mjs');
+      helpers.ort.env.wasm.numThreads = 1;
+      helpers.ort.env.wasm.wasmPaths = ortUrl;
+      helpers.ort.env.logLevel = 'error';
     }
     return true;
   };
@@ -47,29 +47,29 @@ _JS_HELPERS = """
     float32: Float32Array, int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array, bool: Uint8Array,
     uint8: Uint8Array, int8: Int8Array, float64: Float64Array,
   };
-  g.has = (key) => key in g.sessions;
-  g.load = async (key, bytes) => {
-    if (!g.sessions[key]) {
-      g.sessions[key] = await g.ort.InferenceSession.create(bytes.slice(), { logSeverityLevel: 3 });
+  helpers.has = (key) => key in helpers.sessions;
+  helpers.load = async (key, bytes) => {
+    if (!helpers.sessions[key]) {
+      helpers.sessions[key] = await helpers.ort.InferenceSession.create(bytes.slice(), { logSeverityLevel: 3 });
     }
     return true;
   };
   // feeds: [[name, type, dims, bytes(Uint8Array)]]. Result: [[type, dims, bytes]] (in output order)
-  g.run = async (key, feeds) => {
-    const sess = g.sessions[key];
-    const f = {};
+  helpers.run = async (key, feeds) => {
+    const session = helpers.sessions[key];
+    const inputTensors = {};
     for (const [name, type, dims, bytes] of feeds) {
-      const buf = bytes.slice().buffer;  // copy into a fresh, aligned buffer for the typed array
-      f[name] = new g.ort.Tensor(type, new TYPED[type](buf), dims);
+      const buffer = bytes.slice().buffer;  // copy into a fresh, aligned buffer for the typed array
+      inputTensors[name] = new helpers.ort.Tensor(type, new TYPED[type](buffer), dims);
     }
-    const out = await sess.run(f);
-    return sess.outputNames.map((n) => {
-      const t = out[n];
-      const d = t.data;
-      return [t.type, Array.from(t.dims), new Uint8Array(d.buffer, d.byteOffset, d.byteLength)];
+    const outputs = await session.run(inputTensors);
+    return session.outputNames.map((outputName) => {
+      const tensor = outputs[outputName];
+      const data = tensor.data;
+      return [tensor.type, Array.from(tensor.dims), new Uint8Array(data.buffer, data.byteOffset, data.byteLength)];
     });
   };
-  return g;
+  return helpers;
 })()
 """
 
@@ -92,9 +92,9 @@ class PythonBackend:
     def load(self, data):
         key = _key(data)
         if key not in self.sessions:
-            so = self.ort.SessionOptions()
-            so.log_severity_level = 3
-            self.sessions[key] = self.ort.InferenceSession(data, so, providers=["CPUExecutionProvider"])
+            options = self.ort.SessionOptions()
+            options.log_severity_level = 3
+            self.sessions[key] = self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
             STATS["sessions"] += 1
         return key
 
@@ -110,12 +110,12 @@ class WebBackend:
     def __init__(self, ort_url=ORT_URL):
         from pyodide.code import run_js
 
-        self.g = run_js(_JS_HELPERS)
+        self.helpers = run_js(_JS_HELPERS)
         self.ort_url = ort_url
         self.ready = False
 
     async def init(self):
-        await self.g.init(self.ort_url)
+        await self.helpers.init(self.ort_url)
         self.ready = True
 
     def _sync(self, promise):
@@ -127,11 +127,11 @@ class WebBackend:
         from pyodide.ffi import to_js
 
         if not self.ready:
-            self._sync(self.g.init(self.ort_url))
+            self._sync(self.helpers.init(self.ort_url))
             self.ready = True
         key = _key(data)
-        if not self.g.has(key):
-            self._sync(self.g.load(key, to_js(data)))
+        if not self.helpers.has(key):
+            self._sync(self.helpers.load(key, to_js(data)))
             STATS["sessions"] += 1
         return key
 
@@ -139,15 +139,15 @@ class WebBackend:
         from pyodide.ffi import to_js
 
         js_feeds = []
-        for name, arr in feeds.items():
-            arr = np.ascontiguousarray(arr)
-            js_feeds.append(to_js([name, _ORT_TYPE[arr.dtype], list(arr.shape), arr.tobytes()]))
-        out = self._sync(self.g.run(key, to_js(js_feeds)))
+        for name, array in feeds.items():
+            array = np.ascontiguousarray(array)
+            js_feeds.append(to_js([name, _ORT_TYPE[array.dtype], list(array.shape), array.tobytes()]))
+        outputs = self._sync(self.helpers.run(key, to_js(js_feeds)))
         results = []
-        for item in out:
-            typ, dims, data = item[0], list(item[1]), item[2].to_bytes()
-            dt = _FROM_ORT[typ]
-            results.append(np.frombuffer(data, dtype=dt).reshape(dims).copy())
+        for item in outputs:
+            type_name, dims, data = item[0], list(item[1]), item[2].to_bytes()
+            dtype = _FROM_ORT[type_name]
+            results.append(np.frombuffer(data, dtype=dtype).reshape(dims).copy())
         return results
 
 

@@ -1,5 +1,5 @@
 """A hand-written threefry2x32 exports through jax2onnx and is bit-exact with jax.random."""
-import importlib.metadata as md
+from importlib import metadata
 
 import jax
 import jax.numpy as jnp
@@ -13,39 +13,39 @@ ROT = ((13, 15, 26, 6), (17, 29, 16, 24))
 SPEC = [jax.ShapeDtypeStruct((2,), jnp.uint32)]
 
 
-def rotl(x, d):
-    return lax.shift_left(x, jnp.uint32(d)) | lax.shift_right_logical(x, jnp.uint32(32 - d))
+def rotate_left(word, distance):
+    return lax.shift_left(word, jnp.uint32(distance)) | lax.shift_right_logical(word, jnp.uint32(32 - distance))
 
 
-def threefry(k0, k1, x0, x1):
-    ks = [k0, k1, k0 ^ k1 ^ jnp.uint32(0x1BD11BDA)]
-    x0 = x0 + ks[0]
-    x1 = x1 + ks[1]
-    for i in range(5):
-        for r in ROT[i % 2]:
-            x0 = x0 + x1
-            x1 = rotl(x1, r)
-            x1 = x0 ^ x1
-        x0 = x0 + ks[(i + 1) % 3]
-        x1 = x1 + ks[(i + 2) % 3] + jnp.uint32(i + 1)
-    return x0, x1
+def threefry(key0, key1, word0, word1):
+    key_schedule = [key0, key1, key0 ^ key1 ^ jnp.uint32(0x1BD11BDA)]
+    word0 = word0 + key_schedule[0]
+    word1 = word1 + key_schedule[1]
+    for group in range(5):
+        for rotation in ROT[group % 2]:
+            word0 = word0 + word1
+            word1 = rotate_left(word1, rotation)
+            word1 = word0 ^ word1
+        word0 = word0 + key_schedule[(group + 1) % 3]
+        word1 = word1 + key_schedule[(group + 2) % 3] + jnp.uint32(group + 1)
+    return word0, word1
 
 
-def bits32(key, n):
-    hi = np.zeros((n,), np.uint32)
-    lo = np.arange(n, dtype=np.uint32)
-    b0, b1 = threefry(key[0], key[1], hi, lo)
-    return b0 ^ b1
+def bits32(key, count):
+    counter_high = np.zeros((count,), np.uint32)
+    counter_low = np.arange(count, dtype=np.uint32)
+    bits0, bits1 = threefry(key[0], key[1], counter_high, counter_low)
+    return bits0 ^ bits1
 
 
 def split2(key):
-    b0, b1 = threefry(key[0], key[1], np.zeros((2,), np.uint32), np.arange(2, dtype=np.uint32))
-    return jnp.stack([b0, b1], -1)
+    bits0, bits1 = threefry(key[0], key[1], np.zeros((2,), np.uint32), np.arange(2, dtype=np.uint32))
+    return jnp.stack([bits0, bits1], -1)
 
 
-def fold_in(key, d):
-    b0, b1 = threefry(key[0], key[1], np.zeros((1,), np.uint32), np.full((1,), d, np.uint32))
-    return jnp.stack([b0[0], b1[0]])
+def fold_in(key, distance):
+    bits0, bits1 = threefry(key[0], key[1], np.zeros((1,), np.uint32), np.full((1,), distance, np.uint32))
+    return jnp.stack([bits0[0], bits1[0]])
 
 
 def handmade(key):
@@ -59,43 +59,43 @@ def reference(key):
 
 def uniform_jax_style(key):
     """Mantissa trick JAX uses for uniform; needs bitcast_convert_type."""
-    b = bits32(key, 4)
-    return lax.bitcast_convert_type((b >> 9) | jnp.uint32(0x3F800000), jnp.float32) - 1.0
+    mantissa_bits = bits32(key, 4)
+    return lax.bitcast_convert_type((mantissa_bits >> 9) | jnp.uint32(0x3F800000), jnp.float32) - 1.0
 
 
 def check_bit_exact():
     model = to_onnx(handmade, SPEC)  # default opset
-    opsets = [o.version for o in model.opset_import if o.domain in ("", "ai.onnx")]
+    opsets = [opset_entry.version for opset_entry in model.opset_import if opset_entry.domain in ("", "ai.onnx")]
     print("opset", opsets, "ops", op_types(model), "nodes", len(model.graph.node))
-    sess, name = session(model.SerializeToString())
-    ok = True
+    inference_session, input_name = session(model.SerializeToString())
+    all_match = True
     for seed in (0, 1, 42, 2**31 - 1):
         k = raw_key(seed)
-        want = np.asarray(reference(k))
-        ok &= np.array_equal(sess.run(None, {name: k})[0], want)
-        ok &= np.array_equal(np.asarray(handmade(k)), want)
-    print("bit-exact vs jax.random (split+fold_in+bits) in jax2onnx/ORT:", ok)
+        expected = np.asarray(reference(k))
+        all_match &= np.array_equal(inference_session.run(None, {input_name: k})[0], expected)
+        all_match &= np.array_equal(np.asarray(handmade(k)), expected)
+    print("bit-exact vs jax.random (split+fold_in+bits) in jax2onnx/ORT:", all_match)
 
 
 def check_bitcast_uniform():
     k = raw_key(0)
-    want = np.asarray(jax.random.uniform(jax.random.wrap_key_data(k), (4,)))
+    expected = np.asarray(jax.random.uniform(jax.random.wrap_key_data(k), (4,)))
     for opset in (23, 26):
         try:
-            sess, name = session(to_onnx(uniform_jax_style, SPEC, opset=opset).SerializeToString())
-            match = np.array_equal(sess.run(None, {name: k})[0], want)
+            inference_session, input_name = session(to_onnx(uniform_jax_style, SPEC, opset=opset).SerializeToString())
+            match = np.array_equal(inference_session.run(None, {input_name: k})[0], expected)
             print("bitcast uniform opset", opset, "OK, match:", match)
-        except Exception as e:  # noqa: BLE001
-            print("bitcast uniform opset", opset, "FAILED:", type(e).__name__, str(e)[:160])
+        except Exception as error:  # noqa: BLE001
+            print("bitcast uniform opset", opset, "FAILED:", type(error).__name__, str(error)[:160])
 
 
 def main():
-    print("jax", jax.__version__, "jax2onnx", md.version("jax2onnx"), "ort", ort.__version__,
+    print("jax", jax.__version__, "jax2onnx", metadata.version("jax2onnx"), "ort", ort.__version__,
           "partitionable", jax.config.jax_threefry_partitionable)
     check_bit_exact()
     check_bitcast_uniform()
     # primitives JAX emits for jax.random.normal with a raw key
-    print(jax.make_jaxpr(lambda k: jax.random.normal(jax.random.wrap_key_data(k), (4,)))(np.zeros(2, np.uint32)))
+    print(jax.make_jaxpr(lambda key_words: jax.random.normal(jax.random.wrap_key_data(key_words), (4,)))(np.zeros(2, np.uint32)))
 
 
 if __name__ == "__main__":

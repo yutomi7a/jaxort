@@ -1,14 +1,14 @@
 """Reverse-mode automatic differentiation (`jax.grad` and friends).
 
 Walks the recorded ONNX graph backwards and, using a per-op differentiation rule (VJP), appends nodes that compute the gradient.
-All rules are written with jaxort traced values (`T`), so the appended nodes are themselves differentiable (e.g. `hessian`).
+All rules are written with jaxort traced values (`Traced`), so the appended nodes are themselves differentiable (e.g. `hessian`).
 Differentiation through `lax.scan` and fixed-count `fori_loop` (ONNX Loop) is done by `_loop_vjp`. Differentiation through `while_loop` is not supported (same as JAX).
 """
 import numpy as np
 
 from . import _onnx
-from . import _trace as _t
-from ._trace import F32, I64, T
+from . import _trace as core
+from ._trace import F32, I64, Traced
 from ._tree import tree_flatten
 
 # Ops whose outputs do not take part in differentiation (zero gradient, or integer / boolean outputs)
@@ -19,226 +19,255 @@ _NONDIFF = {
 }
 
 
-def _g():
-    return _t._G
+def _current_graph():
+    return core._graph
 
 
 def _val(name):
-    """Look up a value by name: a traced value is a T, a constant is a CArr (without the batch axis)."""
-    g = _g()
-    if name in g.info:
-        shape, dt = g.info[name]
-        return T(name, shape, dt)
-    if name in g.consts:
-        return _t._c(g.consts[name])
+    """Look up a value by name: a traced value is a Traced, a constant is a ConstArray (without the batch axis)."""
+    graph = _current_graph()
+    if name in graph.value_specs:
+        shape, dtype = graph.value_specs[name]
+        return Traced(name, shape, dtype)
+    if name in graph.constants:
+        return core._as_constant(graph.constants[name])
     raise NotImplementedError(f"grad: differentiating through value {name} of unknown shape is not supported")
 
 
-def _isfloat(name):
-    info = _g().info.get(name)
+def _is_float(name):
+    info = _current_graph().value_specs.get(name)
     return info is not None and info[1].kind == "f"
 
 
-def _sum_to(x, shape):
+def _sum_to(value, shape):
     """Sum over axes that were expanded by broadcasting, so the result has shape `shape` again."""
     shape = tuple(shape)
-    if not isinstance(x, T):
-        x = np.asarray(x)
-        while x.ndim > len(shape):
-            x = x.sum(0)
-        axes = tuple(i for i, (a, b) in enumerate(zip(x.shape, shape)) if b == 1 and a != 1)
-        return _t._c(x.sum(axes, keepdims=True) if axes else x)
-    extra = x.ndim - len(shape)
-    if extra > 0:
-        x = x.sum(axis=tuple(range(extra)))
-    axes = tuple(i for i, (a, b) in enumerate(zip(x.shape, shape)) if b == 1 and a != 1)
+    if not isinstance(value, Traced):
+        value = np.asarray(value)
+        while value.ndim > len(shape):
+            value = value.sum(0)
+        axes = tuple(dim for dim, (have, want) in enumerate(zip(value.shape, shape)) if want == 1 and have != 1)
+        return core._as_constant(value.sum(axes, keepdims=True) if axes else value)
+    num_extra = value.ndim - len(shape)
+    if num_extra > 0:
+        value = value.sum(axis=tuple(range(num_extra)))
+    axes = tuple(dim for dim, (have, want) in enumerate(zip(value.shape, shape)) if want == 1 and have != 1)
     if axes:
-        x = x.sum(axis=axes, keepdims=True)
-    if x.shape != shape:
-        x = _t.broadcast_to(x, shape)
-    return x
+        value = value.sum(axis=axes, keepdims=True)
+    if value.shape != shape:
+        value = core.broadcast_to(value, shape)
+    return value
 
 
-def _shape_of(v):
-    return v.shape if isinstance(v, T) else np.shape(v)
+def _shape_of(value):
+    return value.shape if isinstance(value, Traced) else np.shape(value)
 
 
-def _keep(g, axes, keepdims):
+def _restore_axes(cotangent, axes, keepdims):
     """Reshape the gradient of a reduction output so that the reduced axes are kept (axes are logical axes)."""
-    return g if keepdims else _t.expand_dims(g, axes)
+    return cotangent if keepdims else core.expand_dims(cotangent, axes)
 
 
-def _reduce_axes(ins, x):
-    if len(ins) > 1 and ins[1]:
-        return [int(a) - 1 for a in np.atleast_1d(_g().consts[ins[1]])]
-    return list(range(x.ndim))
+def _reduce_axes(inputs, operand):
+    if len(inputs) > 1 and inputs[1]:
+        return [int(dim) - 1 for dim in np.atleast_1d(_current_graph().constants[inputs[1]])]
+    return list(range(operand.ndim))
 
 
 # ---------------------------------------------------------------- per-op rules
-# rule(ins, out, attrs, g) -> gradient for each input (None if not needed). g is a T with the same shape as the output.
+# rule(inputs, output, attrs, cotangent) -> gradient for each input (None if not needed). cotangent is a Traced with the same shape as the output.
 
 
-def _r_add(ins, out, attrs, g):
-    a, b = _val(ins[0]), _val(ins[1])
-    return [_sum_to(g, _shape_of(a)), _sum_to(g, _shape_of(b))]
+def _vjp_add(inputs, output, attrs, cotangent):
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    return [_sum_to(cotangent, _shape_of(lhs)), _sum_to(cotangent, _shape_of(rhs))]
 
 
-def _r_sub(ins, out, attrs, g):
-    a, b = _val(ins[0]), _val(ins[1])
-    return [_sum_to(g, _shape_of(a)), _sum_to(-g, _shape_of(b))]
+def _vjp_sub(inputs, output, attrs, cotangent):
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    return [_sum_to(cotangent, _shape_of(lhs)), _sum_to(-cotangent, _shape_of(rhs))]
 
 
-def _r_mul(ins, out, attrs, g):
-    a, b = _val(ins[0]), _val(ins[1])
-    return [_sum_to(g * b, _shape_of(a)), _sum_to(g * a, _shape_of(b))]
+def _vjp_mul(inputs, output, attrs, cotangent):
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    return [_sum_to(cotangent * rhs, _shape_of(lhs)), _sum_to(cotangent * lhs, _shape_of(rhs))]
 
 
-def _r_div(ins, out, attrs, g):
-    a, b = _val(ins[0]), _val(ins[1])
-    return [_sum_to(g / b, _shape_of(a)), _sum_to(-g * a / (b * b), _shape_of(b))]
+def _vjp_div(inputs, output, attrs, cotangent):
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    return [_sum_to(cotangent / rhs, _shape_of(lhs)), _sum_to(-cotangent * lhs / (rhs * rhs), _shape_of(rhs))]
 
 
-def _r_pow(ins, out, attrs, g):
-    a, b, y = _val(ins[0]), _val(ins[1]), _val(out)
-    ga = _sum_to(g * b * _t.power(a, b - 1.0), _shape_of(a))
-    gb = None
-    if ins[1] in _ACTIVE[-1]:
-        gb = _sum_to(_t.where(a == 0, 0.0, g * y * _t.log(_t.where(a == 0, 1.0, a))), _shape_of(b))
-    return [ga, gb]
+def _vjp_pow(inputs, output, attrs, cotangent):
+    lhs, rhs, result = _val(inputs[0]), _val(inputs[1]), _val(output)
+    lhs_grad = _sum_to(cotangent * rhs * core.power(lhs, rhs - 1.0), _shape_of(lhs))
+    rhs_grad = None
+    if inputs[1] in _ACTIVE[-1]:
+        rhs_grad = _sum_to(core.where(lhs == 0, 0.0, cotangent * result * core.log(core.where(lhs == 0, 1.0, lhs))), _shape_of(rhs))
+    return [lhs_grad, rhs_grad]
 
 
-def _r_max(ins, out, attrs, g, less=False):
-    a, b = _val(ins[0]), _val(ins[1])
-    win = (a < b) if less else (a > b)
-    m = _t.where(win, 1.0, _t.where(a == b, 0.5, 0.0))  # ties split the gradient in half (same as JAX)
-    return [_sum_to(g * m, _shape_of(a)), _sum_to(g * (1.0 - m), _shape_of(b))]
+def _vjp_max(inputs, output, attrs, cotangent, less=False):
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    lhs_wins = (lhs < rhs) if less else (lhs > rhs)
+    lhs_weight = core.where(lhs_wins, 1.0, core.where(lhs == rhs, 0.5, 0.0))  # ties split the gradient in half (same as JAX)
+    return [_sum_to(cotangent * lhs_weight, _shape_of(lhs)), _sum_to(cotangent * (1.0 - lhs_weight), _shape_of(rhs))]
 
 
-def _unary(fn):
-    return lambda ins, out, attrs, g: [fn(_val(ins[0]), _val(out), g)]
+def _unary(derivative):
+    return lambda inputs, output, attrs, cotangent: [derivative(_val(inputs[0]), _val(output), cotangent)]
 
 
 _SQRT_PI = np.float32(2.0 / np.sqrt(np.pi))
 
 
-def _r_reduce_sum(ins, out, attrs, g):
-    x = _val(ins[0])
-    axes = _reduce_axes(ins, x)
-    return [_t.broadcast_to(_keep(g, axes, attrs.get("keepdims", 1)), x.shape)]
+def _vjp_reduce_sum(inputs, output, attrs, cotangent):
+    operand = _val(inputs[0])
+    axes = _reduce_axes(inputs, operand)
+    return [core.broadcast_to(_restore_axes(cotangent, axes, attrs.get("keepdims", 1)), operand.shape)]
 
 
-def _r_reduce_minmax(ins, out, attrs, g):
-    x, y = _val(ins[0]), _val(out)
-    axes = _reduce_axes(ins, x)
-    kd = attrs.get("keepdims", 1)
-    mask = _t._cast(x == _keep(y, axes, kd), F32)
-    cnt = mask.sum(axis=tuple(axes), keepdims=True)
-    return [_keep(g, axes, kd) * mask / cnt]
+def _vjp_reduce_minmax(inputs, output, attrs, cotangent):
+    operand, result = _val(inputs[0]), _val(output)
+    axes = _reduce_axes(inputs, operand)
+    keepdims = attrs.get("keepdims", 1)
+    mask = core._cast(operand == _restore_axes(result, axes, keepdims), F32)
+    tie_count = mask.sum(axis=tuple(axes), keepdims=True)
+    return [_restore_axes(cotangent, axes, keepdims) * mask / tie_count]
 
 
-def _r_logsumexp(ins, out, attrs, g):
-    x, y = _val(ins[0]), _val(out)
-    axes = _reduce_axes(ins, x)
-    kd = attrs.get("keepdims", 1)
-    return [_keep(g, axes, kd) * _t.exp(x - _keep(y, axes, kd))]
+def _vjp_logsumexp(inputs, output, attrs, cotangent):
+    operand, result = _val(inputs[0]), _val(output)
+    axes = _reduce_axes(inputs, operand)
+    keepdims = attrs.get("keepdims", 1)
+    return [_restore_axes(cotangent, axes, keepdims) * core.exp(operand - _restore_axes(result, axes, keepdims))]
 
 
-def _r_reshape(ins, out, attrs, g):
-    x = _val(ins[0])
-    return [_t.reshape(g, x.shape)] + [None] * (len(ins) - 1)
+def _vjp_reshape(inputs, output, attrs, cotangent):
+    operand = _val(inputs[0])
+    return [core.reshape(cotangent, operand.shape)] + [None] * (len(inputs) - 1)
 
 
-def _r_expand(ins, out, attrs, g):
-    x = _val(ins[0])
-    return [_sum_to(g, x.shape), None]
+def _vjp_expand(inputs, output, attrs, cotangent):
+    operand = _val(inputs[0])
+    return [_sum_to(cotangent, operand.shape), None]
 
 
-def _r_transpose(ins, out, attrs, g):
-    perm = [p - 1 for p in attrs["perm"][1:]]
-    return [_t.permute_dims(g, list(np.argsort(perm)))]
+def _vjp_transpose(inputs, output, attrs, cotangent):
+    perm = [dim - 1 for dim in attrs["perm"][1:]]
+    return [core.permute_dims(cotangent, list(np.argsort(perm)))]
 
 
-def _r_gather(ins, out, attrs, g):
-    data = _val(ins[0])
-    if attrs.get("axis", 0) != 1 or ins[1] not in _g().consts:
+def _scatter_add(data, indices, updates, axis):
+    """Zeros shaped like `data` with `updates` added at `indices` (the transpose of a gather). Names except `data` and `updates`."""
+    graph = _current_graph()
+    zeros = graph.op("Expand", [graph.const(np.float32(0)), graph.op("Shape", [data.name])])
+    scattered = graph.op("ScatterElements", [zeros, indices, updates.name], axis=axis, reduction="add")
+    return Traced(scattered, data.shape, F32)
+
+
+def _vjp_gather(inputs, output, attrs, cotangent):
+    data = _val(inputs[0])
+    graph = _current_graph()
+    axis = attrs.get("axis", 0)
+    if axis < 1 or inputs[1] not in graph.constants:
         raise NotImplementedError("grad: this Gather (with a traced index) is not supported")
-    idx = np.asarray(_g().consts[ins[1]]).reshape(-1)
-    K = idx.size
-    G = _g()
-    g2 = _t.reshape(g, (K,))
-    zeros = G.op("Expand", [G.const(np.float32(0)), G.op("Shape", [data.name])])
-    ib = G.op("Expand", [G.const(idx[None]), G.op("Shape", [g2.name])])
-    out_ = G.op("ScatterElements", [zeros, ib, g2.name], axis=1, reduction="add")
-    return [T(out_, data.shape, F32), None]
+    indices = np.asarray(graph.constants[inputs[1]]).reshape(-1)
+    dim = axis - 1
+    flat_cotangent = core.reshape(cotangent, data.shape[:dim] + (indices.size,) + data.shape[dim + 1:])
+    index_shape = [1] * (data.ndim + 1)
+    index_shape[axis] = indices.size
+    batched_indices = graph.op("Expand", [graph.const(indices.reshape(index_shape)), graph.op("Shape", [flat_cotangent.name])])
+    return [_scatter_add(data, batched_indices, flat_cotangent, axis), None]
 
 
-def _r_scatter(ins, out, attrs, g):
-    # Gradient w.r.t. the "updates" input of ScatterElements(0, indices, updates, reduction=add) (second derivative of what _r_gather produces)
-    upd = _val(ins[2])
-    G = _g()
-    out_ = G.op("GatherElements", [g.name, ins[1]], axis=attrs.get("axis", 0))
-    return [None, None, T(out_, upd.shape, F32)]
+def _vjp_gather_elements(inputs, output, attrs, cotangent):
+    return [_scatter_add(_val(inputs[0]), inputs[1], cotangent, attrs.get("axis", 0)), None]
 
 
-def _r_gather_nd(ins, out, attrs, g):
-    data = _val(ins[0])
-    M, rest = data.shape[0], data.shape[1:]
-    S = g.shape[:g.ndim - len(rest)]
-    G = _g()
-    sq = T(G.op("Squeeze", [ins[1], G.const([-1], I64)]), S, np.dtype("int64"))
-    onehot = _t._cast(_t.expand_dims(sq, -1) == np.arange(M, dtype=np.int64), F32)   # S + (M,)
-    oh = _t.reshape(onehot, tuple(S) + (M,) + (1,) * len(rest))
-    gg = _t.expand_dims(g, len(S))                                                     # S + (1,) + rest
-    gx = (oh * gg).sum(axis=tuple(range(len(S)))) if S else (oh * gg)
-    return [gx, None]
+def _vjp_reduce_prod(inputs, output, attrs, cotangent):
+    """The derivative is the product of the other elements; written so that zeros do not cause 0/0."""
+    operand = _val(inputs[0])
+    axes = tuple(_reduce_axes(inputs, operand))
+    is_zero = operand == 0
+    safe = core.where(is_zero, 1.0, operand)
+    nonzero_product = core.prod(safe, axis=axes, keepdims=True)
+    zero_count = core._cast(is_zero, F32).sum(axis=axes, keepdims=True)
+    others = core.where(zero_count == 0, nonzero_product / safe, core.where((zero_count == 1) & is_zero, nonzero_product, 0.0))
+    return [_restore_axes(cotangent, list(axes), attrs.get("keepdims", 1)) * others, None]
 
 
-def _r_where(ins, out, attrs, g):
-    c, a, b = _val(ins[0]), _val(ins[1]), _val(ins[2])
-    return [None, _sum_to(_t.where(c, g, 0.0), _shape_of(a)), _sum_to(_t.where(c, 0.0, g), _shape_of(b))]
+def _vjp_scatter(inputs, output, attrs, cotangent):
+    # Gradient w.r.t. the "updates" input of ScatterElements(0, indices, updates, reduction=add) (second derivative of what _vjp_gather produces)
+    updates = _val(inputs[2])
+    graph = _current_graph()
+    gathered = graph.op("GatherElements", [cotangent.name, inputs[1]], axis=attrs.get("axis", 0))
+    return [None, None, Traced(gathered, updates.shape, F32)]
 
 
-def _r_concat(ins, out, attrs, g):
-    ax = attrs["axis"] - 1
-    res, off = [], 0
-    for name in ins:
-        n = _shape_of(_val(name))[ax]
-        key = (slice(None),) * ax + (slice(off, off + n),)
-        res.append(g[key])
-        off += n
-    return res
+def _vjp_gather_nd(inputs, output, attrs, cotangent):
+    data = _val(inputs[0])
+    flat_size, trailing_shape = data.shape[0], data.shape[1:]
+    index_shape = cotangent.shape[:cotangent.ndim - len(trailing_shape)]
+    graph = _current_graph()
+    indices = Traced(graph.op("Squeeze", [inputs[1], graph.const([-1], I64)]), index_shape, np.dtype("int64"))
+    onehot = core._cast(core.expand_dims(indices, -1) == np.arange(flat_size, dtype=np.int64), F32)   # index_shape + (flat_size,)
+    onehot_expanded = core.reshape(onehot, tuple(index_shape) + (flat_size,) + (1,) * len(trailing_shape))
+    cotangent_expanded = core.expand_dims(cotangent, len(index_shape))                                                     # index_shape + (1,) + trailing_shape
+    data_grad = (onehot_expanded * cotangent_expanded).sum(axis=tuple(range(len(index_shape)))) if index_shape else (onehot_expanded * cotangent_expanded)
+    return [data_grad, None]
 
 
-def _r_cumsum(ins, out, attrs, g):
-    ax = int(np.asarray(_g().consts[ins[1]])) - 1
-    return [g.sum(axis=ax, keepdims=True) - _t.cumsum(g, ax) + g, None]
+def _vjp_where(inputs, output, attrs, cotangent):
+    condition, on_true, on_false = _val(inputs[0]), _val(inputs[1]), _val(inputs[2])
+    return [
+        None,
+        _sum_to(core.where(condition, cotangent, 0.0), _shape_of(on_true)),
+        _sum_to(core.where(condition, 0.0, cotangent), _shape_of(on_false)),
+    ]
 
 
-def _r_cast(ins, out, attrs, g):
-    return [g] if _isfloat(ins[0]) else [None]
+def _vjp_concat(inputs, output, attrs, cotangent):
+    axis = attrs["axis"] - 1
+    grads, offset = [], 0
+    for name in inputs:
+        size = _shape_of(_val(name))[axis]
+        slices = (slice(None),) * axis + (slice(offset, offset + size),)
+        grads.append(cotangent[slices])
+        offset += size
+    return grads
+
+
+def _vjp_cumsum(inputs, output, attrs, cotangent):
+    axis = int(np.asarray(_current_graph().constants[inputs[1]])) - 1
+    return [cotangent.sum(axis=axis, keepdims=True) - core.cumsum(cotangent, axis) + cotangent, None]
+
+
+def _vjp_cast(inputs, output, attrs, cotangent):
+    return [cotangent] if _is_float(inputs[0]) else [None]
 
 
 _RULES = {
-    "Add": _r_add, "Sub": _r_sub, "Mul": _r_mul, "Div": _r_div, "Pow": _r_pow,
-    "Max": _r_max, "Min": lambda *a: _r_max(*a, less=True),
-    "Neg": _unary(lambda x, y, g: -g),
-    "Identity": _unary(lambda x, y, g: g),
-    "Cast": _r_cast,
-    "Exp": _unary(lambda x, y, g: g * y),
-    "Log": _unary(lambda x, y, g: g / x),
-    "Sqrt": _unary(lambda x, y, g: g * 0.5 / y),
-    "Tanh": _unary(lambda x, y, g: g * (1.0 - y * y)),
-    "Sigmoid": _unary(lambda x, y, g: g * y * (1.0 - y)),
-    "Erf": _unary(lambda x, y, g: g * _SQRT_PI * _t.exp(-x * x)),
-    "Abs": _unary(lambda x, y, g: g * _t.sign(x)),
-    "Sin": _unary(lambda x, y, g: g * _t.cos(x)),
-    "Cos": _unary(lambda x, y, g: -g * _t.sin(x)),
-    "ReduceSum": _r_reduce_sum, "ReduceMax": _r_reduce_minmax, "ReduceMin": _r_reduce_minmax,
-    "ReduceLogSumExp": _r_logsumexp,
-    "Reshape": _r_reshape, "Unsqueeze": _r_reshape, "Squeeze": _r_reshape,
-    "Expand": _r_expand, "Transpose": _r_transpose,
-    "Gather": _r_gather, "GatherND": _r_gather_nd, "ScatterElements": _r_scatter,
-    "Where": _r_where, "Concat": _r_concat, "CumSum": _r_cumsum,
+    "Add": _vjp_add, "Sub": _vjp_sub, "Mul": _vjp_mul, "Div": _vjp_div, "Pow": _vjp_pow,
+    "Max": _vjp_max, "Min": lambda *args: _vjp_max(*args, less=True),
+    "Neg": _unary(lambda operand, result, cotangent: -cotangent),
+    "Identity": _unary(lambda operand, result, cotangent: cotangent),
+    "Cast": _vjp_cast,
+    "Exp": _unary(lambda operand, result, cotangent: cotangent * result),
+    "Log": _unary(lambda operand, result, cotangent: cotangent / operand),
+    "Sqrt": _unary(lambda operand, result, cotangent: cotangent * 0.5 / result),
+    "Tanh": _unary(lambda operand, result, cotangent: cotangent * (1.0 - result * result)),
+    "Sigmoid": _unary(lambda operand, result, cotangent: cotangent * result * (1.0 - result)),
+    "Erf": _unary(lambda operand, result, cotangent: cotangent * _SQRT_PI * core.exp(-operand * operand)),
+    "Abs": _unary(lambda operand, result, cotangent: cotangent * core.sign(operand)),
+    "Sin": _unary(lambda operand, result, cotangent: cotangent * core.cos(operand)),
+    "Cos": _unary(lambda operand, result, cotangent: -cotangent * core.sin(operand)),
+    "ReduceSum": _vjp_reduce_sum, "ReduceMax": _vjp_reduce_minmax, "ReduceMin": _vjp_reduce_minmax,
+    "ReduceLogSumExp": _vjp_logsumexp, "ReduceProd": _vjp_reduce_prod,
+    "Reshape": _vjp_reshape, "Unsqueeze": _vjp_reshape, "Squeeze": _vjp_reshape,
+    "Expand": _vjp_expand, "Transpose": _vjp_transpose,
+    "Gather": _vjp_gather, "GatherElements": _vjp_gather_elements, "GatherND": _vjp_gather_nd, "ScatterElements": _vjp_scatter,
+    "Where": _vjp_where, "Concat": _vjp_concat, "CumSum": _vjp_cumsum,
 }
 
 _ACTIVE = []  # sets of names of values involved in the current differentiation (a stack, for nested differentiation)
@@ -246,83 +275,83 @@ _ACTIVE = []  # sets of names of values involved in the current differentiation 
 
 def _subgraph_refs(attrs):
     refs = set()
-    for v in attrs.values():
-        if isinstance(v, _onnx.SubGraph):
-            for _, ins, _, a in v.nodes:
-                refs.update(ins)
-                refs |= _subgraph_refs(a)
+    for value in attrs.values():
+        if isinstance(value, _onnx.SubGraph):
+            for _, inputs, _, node_attrs in value.nodes:
+                refs.update(inputs)
+                refs |= _subgraph_refs(node_attrs)
     return refs
 
 
-def _backward(start, y, leaves, seed=None, end=None):
-    """Walk _G.nodes[start:end] backwards and return the gradients w.r.t. the leaves of y (a list of names).
+def _backward(start, output, leaves, seed=None, end=None):
+    """Walk _graph.nodes[start:end] backwards and return the gradients of `output` w.r.t. `leaves` (a list of names).
 
-    seed is the gradient of y (1 if omitted). Appended nodes are added to the end of _G.nodes.
+    seed is the gradient of `output` (1 if omitted). Appended nodes are added to the end of _graph.nodes.
     """
-    if not isinstance(y, T):
+    if not isinstance(output, Traced):
         return [None] * len(leaves)
     if seed is None:
-        seed = _t._batch_const(np.ones(y.shape, np.float32), y)
-    return _backward_seeds(start, [(y, seed)], leaves, end)
+        seed = core._batch_const(np.ones(output.shape, np.float32), output)
+    return _backward_seeds(start, [(output, seed)], leaves, end)
 
 
 def _backward_seeds(start, seeds, leaves, end=None):
-    """_backward for multiple outputs. seeds: [(output T, its gradient T)]."""
-    G = _g()
-    nodes = list(G.nodes[start:end])
+    """_backward for multiple outputs. seeds: [(output Traced, its gradient Traced)]."""
+    graph = _current_graph()
+    nodes = list(graph.nodes[start:end])
     active = set(leaves)
-    for op, ins, outs, attrs in nodes:
+    for op, inputs, outputs, attrs in nodes:
         if op in _NONDIFF:
             continue
-        if any(i in active for i in ins) or (op == "Loop" and _subgraph_refs(attrs) & active):
-            for o in outs:
+        if any(name_in in active for name_in in inputs) or (op == "Loop" and _subgraph_refs(attrs) & active):
+            for name_out in outputs:
                 # floating-point values of known shape, and values of unknown shape (Loop outputs etc.)
-                if o not in G.nograd and (_isfloat(o) or o not in G.info):
-                    active.add(o)
-    ct = {}
-    for y, s in seeds:
-        if isinstance(y, T) and y.name in active and s is not None:
-            ct[y.name] = s if y.name not in ct else ct[y.name] + s
-    if not ct:
+                if name_out not in graph.no_grad and (_is_float(name_out) or name_out not in graph.value_specs):
+                    active.add(name_out)
+    cotangents = {}
+    for output, seed in seeds:
+        if isinstance(output, Traced) and output.name in active and seed is not None:
+            cotangents[output.name] = seed if output.name not in cotangents else cotangents[output.name] + seed
+    if not cotangents:
         return [None] * len(leaves)
-    ref = seeds[0][0]
+    batch_ref = seeds[0][0]
 
-    def add(name, gi):
-        if name in G.info and _shape_of(gi) != G.info[name][0]:
-            raise AssertionError(f"gradient shape mismatch: {name} {G.info[name][0]} {_shape_of(gi)}")
-        if not isinstance(gi, T):
-            gi = _t._batch_const(np.asarray(gi, np.float32), ref)
-        ct[name] = gi if name not in ct else ct[name] + gi
+    def add(name, contribution):
+        if name in graph.value_specs and _shape_of(contribution) != graph.value_specs[name][0]:
+            raise AssertionError(f"gradient shape mismatch: {name} {graph.value_specs[name][0]} {_shape_of(contribution)}")
+        if not isinstance(contribution, Traced):
+            contribution = core._batch_const(np.asarray(contribution, np.float32), batch_ref)
+        cotangents[name] = contribution if name not in cotangents else cotangents[name] + contribution
 
     _ACTIVE.append(active)
     try:
-        for op, ins, outs, attrs in reversed(nodes):
-            gys = [ct.get(o) for o in outs]
-            if all(gy is None for gy in gys):
+        for op, inputs, outputs, attrs in reversed(nodes):
+            output_grads = [cotangents.get(name_out) for name_out in outputs]
+            if all(output_grad is None for output_grad in output_grads):
                 continue
-            if op == "Transpose" and outs[0] in G.stacked:
+            if op == "Transpose" and outputs[0] in graph.stacked:
                 # per-iteration Loop outputs reordered: pass the gradient to the Loop rule as (B, iterations, ...)
-                ct[ins[0]] = gys[0]
+                cotangents[inputs[0]] = output_grads[0]
                 continue
             if op == "Loop":
-                gins, extra = _loop_vjp(ins, outs, attrs, gys, active)
-                for name, gi in extra.items():
-                    add(name, gi)
+                input_grads, closure_grads = _loop_vjp(inputs, outputs, attrs, output_grads, active)
+                for name, input_grad in closure_grads.items():
+                    add(name, input_grad)
             else:
                 rule = _RULES.get(op)
                 if rule is None:
                     raise NotImplementedError(f"grad: no differentiation rule for ONNX op {op}")
-                gins = rule(ins, outs[0], attrs, gys[0])
-            for name, gi in zip(ins, gins):
-                if gi is None or name not in active:
+                input_grads = rule(inputs, outputs[0], attrs, output_grads[0])
+            for name, input_grad in zip(inputs, input_grads):
+                if input_grad is None or name not in active:
                     continue
-                add(name, gi)
+                add(name, input_grad)
     finally:
         _ACTIVE.pop()
-    return [ct.get(name) for name in leaves]
+    return [cotangents.get(name) for name in leaves]
 
 
-def _loop_vjp(ins, outs, attrs, gys, active):
+def _loop_vjp(inputs, outputs, attrs, output_grads, active):
     """Reverse-mode differentiation of a Loop (lax.scan / fori_loop).
 
     1. Recompute the carry of every iteration and stack them (run the forward loop once more).
@@ -330,70 +359,80 @@ def _loop_vjp(ins, outs, attrs, gys, active):
        Gradients w.r.t. values the body captures from outside (closures) are accumulated into the reverse loop's carry.
     Same idea as JAX's scan differentiation. while_loop has no fixed iteration count, so (as in JAX) it cannot be reverse-differentiated.
     """
-    G = _g()
-    meta = G.loops.get(outs[0])
+    graph = _current_graph()
+    meta = graph.loops.get(outputs[0])
     if meta is None:
         raise NotImplementedError("grad: no information about this loop")
     if meta["while"]:
         raise NotImplementedError("reverse-mode differentiation through while_loop (or fori_loop with a traced trip count) is not supported "
                                   "(JAX cannot do it either). If the trip count is fixed, use fori_loop or scan")
-    n, body, carries = meta["n"], meta["body"], meta["carries"]
-    nc = len(carries)
-    fl = [k for k, c in enumerate(carries) if c.dtype.kind == "f"]   # carries to differentiate (floating point)
-    ref = carries[0] if carries else G.ref
+    num_iters, body, carries = meta["n"], meta["body"], meta["carries"]
+    num_carries = len(carries)
+    # carries to differentiate (floating point)
+    float_indices = [carry_index for carry_index, carry in enumerate(carries) if carry.dtype.kind == "f"]
+    batch_ref = carries[0] if carries else graph.batch_ref
     inner = set(meta["inputs"]) | set(_subgraph_outputs(attrs))
     closure = sorted((_subgraph_refs(attrs) & active) - inner)
     for name in closure:
-        if name not in G.info:
+        if name not in graph.value_specs:
             raise NotImplementedError(f"grad: shape of value {name} referenced by the loop is unknown")
 
-    def zeros_like_t(shape):
-        return _t._batch_const(np.zeros(shape, np.float32), ref)
+    def batched_zeros(shape):
+        return core._batch_const(np.zeros(shape, np.float32), batch_ref)
 
     # 1. stack the carry at the start of each iteration
-    _, stacked = _t._loop(n, carries, lambda i, cars: (body(i, cars)[0], list(cars)))
-    ct_final = [gys[k] if gys[k] is not None else zeros_like_t(carries[k].shape) for k in fl]
-    ct_ys = list(gys[nc:])
-    yshapes = meta["ys"]
+    _, stacked = core._loop(num_iters, carries, lambda iteration, values: (body(iteration, values)[0], list(values)))
+    final_carry_grads = [
+        output_grads[carry_index] if output_grads[carry_index] is not None else batched_zeros(carries[carry_index].shape)
+        for carry_index in float_indices
+    ]
+    step_output_grads = list(output_grads[num_carries:])
+    step_output_specs = meta["ys"]
 
-    def rbody(it, cars):
-        i = (n - 1) - it
-        ctc, acc = cars[:len(fl)], cars[len(fl):]
-        ci = [s[i] for s in stacked]
-        ws = list(ci)
-        for k in fl:
-            ws[k] = T(_g().op("Identity", [ci[k].name]), ci[k].shape, ci[k].dtype)
-        start = len(_g().nodes)
-        new, ys = body(i, ws)
-        seeds = [(new[k], c) for k, c in zip(fl, ctc)]
-        for (shape, dt), y, cy in zip(yshapes, ys, ct_ys):
-            if cy is not None and isinstance(y, T) and y.dtype.kind == "f":
-                seeds.append((y, cy[i]))
-        gs = _backward_seeds(start, seeds, [ws[k].name for k in fl] + closure)
-        new_ctc = [g if g is not None else zeros_like_t(ws[k].shape) for g, k in zip(gs[:len(fl)], fl)]
-        new_acc = [a if g is None else a + g for a, g in zip(acc, gs[len(fl):])]
-        return new_ctc + new_acc, []
+    def reverse_body(reverse_step, values):
+        iteration = (num_iters - 1) - reverse_step
+        carry_grads, closure_acc = values[:len(float_indices)], values[len(float_indices):]
+        carry_at_i = [history[iteration] for history in stacked]
+        wrt_carries = list(carry_at_i)
+        for carry_index in float_indices:
+            carry = carry_at_i[carry_index]
+            wrt_carries[carry_index] = Traced(_current_graph().op("Identity", [carry.name]), carry.shape, carry.dtype)
+        start = len(_current_graph().nodes)
+        new_carries, step_outputs = body(iteration, wrt_carries)
+        seeds = [(new_carries[carry_index], carry_grad) for carry_index, carry_grad in zip(float_indices, carry_grads)]
+        for (shape, dtype), step_output, step_output_grad in zip(step_output_specs, step_outputs, step_output_grads):
+            if step_output_grad is not None and isinstance(step_output, Traced) and step_output.dtype.kind == "f":
+                seeds.append((step_output, step_output_grad[iteration]))
+        grads = _backward_seeds(start, seeds, [wrt_carries[carry_index].name for carry_index in float_indices] + closure)
+        new_carry_grads = [
+            partial if partial is not None else batched_zeros(wrt_carries[carry_index].shape)
+            for partial, carry_index in zip(grads[:len(float_indices)], float_indices)
+        ]
+        new_closure_acc = [
+            total if partial is None else total + partial for total, partial in zip(closure_acc, grads[len(float_indices):])
+        ]
+        return new_carry_grads + new_closure_acc, []
 
-    init = ct_final + [zeros_like_t(G.info[name][0]) for name in closure]
-    if not init:
-        return [None] * len(ins), {}
-    final, _ = _t._loop(n, init, rbody)
-    gins = [None] * len(ins)
-    for j, k in enumerate(fl):
-        gins[2 + k] = final[j]
-    extra = dict(zip(closure, final[len(fl):]))
-    return gins, extra
+    reverse_init = final_carry_grads + [batched_zeros(graph.value_specs[name][0]) for name in closure]
+    if not reverse_init:
+        return [None] * len(inputs), {}
+    reverse_final, _ = core._loop(num_iters, reverse_init, reverse_body)
+    input_grads = [None] * len(inputs)
+    for position, carry_index in enumerate(float_indices):
+        input_grads[2 + carry_index] = reverse_final[position]
+    closure_grads = dict(zip(closure, reverse_final[len(float_indices):]))
+    return input_grads, closure_grads
 
 
 def _subgraph_outputs(attrs):
-    outs = set()
-    for v in attrs.values():
-        if isinstance(v, _onnx.SubGraph):
-            for _, ins, os_, a in v.nodes:
-                outs.update(os_)
-                outs |= _subgraph_outputs(a)
-            outs.update(i[0] for i in v.inputs)
-    return outs
+    names = set()
+    for value in attrs.values():
+        if isinstance(value, _onnx.SubGraph):
+            for _, inputs, node_outputs, node_attrs in value.nodes:
+                names.update(node_outputs)
+                names |= _subgraph_outputs(node_attrs)
+            names.update(info[0] for info in value.inputs)
+    return names
 
 
 # ---------------------------------------------------------------- jax.grad and friends
@@ -403,33 +442,33 @@ def _argnums(argnums):
     return (argnums,) if isinstance(argnums, int) else tuple(argnums)
 
 
-def _prepare_leaves(args, nums):
+def _prepare_leaves(args, argnums):
     """Turn each leaf of the differentiated arguments into a traced value with a fresh name (the gradient is taken w.r.t. that name)."""
-    ref = _g().ref
-    new, wrt, tds = list(args), [], []
-    for i in nums:
-        leaves, td = tree_flatten(args[i])
-        ws = []
-        for x in leaves:
-            dt = x.dtype if isinstance(x, T) else np.asarray(x).dtype
-            if np.dtype(dt).kind != "f":
-                raise TypeError(f"grad can only differentiate floating-point arguments (got {np.dtype(dt)})")
-            if not isinstance(x, T):
-                if ref is None:
+    batch_ref = _current_graph().batch_ref
+    new_args, wrt, treedefs = list(args), [], []
+    for index in argnums:
+        leaves, treedef = tree_flatten(args[index])
+        traced_leaves = []
+        for leaf in leaves:
+            dtype = leaf.dtype if isinstance(leaf, Traced) else np.asarray(leaf).dtype
+            if np.dtype(dtype).kind != "f":
+                raise TypeError(f"grad can only differentiate floating-point arguments (got {np.dtype(dtype)})")
+            if not isinstance(leaf, Traced):
+                if batch_ref is None:
                     raise ValueError("grad: no traced value to differentiate")
-                x = _t._batch_const(_t._c(np.asarray(x, np.float32)), ref)
-            ws.append(T(_g().op("Identity", [x.name]), x.shape, x.dtype))
-        new[i] = td.unflatten(ws)
-        wrt.append(ws)
-        tds.append(td)
-    return new, wrt, tds
+                leaf = core._batch_const(core._as_constant(np.asarray(leaf, np.float32)), batch_ref)
+            traced_leaves.append(Traced(_current_graph().op("Identity", [leaf.name]), leaf.shape, leaf.dtype))
+        new_args[index] = treedef.unflatten(traced_leaves)
+        wrt.append(traced_leaves)
+        treedefs.append(treedef)
+    return new_args, wrt, treedefs
 
 
-def _zeros(w):
-    return _t._c(np.zeros(w.shape, np.float32))
+def _zeros(like):
+    return core._as_constant(np.zeros(like.shape, np.float32))
 
 
-def _eager(fn, nums):
+def _eager(func, argnums):
     """Called outside jit: record with the arguments as ONNX inputs and compute (the recording is reused per function).
 
     As in JAX's grad, non-differentiated arguments that are Python numbers (int / float / bool) are passed as concrete values
@@ -437,103 +476,103 @@ def _eager(fn, nums):
     """
     jitted = {}
 
-    def call(*args, **kw):
-        if kw:
-            return _t.jit(lambda *a: fn(*a, **kw))(*args)
-        static = tuple(i for i, a in enumerate(args)
-                       if i not in nums and isinstance(a, (bool, int, float)))
+    def call(*args, **kwargs):
+        if kwargs:
+            return core.jit(lambda *inner_args: func(*inner_args, **kwargs))(*args)
+        static = tuple(index for index, arg in enumerate(args)
+                       if index not in argnums and isinstance(arg, (bool, int, float)))
         if static not in jitted:
-            jitted[static] = _t.jit(fn, static_argnums=static)
+            jitted[static] = core.jit(func, static_argnums=static)
         return jitted[static](*args)
     return call
 
 
 def value_and_grad(fun, argnums=0, has_aux=False, holomorphic=False, allow_int=False, reduce_axes=()):
     """Make a function returning (value of fun, gradient of fun). fun must return a floating-point scalar."""
-    nums = _argnums(argnums)
+    diff_argnums = _argnums(argnums)
 
-    def traced(*args, **kw):
-        new, wrt, tds = _prepare_leaves(args, nums)
-        start = len(_g().nodes)
-        out = fun(*new, **kw)
-        y, aux = out if has_aux else (out, None)
-        if _shape_of(y) != ():
-            raise TypeError(f"the function passed to grad must return a scalar (got shape {_shape_of(y)})")
-        flat = [w.name for ws in wrt for w in ws]
-        if isinstance(y, T) and y.dtype.kind != "f":
+    def traced(*args, **kwargs):
+        new_args, wrt, treedefs = _prepare_leaves(args, diff_argnums)
+        start = len(_current_graph().nodes)
+        result = fun(*new_args, **kwargs)
+        value, aux = result if has_aux else (result, None)
+        if _shape_of(value) != ():
+            raise TypeError(f"the function passed to grad must return a scalar (got shape {_shape_of(value)})")
+        wrt_names = [leaf.name for arg_leaves in wrt for leaf in arg_leaves]
+        if isinstance(value, Traced) and value.dtype.kind != "f":
             raise TypeError("the function passed to grad must return a floating-point value")
-        gs = iter(_backward(start, y, flat))
+        grads_iter = iter(_backward(start, value, wrt_names))
         grads = []
-        for ws, td in zip(wrt, tds):
-            grads.append(td.unflatten([gi if (gi := next(gs)) is not None else _zeros(w) for w in ws]))
-        g = grads[0] if isinstance(argnums, int) else tuple(grads)
-        return ((y, aux), g) if has_aux else (y, g)
+        for arg_leaves, treedef in zip(wrt, treedefs):
+            grads.append(treedef.unflatten([leaf_grad if (leaf_grad := next(grads_iter)) is not None else _zeros(leaf) for leaf in arg_leaves]))
+        gradient = grads[0] if isinstance(argnums, int) else tuple(grads)
+        return ((value, aux), gradient) if has_aux else (value, gradient)
 
-    eager = _eager(traced, nums)
+    eager = _eager(traced, diff_argnums)
 
-    def wrapped(*args, **kw):
-        if _t._G is None:
-            return eager(*args, **kw)
-        return traced(*args, **kw)
+    def wrapped(*args, **kwargs):
+        if core._graph is None:
+            return eager(*args, **kwargs)
+        return traced(*args, **kwargs)
     wrapped.__name__ = getattr(fun, "__name__", "value_and_grad")
     return wrapped
 
 
 def grad(fun, argnums=0, has_aux=False, holomorphic=False, allow_int=False, reduce_axes=()):
     """Make a function returning the gradient of fun (reverse-mode automatic differentiation)."""
-    vg = value_and_grad(fun, argnums, has_aux)
+    value_and_grad_fun = value_and_grad(fun, argnums, has_aux)
 
-    def wrapped(*args, **kw):
+    def wrapped(*args, **kwargs):
         if has_aux:
-            (_, aux), g = vg(*args, **kw)
-            return g, aux
-        return vg(*args, **kw)[1]
+            (_, aux), gradient = value_and_grad_fun(*args, **kwargs)
+            return gradient, aux
+        return value_and_grad_fun(*args, **kwargs)[1]
     wrapped.__name__ = getattr(fun, "__name__", "grad")
     return wrapped
 
 
 def jacrev(fun, argnums=0, has_aux=False, holomorphic=False, allow_int=False):
     """Jacobian matrix (one reverse pass per output element; suited to small outputs)."""
-    nums = _argnums(argnums)
+    diff_argnums = _argnums(argnums)
 
     def traced(*args):
-        new, wrt, tds = _prepare_leaves(args, nums)
-        start = len(_g().nodes)
-        out = fun(*new)
-        y, aux = out if has_aux else (out, None)
-        ys, ytd = tree_flatten(y)
-        flat = [w.name for ws in wrt for w in ws]
-        end = len(_g().nodes)
+        new_args, wrt, treedefs = _prepare_leaves(args, diff_argnums)
+        start = len(_current_graph().nodes)
+        result = fun(*new_args)
+        value, aux = result if has_aux else (result, None)
+        output_leaves, output_treedef = tree_flatten(value)
+        wrt_names = [leaf.name for arg_leaves in wrt for leaf in arg_leaves]
+        end = len(_current_graph().nodes)
         jac_leaves = []
-        for yl in ys:
-            per_out = []   # for each output element, the gradient for each input leaf
-            yshape = _shape_of(yl)
-            n = int(np.prod(yshape))
+        for output_leaf in output_leaves:
+            leaf_jacobians = []   # for each output element, the gradient for each input leaf
+            output_shape = _shape_of(output_leaf)
+            num_elements = int(np.prod(output_shape))
             rows = []
-            for k in range(n):
-                seed = np.zeros(n, np.float32)
-                seed[k] = 1
-                if isinstance(yl, T):
-                    s = _t._batch_const(seed.reshape(yshape), yl)
-                    gs = _backward(start, yl, flat, s, end)
+            for element in range(num_elements):
+                seed = np.zeros(num_elements, np.float32)
+                seed[element] = 1
+                if isinstance(output_leaf, Traced):
+                    traced_seed = core._batch_const(seed.reshape(output_shape), output_leaf)
+                    row = _backward(start, output_leaf, wrt_names, traced_seed, end)
                 else:
-                    gs = [None] * len(flat)
-                rows.append(gs)
-            for j, name in enumerate(flat):
-                w = [w for ws in wrt for w in ws][j]
-                parts = [r[j] if r[j] is not None else _zeros(w) for r in rows]
-                stacked = _t.stack(parts) if parts else _zeros(w)
-                per_out.append(_t.reshape(stacked, tuple(yshape) + w.shape))
-            it = iter(per_out)
-            grads = [td.unflatten([next(it) for _ in ws]) for ws, td in zip(wrt, tds)]
+                    row = [None] * len(wrt_names)
+                rows.append(row)
+            for position, name in enumerate(wrt_names):
+                leaf = [leaf for arg_leaves in wrt for leaf in arg_leaves][position]
+                parts = [grad_row[position] if grad_row[position] is not None else _zeros(leaf) for grad_row in rows]
+                stacked = core.stack(parts) if parts else _zeros(leaf)
+                leaf_jacobians.append(core.reshape(stacked, tuple(output_shape) + leaf.shape))
+            jacobian_iter = iter(leaf_jacobians)
+            grads = [treedef.unflatten([next(jacobian_iter) for _ in arg_leaves]) for arg_leaves, treedef in zip(wrt, treedefs)]
             jac_leaves.append(grads[0] if isinstance(argnums, int) else tuple(grads))
-        jac = ytd.unflatten(jac_leaves)
+        jac = output_treedef.unflatten(jac_leaves)
         return (jac, aux) if has_aux else jac
 
-    eager = _eager(traced, nums)
+    eager = _eager(traced, diff_argnums)
 
     def wrapped(*args):
-        return eager(*args) if _t._G is None else traced(*args)
+        return eager(*args) if core._graph is None else traced(*args)
     return wrapped
 
 

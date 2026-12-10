@@ -19,53 +19,53 @@ def test_varint():
 def test_model_matches_onnx_helper():
     from onnx import TensorProto, helper, numpy_helper
 
-    c = np.arange(6, dtype=np.float32).reshape(2, 3)
+    constant = np.arange(6, dtype=np.float32).reshape(2, 3)
     nodes = [
         ("Add", ["x", "c"], ["y"], {}),
         ("ReduceSum", ["y", "ax"], ["z"], {"keepdims": 0}),
         ("Transpose", ["y"], ["t"], {"perm": [0, 2, 1]}),
     ]
-    inits = [("c", c), ("ax", np.array([1], dtype=np.int64))]
+    initializers = [("c", constant), ("ax", np.array([1], dtype=np.int64))]
     inputs = [("x", _onnx.FLOAT, ["B", 2, 3])]
     outputs = [("z", _onnx.FLOAT, ["B", 3]), ("t", _onnx.FLOAT, ["B", 3, 2])]
-    ours = onnx.load_from_string(_onnx.model(nodes, inits, inputs, outputs))
+    ours = onnx.load_from_string(_onnx.model(nodes, initializers, inputs, outputs))
     onnx.checker.check_model(ours, full_check=True)
 
     ref_graph = helper.make_graph(
-        [helper.make_node(op, i, o, **a) for op, i, o, a in nodes],
+        [helper.make_node(op_type, node_inputs, node_outputs, **left) for op_type, node_inputs, node_outputs, left in nodes],
         "jaxort",
         [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["B", 2, 3])],
         [helper.make_tensor_value_info("z", TensorProto.FLOAT, ["B", 3]),
          helper.make_tensor_value_info("t", TensorProto.FLOAT, ["B", 3, 2])],
-        [numpy_helper.from_array(a, n) for n, a in inits],
+        [numpy_helper.from_array(left, name) for name, left in initializers],
     )
-    ref = helper.make_model(ref_graph, opset_imports=[helper.make_opsetid("", _onnx.OPSET)])
+    reference_model = helper.make_model(ref_graph, opset_imports=[helper.make_opsetid("", _onnx.OPSET)])
     assert ours.ir_version == _onnx.IR_VERSION
-    assert ours.opset_import[0].version == ref.opset_import[0].version
-    assert ours.graph.input == ref.graph.input
-    assert ours.graph.output == ref.graph.output
-    for a, b in zip(ours.graph.node, ref.graph.node):
-        assert (a.op_type, list(a.input), list(a.output)) == (b.op_type, list(b.input), list(b.output))
-        assert {x.name: onnx.helper.get_attribute_value(x) for x in a.attribute} == \
-               {x.name: onnx.helper.get_attribute_value(x) for x in b.attribute}
-    for a, b in zip(ours.graph.initializer, ref.graph.initializer):
-        np.testing.assert_array_equal(onnx.numpy_helper.to_array(a), onnx.numpy_helper.to_array(b))
+    assert ours.opset_import[0].version == reference_model.opset_import[0].version
+    assert ours.graph.input == reference_model.graph.input
+    assert ours.graph.output == reference_model.graph.output
+    for left, right in zip(ours.graph.node, reference_model.graph.node):
+        assert (left.op_type, list(left.input), list(left.output)) == (right.op_type, list(right.input), list(right.output))
+        assert {attribute.name: onnx.helper.get_attribute_value(attribute) for attribute in left.attribute} == \
+               {attribute.name: onnx.helper.get_attribute_value(attribute) for attribute in right.attribute}
+    for left, right in zip(ours.graph.initializer, reference_model.graph.initializer):
+        np.testing.assert_array_equal(onnx.numpy_helper.to_array(left), onnx.numpy_helper.to_array(right))
 
 
 @pytest.mark.parametrize("dtype", ["float32", "int32", "int64", "bool"])
 def test_initializer_dtypes(dtype):
-    arr = (np.arange(5) % 2).astype(dtype)
-    t = onnx.TensorProto()
-    t.ParseFromString(_onnx.tensor("a", arr))
-    np.testing.assert_array_equal(onnx.numpy_helper.to_array(t), arr)
+    array = (np.arange(5) % 2).astype(dtype)
+    tensor_proto = onnx.TensorProto()
+    tensor_proto.ParseFromString(_onnx.tensor("a", array))
+    np.testing.assert_array_equal(onnx.numpy_helper.to_array(tensor_proto), array)
 
 
 def test_traced_model_is_valid_onnx():
-    f = jaxort.jit(lambda a, b: jnp.where(a > b, jnp.exp(a), jnp.log(b + 1)) * jnp.arange(4))
-    data = f.export_onnx(np.float32(1.0), np.float32(2.0))
+    func = jaxort.jit(lambda left, right: jnp.where(left > right, jnp.exp(left), jnp.log(right + 1)) * jnp.arange(4))
+    data = func.export_onnx(np.float32(1.0), np.float32(2.0))
     model = onnx.load_from_string(data)
     onnx.checker.check_model(model, full_check=True)
-    sess = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
-    out = sess.run(None, {"x0": np.array([1.0, 3.0], np.float32), "x1": np.array([2.0, 2.0], np.float32)})[0]
+    session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
+    result = session.run(None, {"x0": np.array([1.0, 3.0], np.float32), "x1": np.array([2.0, 2.0], np.float32)})[0]
     expected = np.stack([np.log(3.0) * np.arange(4), np.exp(3.0) * np.arange(4)])
-    np.testing.assert_allclose(out, expected, rtol=1e-6)
+    np.testing.assert_allclose(result, expected, rtol=1e-6)
