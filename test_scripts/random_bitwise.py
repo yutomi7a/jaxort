@@ -1,7 +1,12 @@
-import jax, jax.numpy as jnp, numpy as np, onnxruntime as ort
 from importlib import metadata
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import onnxruntime as ort
 from jax import lax
 from jax2onnx import to_onnx
+
 # Check that a hand-written threefry exported by jax2onnx matches jax.random bit for bit.
 # threefry_in_jax2onnx.py is the more readable version of this script.
 print("jax", jax.__version__, "jax2onnx", metadata.version("jax2onnx"), "ort", ort.__version__,

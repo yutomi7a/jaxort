@@ -4,7 +4,7 @@ Produces the same random numbers as JAX (threefry2x32, with the counter layout u
 `jax_threefry_partitionable=True`) using only 32-bit unsigned integer additions, XORs and shifts.
 A traced key (inside `jit`) records ONNX uint32 ops; a concrete key is computed eagerly with NumPy.
 Either way the bit stream is identical to real JAX. The bits-to-float conversion also follows JAX,
-so `uniform` matches JAX exactly and `normal` etc. match up to ~1e-6 rounding differences.
+so `uniform` matches JAX exactly and `normal` etc. match up to ~2e-5 rounding differences.
 
 A key is a uint32 array of shape (2,). `key(seed)` returns the same thing as `PRNGKey(seed)`.
 """

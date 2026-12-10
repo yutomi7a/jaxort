@@ -187,7 +187,7 @@ def set_backend(backend):
 
 
 def build_and_load(nodes, initializers, inputs, outputs):
-    """Serialize the graph to an ONNX model, load it, and return the session key."""
+    """Serialize the graph to an ONNX model, load it, and return its `Session`."""
     data = _onnx.model(nodes, initializers, inputs, outputs)
     STATS["traces"] += 1
     STATS["nodes"] += len(nodes)
