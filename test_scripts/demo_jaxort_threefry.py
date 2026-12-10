@@ -7,6 +7,7 @@ import jaxort
 import jaxort.random as jaxort_random
 
 
+# split -> fold_in -> normal, written once for jaxort and once for JAX.
 def jaxort_func(key):
     return jaxort_random.normal(jaxort_random.fold_in(jaxort_random.split(key)[1], 7), (4,))
 
@@ -15,6 +16,8 @@ def jax_func(key):
     return jax.random.normal(jax.random.fold_in(jax.random.split(key)[1], 7), (4,))
 
 
+# Export with jaxort, run the model on onnxruntime and compare with JAX for repeated and new
+# seeds.
 def main():
     model = jaxort.jit(jaxort_func).export_onnx(np.zeros(2, np.uint32))
     inference_session, input_name = session(model)

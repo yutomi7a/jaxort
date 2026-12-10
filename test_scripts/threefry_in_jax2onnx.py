@@ -9,6 +9,7 @@ from _common import op_types, raw_key, session
 from jax import lax
 from jax2onnx import to_onnx
 
+# Rotation constants of threefry2x32, and the input signature (one uint32[2] key).
 ROT = ((13, 15, 26, 6), (17, 29, 16, 24))
 SPEC = [jax.ShapeDtypeStruct((2,), jnp.uint32)]
 
@@ -17,6 +18,7 @@ def rotate_left(word, distance):
     return lax.shift_left(word, jnp.uint32(distance)) | lax.shift_right_logical(word, jnp.uint32(32 - distance))
 
 
+# 20 mix rounds with the key injected every 4 rounds, as in jax._src.prng.
 def threefry(key0, key1, word0, word1):
     key_schedule = [key0, key1, key0 ^ key1 ^ jnp.uint32(0x1BD11BDA)]
     word0 = word0 + key_schedule[0]
@@ -31,6 +33,7 @@ def threefry(key0, key1, word0, word1):
     return word0, word1
 
 
+# One 32-bit word per counter: XOR of the two output words.
 def bits32(key, count):
     counter_high = np.zeros((count,), np.uint32)
     counter_low = np.arange(count, dtype=np.uint32)
@@ -38,16 +41,19 @@ def bits32(key, count):
     return bits0 ^ bits1
 
 
+# Two new keys from counters 0 and 1.
 def split2(key):
     bits0, bits1 = threefry(key[0], key[1], np.zeros((2,), np.uint32), np.arange(2, dtype=np.uint32))
     return jnp.stack([bits0, bits1], -1)
 
 
+# Derive a key by using `distance` (the data to fold in) as the counter.
 def fold_in(key, distance):
     bits0, bits1 = threefry(key[0], key[1], np.zeros((1,), np.uint32), np.full((1,), distance, np.uint32))
     return jnp.stack([bits0[0], bits1[0]])
 
 
+# The function to export, and below it the same computation with jax.random.
 def handmade(key):
     return bits32(fold_in(split2(key)[1], 7), 8)
 
@@ -63,6 +69,7 @@ def uniform_jax_style(key):
     return lax.bitcast_convert_type((mantissa_bits >> 9) | jnp.uint32(0x3F800000), jnp.float32) - 1.0
 
 
+# Compare the ONNX output and the eager output with jax.random for several seeds.
 def check_bit_exact():
     model = to_onnx(handmade, SPEC)  # default opset
     opsets = [opset_entry.version for opset_entry in model.opset_import if opset_entry.domain in ("", "ai.onnx")]
@@ -77,6 +84,7 @@ def check_bit_exact():
     print("bit-exact vs jax.random (split+fold_in+bits) in jax2onnx/ORT:", all_match)
 
 
+# Try uniform's bit trick, which needs a bitcast, at newer opsets.
 def check_bitcast_uniform():
     k = raw_key(0)
     expected = np.asarray(jax.random.uniform(jax.random.wrap_key_data(k), (4,)))

@@ -15,6 +15,7 @@ from ._runtime import ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # n
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
+# Keep in sync with the version in pyproject.toml.
 __version__ = "0.3.1"
 __all__ = [
     "STATS",
@@ -43,8 +44,10 @@ __all__ = [
     "vmap",
 ]
 
+# So that annotations like jax.Array keep working.
 Array = numpy.ndarray
 
+# Module names that install() points at jaxort.
 _ALIASES = {
     "jax": sys.modules[__name__],
     "jax.numpy": numpy,
@@ -59,9 +62,11 @@ _ALIASES = {
     "jax.tree_util": tree_util,
     "jax.typing": typing,
 }
+# The modules that install() removed, so that uninstall() can put them back.
 _saved = None
 
 
+# memo is removed too: it holds a reference to whichever jax it was imported with.
 def _replaced(name):
     return name in ("jax", "memo") or name.startswith(("jax.", "memo."))
 

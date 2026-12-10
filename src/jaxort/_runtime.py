@@ -13,11 +13,14 @@ import numpy as np
 
 from . import _onnx
 
+# onnxruntime-web release that the browser downloads from the CDN.
 ORT_VERSION = "1.23.2"
 ORT_URL = f"https://cdn.jsdelivr.net/npm/onnxruntime-web@{ORT_VERSION}/dist/"
 
+# Counters since import: models built, their total nodes and bytes, sessions created, and runs.
 STATS = {"traces": 0, "nodes": 0, "bytes": 0, "sessions": 0, "runs": 0}
 
+# NumPy dtype <-> onnxruntime-web tensor type name.
 _ORT_TYPE = {
     np.dtype("float32"): "float32",
     np.dtype("int32"): "int32",
@@ -31,6 +34,10 @@ _ORT_TYPE = {
 _FROM_ORT = {v: k for k, v in _ORT_TYPE.items()}
 
 
+# JavaScript installed once as globalThis.__jaxort. It
+# - init: imports onnxruntime-web (single-threaded WASM)
+# - has / load: caches one InferenceSession per model hash
+# - run: converts [name, type, dims, bytes] feeds to tensors and returns the outputs as bytes
 _JS_HELPERS = """
 (() => {
   const helpers = globalThis.__jaxort = globalThis.__jaxort || { sessions: {} };
@@ -74,6 +81,7 @@ _JS_HELPERS = """
 """
 
 
+# Models are identified by the hash of their bytes (used for caching, not for security).
 def _key(data):
     return hashlib.sha1(data).hexdigest()
 
@@ -89,6 +97,7 @@ class PythonBackend:
         self.ort = onnxruntime
         self.sessions = {}
 
+    # Create the session only the first time these bytes are seen.
     def load(self, data):
         key = _key(data)
         if key not in self.sessions:
@@ -114,10 +123,12 @@ class WebBackend:
         self.ort_url = ort_url
         self.ready = False
 
+    # Load onnxruntime-web ahead of time (used by jaxort.init_web).
     async def init(self):
         await self.helpers.init(self.ort_url)
         self.ready = True
 
+    # Block until a JavaScript promise resolves (requires JSPI).
     def _sync(self, promise):
         from pyodide.ffi import run_sync
 
@@ -138,12 +149,14 @@ class WebBackend:
     def run(self, key, feeds):
         from pyodide.ffi import to_js
 
+        # Arrays cross the Python / JavaScript boundary as raw bytes plus dtype and shape.
         js_feeds = []
         for name, array in feeds.items():
             array = np.ascontiguousarray(array)
             js_feeds.append(to_js([name, _ORT_TYPE[array.dtype], list(array.shape), array.tobytes()]))
         outputs = self._sync(self.helpers.run(key, to_js(js_feeds)))
         results = []
+        # .copy() because frombuffer gives a read-only view.
         for item in outputs:
             type_name, dims, data = item[0], list(item[1]), item[2].to_bytes()
             dtype = _FROM_ORT[type_name]
@@ -151,6 +164,7 @@ class WebBackend:
         return results
 
 
+# The backend in use; created on first use.
 _backend = None
 
 
@@ -158,6 +172,7 @@ def in_pyodide():
     return sys.platform == "emscripten" or "pyodide" in sys.modules
 
 
+# Pick the backend that matches the environment.
 def get_backend():
     global _backend
     if _backend is None:
@@ -180,6 +195,7 @@ def build_and_load(nodes, initializers, inputs, outputs):
     return Session(get_backend(), data)
 
 
+# A loaded model together with the backend that runs it.
 class Session:
     def __init__(self, backend, data):
         self.backend = backend

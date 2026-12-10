@@ -13,6 +13,8 @@ MATRIX = np.array([[0.2, 1.5, -0.3], [2.0, -1.0, 0.7]], np.float32)
 VECTOR = np.array([0.3, -1.2, 0.8], np.float32)
 
 
+# The same expressions are built for jaxort and for JAX: `n` is the numpy module and
+# `jax_impl` the top-level package. Each entry is (function, arguments).
 def cases(n, jax_impl):
     return {
         "poly": (lambda value: value ** 3 + 2 * value * value - value, (np.float32(1.3),)),
@@ -47,29 +49,34 @@ def cases(n, jax_impl):
 NAMES = sorted(cases(jnp, jaxort))
 
 
+# (jaxort function, JAX function, arguments) for one case.
 def _pair(name):
     (func, args), (real_func, _) = cases(jnp, jaxort)[name], cases(real_jnp, jax)[name]
     return func, real_func, args
 
 
+# Gradient outside jit.
 @pytest.mark.parametrize("name", NAMES)
 def test_grad(name):
     func, real_func, args = _pair(name)
     assert_tree_close(jaxort.grad(func)(*args), jax.grad(real_func)(*args), tol=1e-4)
 
 
+# Value and gradient together, under jit.
 @pytest.mark.parametrize("name", NAMES)
 def test_jit_value_and_grad(name):
     func, real_func, args = _pair(name)
     assert_tree_close(jaxort.jit(jaxort.value_and_grad(func))(*args), jax.jit(jax.value_and_grad(real_func))(*args), tol=1e-4)
 
 
+# Gradients with respect to several arguments at once.
 def test_argnums_tuple():
     func = lambda n: (lambda value, other: value * n.sin(other) + other ** 2)
     args = (np.float32(1.0), np.float32(2.0))
     assert_tree_close(jaxort.grad(func(jnp), argnums=(0, 1))(*args), jax.grad(func(real_jnp), argnums=(0, 1))(*args))
 
 
+# hessian, grad of grad, vmap of grad and a Jacobian.
 def test_higher_order_and_vmap():
     assert_tree_close(jaxort.hessian(lambda value: jnp.sum(jnp.sin(value) * value ** 2))(VECTOR),
                       jax.hessian(lambda value: real_jnp.sum(real_jnp.sin(value) * value ** 2))(VECTOR), tol=1e-4)
@@ -79,11 +86,14 @@ def test_higher_order_and_vmap():
     assert_tree_close(jaxort.jacrev(lambda value: jnp.tanh(MATRIX @ value))(VECTOR), jax.jacrev(lambda value: real_jnp.tanh(MATRIX @ value))(VECTOR), tol=1e-4)
 
 
+# Auxiliary output is returned alongside the gradient and is not differentiated.
 def test_has_aux():
     got = jaxort.grad(lambda value: (jnp.sum(value ** 2), value * 2), has_aux=True)(VECTOR)
     assert_tree_close(got, jax.grad(lambda value: (real_jnp.sum(value ** 2), value * 2), has_aux=True)(VECTOR))
 
 
+# Hamiltonian Monte Carlo: scan over steps, an inner fori_loop (leapfrog) calling grad, and a
+# Metropolis accept / reject.
 def _hmc(n, jax_impl, steps=200):
     random_impl, lax_impl = jax_impl.random, jax_impl.lax
 
@@ -123,6 +133,7 @@ def test_hmc_matches_jax():
 SEQUENCE = np.linspace(0.1, 1, 5).astype(np.float32)
 
 
+# Functions whose gradient has to go through an ONNX Loop.
 def loop_cases(n, jax_impl):
     lax_impl = jax_impl.lax
     return {
@@ -149,6 +160,7 @@ def loop_cases(n, jax_impl):
 LOOP_NAMES = sorted(loop_cases(jnp, jaxort))
 
 
+# Each loop case both under jit and eagerly.
 @pytest.mark.parametrize("jit", [True, False], ids=["jit", "eager"])
 @pytest.mark.parametrize("name", LOOP_NAMES)
 def test_grad_through_loops(name, jit):
@@ -159,6 +171,7 @@ def test_grad_through_loops(name, jit):
     assert_tree_close(ours(*args), theirs(*args), tol=1e-4)
 
 
+# Second derivative through a loop (differentiates the reverse loop).
 def test_hessian_through_loop():
     func = lambda n, jax_impl: (lambda value: jax_impl.lax.fori_loop(0, 3, lambda index, other: other * value, 1.0))
     assert_tree_close(jaxort.hessian(func(jnp, jaxort))(np.float32(2.0)), jax.hessian(func(real_jnp, jax))(2.0))
@@ -170,6 +183,7 @@ def test_grad_through_while_loop_is_an_error():
         jaxort.grad(lambda value: jaxort.lax.while_loop(lambda state: state < 10.0, lambda state: state * value, 1.0))(np.float32(2.0))
 
 
+# Differentiating with respect to an integer is rejected, as in JAX.
 def test_int_argument_is_an_error():
     with pytest.raises(TypeError):
         jaxort.grad(lambda index: index * 2.0)(np.int32(3))

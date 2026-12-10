@@ -1,4 +1,5 @@
 """Stand-in for `jax.tree_util`."""
+# The implementations live in _tree.py.
 from ._tree import (  # noqa: F401
     PyTreeDef,
     tree_all,

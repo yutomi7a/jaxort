@@ -19,10 +19,13 @@ from ._tree import tree_flatten, tree_leaves
 # The graph currently being recorded; None outside tracing (ops on Traced only run while tracing).
 _graph = cast("Graph", None)
 
+# Short aliases for the dtypes that traced values may have.
 _ONNX_TYPE = _onnx.DTYPE_TO_ONNX
 F32, I32, I64, BOOL, U32 = (np.dtype(name) for name in ("float32", "int32", "int64", "bool", "uint32"))
 
 
+# Map any NumPy dtype onto the few dtypes jaxort records, as JAX does with x64 disabled
+# (float64 -> float32, int64 -> int32). Only wide unsigned types stay unsigned.
 def _canonical_dtype(dtype):
     dtype = np.dtype(dtype)
     if dtype.kind == "f":
@@ -39,8 +42,11 @@ def _canonical_dtype(dtype):
 class Graph:
     """A graph being recorded. A Loop body (a graph with a parent) shares the name counter, constants and shape table with the outer graph."""
 
+    # nodes: list of (op_type, input names, output names, attrs), in execution order.
     def __init__(self, parent=None):
         self.nodes, self.parent = [], parent
+        # The outermost graph creates the shared tables; a Loop body aliases them, so that names stay
+        # unique and constants and shapes recorded outside are visible inside the body.
         if parent is None:
             self.root, self.initializers, self.name_count = self, [], 0
             self.value_specs = {}      # name -> (shape without the batch axis, dtype). Registered when a Traced is created (used by grad)
@@ -54,10 +60,13 @@ class Graph:
             self.loops, self.stacked = parent.loops, parent.stacked
         self.batch_ref = None  # a traced value used to get the size of the batch axis B (used by _batch_const)
 
+    # Return a new unique value name (the counter lives on the root graph).
     def fresh(self, prefix="v"):
         self.root.name_count += 1
         return f"{prefix}{self.root.name_count}"
 
+    # Register a NumPy array as an initializer (a constant of the model) and return its name.
+    # Constants do not carry the batch axis B.
     def const(self, np_array, dtype=None):
         np_array = np.asarray(np_array)
         if dtype is not None:
@@ -68,6 +77,7 @@ class Graph:
         self.constants[name] = np_array
         return name
 
+    # Append a single-output node and return the name of its output.
     def op(self, op_type, inputs, **attrs):
         output = self.fresh()
         self.nodes.append((op_type, list(inputs), [output], attrs))
@@ -77,6 +87,7 @@ class Graph:
 class ConstArray(np.ndarray):
     """Eager constant. Only difference from ndarray: indexing with a traced index records a Gather."""
 
+    # `key` may be a scalar index or a tuple of indices; look for a traced one in either form.
     def __getitem__(self, key):
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
@@ -87,6 +98,7 @@ class ConstArray(np.ndarray):
 def _as_constant(value):
     """Eager value → ConstArray with JAX-like default dtypes."""
     np_array = np.asarray(value)
+    # Narrow float64 / int64 / small int types. Booleans and the already supported dtypes are kept.
     if np_array.dtype.kind in "fiu" and np_array.dtype not in (F32, I32, U32):
         np_array = np_array.astype(_canonical_dtype(np_array.dtype))
     return np_array.view(ConstArray)
@@ -96,23 +108,28 @@ class Traced:
     """Traced value: ONNX tensor of physical shape (B, *shape)."""
     __array_ufunc__ = None  # make NumPy defer to our reflected operators
 
+    # `shape` is the logical shape (what user code sees). The recorded tensor is (B, *shape).
     def __init__(self, name, shape, dtype):
         self.name, self.shape, self.dtype = name, tuple(int(size) for size in shape), np.dtype(dtype)
         if _graph is not None:
             _graph.value_specs[name] = (self.shape, self.dtype)
 
+    # ndim and size, like all shapes here, exclude the batch axis.
     ndim = property(lambda self: len(self.shape))
     size = property(lambda self: int(np.prod(self.shape)))
 
+    # __len__ also lets Python iterate over a traced array element by element.
     def __len__(self):
         return self.shape[0]
 
+    # The value is unknown at trace time, so `if x:` or `while x:` cannot be recorded.
     def __bool__(self):
         raise TypeError("traced value used in Python control flow (not allowed in memo/JAX either)")
 
     def __repr__(self):
         return f"Traced({self.name}, {self.shape}, {self.dtype})"
 
+    # The array methods below mirror the jax.Array methods and delegate to the jnp functions.
     def astype(self, dtype):
         return _cast(self, _canonical_dtype(dtype))
 
@@ -147,6 +164,10 @@ class Traced:
             shape = shape[0]
         return reshape(self, shape)
 
+    # Case 1: some index is traced, so the selected elements are only known at run time.
+    # Case 2 (below): all indices are static. Apply `key` to an array of flat positions with NumPy
+    # (which handles slices, ellipsis, newaxis and integer arrays for free), then Gather those
+    # positions from the flattened value.
     def __getitem__(self, key):
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
@@ -156,6 +177,8 @@ class Traced:
         output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
         return Traced(output, indices.shape, self.dtype)
 
+    # Python operators. The r-variants cover `constant <op> traced`.
+    # `/` and `**` always compute in float32.
     # arithmetic
     def __add__(self, other): return _binary("Add", self, other)
     def __radd__(self, other): return _binary("Add", other, self)
@@ -177,6 +200,7 @@ class Traced:
     def __le__(self, other): return _binary("LessOrEqual", self, other, output_dtype=BOOL)
     def __gt__(self, other): return _binary("Greater", self, other, output_dtype=BOOL)
     def __ge__(self, other): return _binary("GreaterOrEqual", self, other, output_dtype=BOOL)
+    # &, |, ^ are commutative, so the reflected methods are the same functions.
     def __and__(self, other): return _bitwise("And", self, other)
     __rand__ = __and__
     def __or__(self, other): return _bitwise("Or", self, other)
@@ -194,9 +218,11 @@ class Traced:
         return _unary("BitwiseNot", self)
     def __neg__(self): return _unary("Neg", self)
     def __abs__(self): return _unary("Abs", self)
+    # Defining __eq__ removes the default hash; restore identity hashing so values can be dict keys.
     __hash__ = object.__hash__
 
 
+# Record a Cast node, unless the value already has the requested dtype.
 def _cast(value, dtype):
     if value.dtype == dtype:
         return value
@@ -208,28 +234,38 @@ def _pad(value, rank):
     num_new_axes = rank - value.ndim
     if num_new_axes <= 0:
         return value
+    # Axis 0 is the batch axis, so the new axes are inserted starting at position 1.
     output = _graph.op("Unsqueeze", [value.name, _graph.const(list(range(1, 1 + num_new_axes)), I64)])
     return Traced(output, (1,) * num_new_axes + value.shape, value.dtype)
 
 
+# Promotion order for mixed-dtype operations: the operand with the higher rank wins
+# (bool < integers < float32).
 _DTYPE_RANK = {BOOL: 0, I32: 1, I64: 1, U32: 1, F32: 2, np.dtype("float64"): 3}  # float64 is only used internally (FMA in random)
 
 
+# Record an elementwise binary op with broadcasting and dtype promotion.
+# force: compute in this dtype regardless of the operands (e.g. float32 for division).
+# output_dtype: dtype of the result if it differs from the compute dtype (bool for comparisons).
 def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
     lhs_traced, rhs_traced = isinstance(lhs, Traced), isinstance(rhs, Traced)
     lhs_dtype = lhs.dtype if lhs_traced else _canonical_dtype(np.asarray(lhs).dtype)
     rhs_dtype = rhs.dtype if rhs_traced else _canonical_dtype(np.asarray(rhs).dtype)
     # Python scalars are "weak" in JAX: they take the traced operand's dtype if compatible
+    # A weak scalar whose own kind ranks above the other operand's makes the result float32.
     if not lhs_traced and np.ndim(lhs) == 0 and not isinstance(lhs, np.ndarray):
         lhs_dtype = rhs_dtype if _DTYPE_RANK[rhs_dtype] >= _DTYPE_RANK[_canonical_dtype(np.asarray(lhs).dtype)] else F32
     if not rhs_traced and np.ndim(rhs) == 0 and not isinstance(rhs, np.ndarray):
         rhs_dtype = lhs_dtype if _DTYPE_RANK[lhs_dtype] >= _DTYPE_RANK[_canonical_dtype(np.asarray(rhs).dtype)] else F32
+    # The compute dtype. ONNX has no arithmetic on booleans, so bool + bool etc. runs in int32.
     dtype = force or builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
     if op_type in ("Add", "Sub", "Mul") and dtype == BOOL:
         dtype = I32
     lhs_shape, rhs_shape = (lhs.shape if lhs_traced else np.shape(lhs)), (rhs.shape if rhs_traced else np.shape(rhs))
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
 
+    # Traced operands are cast and padded to the output rank so that ONNX broadcasting lines up
+    # behind the batch axis; constants are stored in the model and broadcast from the right.
     def as_input(operand, is_traced):
         if is_traced:
             return _pad(_cast(operand, dtype), len(shape)).name
@@ -261,6 +297,7 @@ def _is_integer(value):
     return np.dtype(dtype).kind in "iub"
 
 
+# Floor division with NumPy / JAX rounding (toward negative infinity).
 def _floordiv(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
         quotient = _binary("Div", lhs, rhs)  # truncates toward zero, so step down where the signs differ and it is inexact
@@ -270,18 +307,22 @@ def _floordiv(lhs, rhs):
     return floor(_binary("Div", lhs, rhs, force=F32))
 
 
+# Remainder with the sign of the divisor, as in Python. For floats it is written as
+# x - floor(x / y) * y.
 def _mod(lhs, rhs):
     if _is_integer(lhs) and _is_integer(rhs):
         return _binary("Mod", lhs, rhs)
     return lhs - floor(_binary("Div", lhs, rhs, force=F32)) * rhs
 
 
+# Elementwise op that keeps shape and dtype. float_only casts integer / bool inputs to float32.
 def _unary(op_type, value, float_only=False):
     if float_only:
         value = _cast(value, F32)
     return Traced(_graph.op(op_type, [value.name]), value.shape, value.dtype)
 
 
+# Turn `axis` (None, int or sequence, possibly negative) into a list of logical axes.
 def _normalize_axes(value, axis):
     if axis is None:
         return list(range(value.ndim))
@@ -289,6 +330,7 @@ def _normalize_axes(value, axis):
     return [int(dim) % value.ndim for dim in axis]
 
 
+# Shared by sum / max / min / prod / logsumexp. Booleans are reduced as int32.
 def _reduce(op_type, value, axis, keepdims):
     axes = _normalize_axes(value, axis)
     if value.dtype == BOOL:
@@ -313,6 +355,9 @@ def _gather_const(table, key):
     return Traced(output, flat_index.shape + table.shape[num_indexed:], _canonical_dtype(table.dtype))
 
 
+# Combine the indices for the leading len(key) axes into one row-major flat index.
+# Returns (flat_index, stride), where stride is the product of the indexed axis sizes.
+# Negative indices count from the end of their axis.
 def _flat_index(shape, key):
     flat_index, stride = None, 1
     for dim in reversed(range(len(key))):
@@ -334,6 +379,8 @@ def _gather_traced(value, key):
     """value[key] where value is traced and key holds integer indices (some traced) for the leading axes."""
     num_indexed = len(key)
     flat_index, flat_size = _flat_index(value.shape, key)
+    # Flatten the indexed leading axes of `value` into one, then pick one position per batch
+    # element with GatherND (batch_dims=1 keeps each batch element's data separate).
     flat_index = _cast(flat_index if isinstance(flat_index, Traced) else _batch_const(flat_index, value), I64)
     trailing_shape = list(value.shape[num_indexed:])
     data = Traced(_graph.op("Reshape", [value.name, _graph.const([0, flat_size] + trailing_shape, I64)]), [flat_size] + trailing_shape, value.dtype).name
@@ -345,6 +392,7 @@ def _gather_traced(value, key):
 def _batch_const(constant, batch_ref):
     """Turn an eager constant into a traced value with the batch axis of `batch_ref`."""
     constant = np.asarray(constant)
+    # B is only known at run time: read it from `batch_ref` and Expand the constant to (B, *shape).
     batch_size = _graph.op("Shape", [batch_ref.name], start=0, end=1)
     target_shape = _graph.op("Concat", [batch_size, _graph.const(list(constant.shape), I64)], axis=0)
     constant_name = _graph.const(constant[None], _canonical_dtype(constant.dtype))
@@ -353,16 +401,20 @@ def _batch_const(constant, batch_ref):
 
 # ---------------------------------------------------------------- jax.numpy stand-in
 
+# Helpers used by the jnp functions to decide between computing eagerly and recording.
 def _first_traced(*values):
     return next((value for value in values if isinstance(value, Traced)), None)
 
 
+# Like isinstance(value, Traced), but also looks inside nested lists and tuples.
 def _contains_traced(value):
     if isinstance(value, Traced):
         return True
     return isinstance(value, (list, tuple)) and builtins.any(_contains_traced(element) for element in value)
 
 
+# jnp.array: traced values pass through, nested lists holding traced values are stacked,
+# and everything else becomes a constant.
 def array(x, dtype=None, copy=None):
     if isinstance(x, Traced):
         return x.astype(dtype) if dtype is not None else x
@@ -377,6 +429,7 @@ def array(x, dtype=None, copy=None):
 asarray = array
 
 
+# ones / zeros and their *_like forms are always constants, even inside a trace.
 def ones(shape, dtype=F32):
     return _as_constant(np.ones(shape, dtype))
 
@@ -400,6 +453,7 @@ def ones_like(x, dtype=None):
 broadcast_shapes = np.broadcast_shapes
 
 
+# Prepend axes up to the target rank, then Expand (the leading 1 keeps the batch axis as is).
 def broadcast_to(x, shape):
     shape = tuple(int(size) for size in shape)
     if not isinstance(x, Traced):
@@ -417,11 +471,13 @@ def broadcast_arrays(*xs):
 def reshape(x, shape):
     if not isinstance(x, Traced):
         return _as_constant(np.reshape(x, shape))
+    # Let NumPy resolve -1 and validate the new shape; the 0 in the Reshape target keeps B.
     shape = list(np.empty(x.shape, dtype=np.int8).reshape(shape).shape)
     output = _graph.op("Reshape", [x.name, _graph.const([0] + shape, I64)])
     return Traced(output, shape, x.dtype)
 
 
+# The Transpose permutation keeps axis 0 (batch) in place and shifts the logical axes by one.
 def permute_dims(x, axes=None):
     if not isinstance(x, Traced):
         return _as_constant(np.transpose(x, axes))
@@ -442,6 +498,8 @@ def swapaxes(x, a, b):
     return permute_dims(x, perm)
 
 
+# Build the permutation: moved axes go to their destinations, the others fill the remaining
+# slots in their original order.
 def moveaxis(x, src, dst):
     if not isinstance(x, Traced):
         return _as_constant(np.moveaxis(x, src, dst))
@@ -457,6 +515,7 @@ def moveaxis(x, src, dst):
     return permute_dims(x, perm)
 
 
+# expand_dims and squeeze are Unsqueeze / Squeeze with every axis shifted past the batch axis.
 def expand_dims(x, axis):
     if not isinstance(x, Traced):
         return _as_constant(np.expand_dims(x, axis))
@@ -479,6 +538,7 @@ def squeeze(x, axis=None):
     return Traced(output, [size for dim_index, size in enumerate(x.shape) if dim_index not in axes], x.dtype)
 
 
+# Bring all inputs to one shape and dtype with a batch axis, add the new axis, and Concat.
 def stack(xs, axis=0):
     batch_ref = _first_traced(*xs)
     if batch_ref is None:
@@ -499,6 +559,7 @@ def stack(xs, axis=0):
     return Traced(_graph.op("Concat", unsqueezed, axis=dim + 1), shape, dtype)
 
 
+# Elementwise selection: c ? a : b, with broadcasting and the same weak-scalar rule as _binary.
 def where(c, a, b):
     if _first_traced(c, a, b) is None:
         return _as_constant(np.where(c, a, b))
@@ -525,6 +586,7 @@ def where(c, a, b):
     return _cast(Traced(output, shape, select_dtype), dtype)
 
 
+# Replace NaN, then +inf, then -inf, one Where at a time. Integers cannot hold them.
 def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
     if not isinstance(x, Traced):
         return _as_constant(np.nan_to_num(np.asarray(x), nan=nan, posinf=posinf, neginf=neginf))
@@ -539,6 +601,8 @@ def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
     return where(neginf_mask, -float_max if neginf is None else neginf, result)
 
 
+# Build a unary jnp function: NumPy for constants, one ONNX node for traced values.
+# Ops other than Abs / Neg / Not compute in float32.
 def _ufunc(numpy_func, onnx_op):
     def ufunc(x, *args, **kwargs):
         if not isinstance(x, Traced):
@@ -555,6 +619,7 @@ negative = _ufunc(np.negative, "Neg")
 logical_not = _ufunc(np.logical_not, "Not")
 
 
+# ONNX Round has no `decimals`, so scale up, round, and scale back down.
 def round(x, decimals=0):
     if not isinstance(x, Traced):
         return _as_constant(np.round(x, decimals))
@@ -563,6 +628,7 @@ def round(x, decimals=0):
     return _unary("Round", x, float_only=True)
 
 
+# Functions without a dedicated ONNX op are written in terms of other operations.
 def log1p(x):
     return log(1 + x) if isinstance(x, Traced) else _as_constant(np.log1p(x))
 
@@ -590,6 +656,7 @@ def min(x, axis=None, keepdims=False, **kwargs):
     return x.min(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.min(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
+# The element count comes from the static shape, so it is a constant in the graph.
 def mean(x, axis=None, keepdims=False, **kwargs):
     if not isinstance(x, Traced):
         return _as_constant(np.mean(x, axis=axis, keepdims=keepdims, **kwargs))
@@ -597,6 +664,7 @@ def mean(x, axis=None, keepdims=False, **kwargs):
     return _cast(x, F32).sum(axis, keepdims) / count
 
 
+# Mean of squared deviations; ddof lowers the divisor (sample variance for ddof=1).
 def var(x, axis=None, keepdims=False, ddof=0):
     if not isinstance(x, Traced):
         return _as_constant(np.var(x, axis=axis, keepdims=keepdims, ddof=ddof))
@@ -609,6 +677,7 @@ def std(x, axis=None, keepdims=False, ddof=0):
     return sqrt(var(x, axis, keepdims, ddof))
 
 
+# Promote to a common dtype, give constants a batch axis, and Concat along the shifted axis.
 def concatenate(xs, axis=0):
     batch_ref = _first_traced(*xs)
     if batch_ref is None:
@@ -646,16 +715,19 @@ def matmul(a, b):
     return dot(a, b)
 
 
+# Dot product of the flattened inputs.
 def vdot(a, b):
     return dot(reshape(a, (-1,)), reshape(b, (-1,)))
 
 
+# Column of `a` times row of `b`, by broadcasting.
 def outer(a, b):
     if _first_traced(a, b) is None:
         return _as_constant(np.outer(a, b))
     return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)
 
 
+# With axis=None the input is flattened first, as in NumPy.
 def cumsum(x, axis=None):
     if not isinstance(x, Traced):
         return _as_constant(np.cumsum(x, axis=axis))
@@ -665,6 +737,7 @@ def cumsum(x, axis=None):
     return Traced(_graph.op("CumSum", [x.name, _graph.const(dim + 1, I64)]), x.shape, x.dtype)
 
 
+# Same criterion as NumPy: |a - b| <= atol + rtol * |b|.
 def isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
     if _first_traced(a, b) is None:
         return _as_constant(np.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
@@ -679,6 +752,7 @@ def minimum(a, b):
     return _as_constant(np.minimum(a, b)) if _first_traced(a, b) is None else _binary("Min", a, b)
 
 
+# Both spellings of the bounds are accepted (a_min / a_max and min / max).
 def clip(x, a_min=None, a_max=None, min=None, max=None):
     lower = a_min if a_min is not None else min
     upper = a_max if a_max is not None else max
@@ -699,6 +773,7 @@ def max(x, axis=None, keepdims=False, **kwargs):
     return x.max(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.max(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
+# all / any: reduce the truth values as int32 with min / max, then compare with zero.
 def all(x, axis=None, keepdims=False):
     if not isinstance(x, Traced):
         return _as_constant(np.all(x, axis=axis, keepdims=keepdims))
@@ -719,6 +794,7 @@ def argmax(x, axis=None, keepdims=False):
     return _arg_reduce("ArgMax", np.argmax, x, axis, keepdims)
 
 
+# ONNX returns int64 indices; cast them to int32 like JAX with x64 disabled.
 def _arg_reduce(op_type, numpy_func, value, axis, keepdims):
     if not isinstance(value, Traced):
         return _as_constant(numpy_func(value, axis=axis, keepdims=keepdims))
@@ -734,11 +810,13 @@ def _arg_reduce(op_type, numpy_func, value, axis, keepdims):
 def diagonal(x, offset=0, axis1=0, axis2=1):
     if not isinstance(x, Traced):
         return _as_constant(np.diagonal(x, offset, axis1, axis2))
+    # Take the diagonal of the flat positions with NumPy, then Gather them from the flat value.
     indices = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)
     flat_name = Traced(_graph.op("Reshape", [x.name, _graph.const([0, -1], I64)]), (x.size,), x.dtype).name
     return Traced(_graph.op("Gather", [flat_name, _graph.const(indices, I64)], axis=1), indices.shape, x.dtype)
 
 
+# Shape queries work on traced values too, because shapes are static.
 def isscalar(x):
     if isinstance(x, Traced):
         return x.ndim == 0
@@ -759,6 +837,7 @@ def errstate(**kwargs):
 
 # ---------------------------------------------------------------- function forms of operators
 
+# Wrap a pair (NumPy function, traced implementation) into the jnp function of an operator.
 def _binary_function(numpy_func, traced_func):
     def function(x1, x2):
         if _first_traced(x1, x2) is None:
@@ -768,10 +847,12 @@ def _binary_function(numpy_func, traced_func):
     return function
 
 
+# Shorthand for "record this ONNX op through _binary".
 def _onnx_binary(op_type, **options):
     return lambda lhs, rhs: _binary(op_type, lhs, rhs, **options)
 
 
+# Each line below is one operator in function form.
 add = _binary_function(np.add, _onnx_binary("Add"))
 subtract = _binary_function(np.subtract, _onnx_binary("Sub"))
 multiply = _binary_function(np.multiply, _onnx_binary("Mul"))
@@ -809,6 +890,7 @@ def positive(x):
 
 # ---------------------------------------------------------------- common array operations
 
+# IsNaN / IsInf are only defined on floating-point tensors, hence the cast.
 def isnan(x):
     if not isinstance(x, Traced):
         return _as_constant(np.isnan(x))
@@ -827,6 +909,7 @@ def isfinite(x):
     return ~(isnan(x) | isinf(x))
 
 
+# `out` exists for signature compatibility and is ignored.
 def prod(a, axis=None, dtype=None, out=None, keepdims=False):
     if not isinstance(a, Traced):
         return _as_constant(np.prod(a, axis=axis, dtype=dtype, keepdims=keepdims))
@@ -836,6 +919,7 @@ def prod(a, axis=None, dtype=None, out=None, keepdims=False):
     return result if dtype is None else result.astype(dtype)
 
 
+# A traced fill value is broadcast at run time; otherwise the array is a plain constant.
 def full(shape, fill_value, dtype=None):
     shape = tuple(shape) if np.iterable(shape) else (shape,)
     if not _contains_traced(fill_value):
@@ -852,6 +936,8 @@ def linspace(start, stop, num=50, endpoint=True, retstep=False, dtype=None, axis
     if not (_contains_traced(start) or _contains_traced(stop)):
         result = np.linspace(start, stop, num, endpoint=endpoint, retstep=retstep, dtype=dtype, axis=axis)
         return (_as_constant(result[0]), _as_constant(result[1])) if retstep else _as_constant(result)
+    # Traced endpoints: interpolate as start * (1 - t) + stop * t with constant fractions t,
+    # laid out along the new axis.
     start, stop = broadcast_arrays(array(start), array(stop))
     num = int(num)
     divisor = num - 1 if endpoint else num
@@ -869,6 +955,7 @@ def linspace(start, stop, num=50, endpoint=True, retstep=False, dtype=None, axis
     return result, (stop - start) / divisor if divisor > 0 else _as_constant(np.nan)
 
 
+# Flatten in row-major order.
 def ravel(a, order="C"):
     if not isinstance(a, Traced):
         return _as_constant(np.ravel(a, order))
@@ -897,6 +984,7 @@ def _take_traced(value, indices, axis):
     return reshape(gathered, prefix + indices.shape + suffix)
 
 
+# Value that JAX writes into out-of-bounds positions of `take` for each dtype.
 def _default_fill(dtype):
     if dtype.kind == "f":
         return np.nan
@@ -917,6 +1005,8 @@ def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indic
     dim = axis % a.ndim
     size = a.shape[dim]
     invalid = None
+    # "wrap" reduces the indices modulo the size and "clip" clamps them. "fill" counts negative
+    # indices from the end once, remembers what is still out of range, and overwrites it below.
     if mode == "wrap":
         indices = mod(indices, size)
     else:
@@ -933,11 +1023,13 @@ def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indic
         result = _as_constant(np.take(np.asarray(a), np.asarray(indices), axis=dim))
     if invalid is None or (not isinstance(invalid, Traced) and not np.any(invalid)):
         return result
+    # Align the mask with the taken axes so it broadcasts against the result.
     invalid = reshape(invalid, (1,) * dim + shape(invalid) + (1,) * (a.ndim - dim - 1))
     fill = np.asarray(_default_fill(a.dtype) if fill_value is None else fill_value, a.dtype)
     return where(invalid, fill, result)
 
 
+# Reversing an axis is a Gather with descending indices.
 def flip(m, axis=None):
     if not isinstance(m, Traced):
         return _as_constant(np.flip(m, axis))
@@ -946,6 +1038,7 @@ def flip(m, axis=None):
     return m
 
 
+# A traced shift needs per-batch indices; a static one uses constant indices.
 def roll(a, shift, axis=None):
     if _first_traced(a) is None and not _contains_traced(shift):
         return _as_constant(np.roll(a, shift, axis))
@@ -956,6 +1049,7 @@ def roll(a, shift, axis=None):
     shifts = shift if isinstance(shift, (tuple, list)) else [shift]
     axes = axis if isinstance(axis, (tuple, list)) else [axis]
     count = builtins.max(len(shifts), len(axes))
+    # Pair every shift with an axis, repeating whichever of the two has length one.
     shifts, axes = list(shifts) * (count // len(shifts)), list(axes) * (count // len(axes))
     for amount, dim in zip(shifts, axes):
         size = value.shape[dim]
@@ -968,6 +1062,7 @@ def roll(a, shift, axis=None):
     return reshape(value, original_shape)
 
 
+# Implemented as a Gather of repeated indices, so `repeats` must be known at trace time.
 def repeat(a, repeats, axis=None, *, total_repeat_length=None):
     if _contains_traced(repeats):
         raise NotImplementedError("jnp.repeat: traced repeats are not supported yet")
@@ -983,6 +1078,7 @@ def repeat(a, repeats, axis=None, *, total_repeat_length=None):
     return _take_constant(a, indices, axis)
 
 
+# Give A and reps the same rank, then repeat one axis at a time with a Gather.
 def tile(A, reps):
     if not isinstance(A, Traced):
         return _as_constant(np.tile(A, reps))
@@ -996,6 +1092,7 @@ def tile(A, reps):
     return result
 
 
+# Split the indices with NumPy, then Gather each part.
 def split(ary, indices_or_sections, axis=0):
     if not isinstance(ary, Traced):
         return [_as_constant(part) for part in np.split(np.asarray(ary), indices_or_sections, axis)]
@@ -1003,6 +1100,7 @@ def split(ary, indices_or_sections, axis=0):
     return [_take_constant(ary, part, axis) for part in parts]
 
 
+# Padding modes where every output element is a copy of an input element.
 _PAD_INDEX_MODES = ("edge", "reflect", "symmetric", "wrap")
 
 
@@ -1018,6 +1116,8 @@ def pad(array, pad_width, mode="constant", **kwargs):
         raise NotImplementedError("jnp.pad: traced constant_values are not supported yet")
     fills = np.broadcast_to(constant_values, (array.ndim, 2))
     result = array
+    # Pad one axis at a time: "constant" concatenates filled blocks, the index modes pad the
+    # index range with NumPy and Gather.
     for dim, (before, after) in enumerate(widths):
         if before == 0 and after == 0:
             continue
@@ -1032,6 +1132,7 @@ def pad(array, pad_width, mode="constant", **kwargs):
     return result
 
 
+# 2-D input extracts a diagonal; 1-D input builds a matrix with the vector on diagonal k.
 def diag(v, k=0):
     if not isinstance(v, Traced):
         return _as_constant(np.diag(v, k))
@@ -1045,6 +1146,7 @@ def diag(v, k=0):
     return _take_constant(concatenate([v, np.zeros(1, v.dtype)]), indices, 0)
 
 
+# Keep the part selected by a constant boolean mask and zero out the rest.
 def _triangle(m, numpy_func, k):
     if ndim(m) < 2:
         raise ValueError(f"jnp.{numpy_func.__name__} requires an array that is at least 2-D")
@@ -1062,6 +1164,8 @@ def triu(m, k=0):
     return _triangle(m, np.triu, k)
 
 
+# n-th discrete difference: concatenate prepend / append (if given), then subtract
+# neighbouring slices n times. For booleans the difference is "not equal".
 def diff(a, n=1, axis=-1, prepend=None, append=None):
     if n < 0:
         raise ValueError("jnp.diff: order must be non-negative")
@@ -1089,12 +1193,15 @@ def diff(a, n=1, axis=-1, prepend=None, append=None):
     return a
 
 
+# dtype aliases and constants of jnp.
 float32, int32, int64, bool_, uint32 = np.float32, np.int32, np.int64, np.bool_, np.uint32
 float_, int_ = np.float32, np.int32
 ndarray = np.ndarray
 pi, e, inf, nan = np.pi, np.e, np.inf, np.nan
 
 
+# Backs `jnp.__getattr__`: names not defined here come from NumPy. Callables are wrapped so
+# that they reject traced values and return ConstArray results.
 def _numpy_fallback(name):
     if name.startswith("__"):
         raise AttributeError(name)
@@ -1116,11 +1223,14 @@ class Batched(np.ndarray):
     """A 1-D array of parameter values being vmapped over (outside of tracing)."""
 
 
+# Description of an argument (shape and dtype only), as in jax.ShapeDtypeStruct.
 class ShapeDtypeStruct:
     def __init__(self, shape, dtype):
         self.shape, self.dtype = tuple(shape), np.dtype(dtype)
 
 
+# Trace f into a throwaway graph to learn the output shape without computing anything.
+# The reported dtype is always float32, and only a single (non-pytree) output is handled.
 def eval_shape(f, *args, **kwargs):
     global _graph
     saved_graph, _graph = _graph, Graph()
@@ -1141,11 +1251,14 @@ def _flatten(tree):
 
 def _run_graph(graph, inputs, output_values, feeds):
     """Build an ONNX model from `graph` and load it. inputs: [(name, dtype, shape without the batch axis)]."""
+    # Each output is either a graph output or a constant (independent of the arguments), which
+    # is returned without running the model.
     outputs, constant_outputs, seen_names = [], [], set()
     input_names = {entry[0] for entry in inputs}
     for value in output_values:
         if isinstance(value, Traced):
             name = value.name
+            # A name can be a graph output only once and cannot also be an input, so alias it.
             if name in seen_names or name in input_names:
                 name = graph.op("Identity", [value.name])
             seen_names.add(name)
@@ -1161,6 +1274,8 @@ def _run_graph(graph, inputs, output_values, feeds):
     return session, constant_outputs
 
 
+# Run the model and merge its outputs with the constant ones, in the original order.
+# Constants are repeated along the batch axis to match.
 def _results(session, constant_outputs, feeds, batch_size):
     computed = iter(session.run(feeds)) if session is not None else iter(())
     return [
@@ -1169,6 +1284,7 @@ def _results(session, constant_outputs, feeds, batch_size):
     ]
 
 
+# in_axes may be one value for all arguments or one per argument.
 def _per_arg(spec, num_args, what):
     if isinstance(spec, (list, tuple)):
         if len(spec) != num_args:
@@ -1187,6 +1303,7 @@ def vmap(f, in_axes=0, out_axes=0, **kwargs):
         axes = _per_arg(in_axes, len(args), "in_axes")
         if builtins.any(axis not in (0, None) for axis in axes):
             raise NotImplementedError("vmap only supports in_axes of 0 or None")
+        # Flatten every argument, remembering which leaves are mapped and how to rebuild the trees.
         leaves, mapped, treedefs = [], [], []
         for arg, axis in zip(args, axes):
             arg_leaves, treedef = tree_flatten(arg)
@@ -1210,9 +1327,12 @@ def vmap(f, in_axes=0, out_axes=0, **kwargs):
         batch_ref = _first_traced(*leaves)
         if batch_ref is None and _graph is not None:
             batch_ref = _graph.batch_ref
+        # Case 1: vmap inside a trace. Merge the mapped axis into B (B -> B * batch_size), call f
+        # once on the folded values, then split the two axes apart again in the outputs.
         if _graph is not None and batch_ref is not None:
             new_leaves = list(leaves)
             for index in mapped_indices:
+                # (batch, *shape) per batch element -> (B * batch, *shape): the mapped axis joins B.
                 value = leaves[index]
                 if not isinstance(value, Traced):
                     value = _batch_const(np.asarray(value), batch_ref)
@@ -1230,6 +1350,8 @@ def vmap(f, in_axes=0, out_axes=0, **kwargs):
                 output = f(*rebuild(new_leaves))
             finally:
                 _graph.batch_ref = saved_batch_ref
+            # Split B * batch back into (B, batch). Outputs that do not depend on the inputs are
+            # broadcast along the mapped axis.
             output_leaves, output_treedef = tree_flatten(output)
             reshaped = []
             for value_out in output_leaves:
@@ -1282,6 +1404,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
     def prepare(args):
         num_args = len(args)
         static_indices = tuple(sorted(index % num_args for index in static if -num_args <= index < num_args))
+        # Static arguments are passed to f as they are; all others become ONNX inputs x0, x1, ...
         dynamic_args = tuple(arg for index, arg in enumerate(args) if index not in static_indices)
         leaves, treedef = tree_flatten(dynamic_args)
         specs, feeds = [], {}
@@ -1290,6 +1413,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
             dtype = _canonical_dtype(np_array.dtype)
             specs.append((np_array.shape, dtype))
             feeds[f"x{position}"] = np.ascontiguousarray(np_array.astype(dtype).reshape((1,) + np_array.shape))
+        # Everything that can change the recorded graph is part of the key. Array values are not.
         cache_key = (treedef, tuple(specs), tuple((index, args[index]) for index in static_indices))
         if cache_key not in cache:
             cache[cache_key] = _trace(f, args, static_indices, treedef, specs)
@@ -1297,6 +1421,8 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
 
     @functools.wraps(f)
     def wrapped(*args, **kwargs):
+        # Already inside a trace (the caller records these ops), keyword arguments, or nothing to
+        # trace: just call f directly.
         if _graph is not None or kwargs or not args or _first_traced(*tree_leaves(args)) is not None:
             return f(*args, **kwargs)
         (session, constant_outputs, output_treedef), feeds = prepare(args)
@@ -1312,6 +1438,8 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
     return wrapped
 
 
+# Record one call of func into a fresh graph, then build and load its model.
+# The graph being recorded is saved and restored, so tracing can nest.
 def _trace(func, args, static, treedef, specs):
     global _graph
     saved_graph, _graph = _graph, Graph()
@@ -1331,6 +1459,7 @@ def _trace(func, args, static, treedef, specs):
 
 # ---------------------------------------------------------------- jax.nn / jax.scipy.special
 
+# Implementations behind jax.nn and jax.scipy.special.
 def _sigmoid(x):
     return _unary("Sigmoid", x, float_only=True) if isinstance(x, Traced) else _as_constant(1 / (1 + np.exp(-np.asarray(x))))
 
@@ -1342,6 +1471,7 @@ def _erf(x):
     return _as_constant(np.vectorize(math.erf)(np.asarray(x, dtype=np.float64)))
 
 
+# x * log(y), defined as 0 where x == 0.
 def _xlogy(x, y):
     if _first_traced(x, y) is None:
         import scipy.special as sp
@@ -1379,23 +1509,28 @@ def _loop(n_iter, carries, body, while_cond=None):
     parent = _graph
     batch_ref = parent.batch_ref
     assert batch_ref is not None, "loop recorded outside a trace"
+    # Record the body once, into its own graph, with fresh placeholders for the loop inputs.
     body_graph = Graph(parent)
     body_graph.batch_ref = batch_ref
     iter_name, cond_name = body_graph.fresh("it"), body_graph.fresh("cond")
     _graph = body_graph
     try:
         body_carries = [Traced(body_graph.fresh("carry"), carry.shape, carry.dtype) for carry in carries]
+        # The ONNX iteration counter is an int64 without a batch axis: cast it and repeat it B times.
         iteration = Traced(_graph.op("Expand", [_graph.op("Cast", [_graph.op("Reshape", [iter_name, _graph.const([1], I64)])], to=_ONNX_TYPE[I32]),
                                 _graph.op("Shape", [batch_ref.name], start=0, end=1)]), (), I32)
         new_carries, step_outputs = body(iteration, body_carries)
         if len(new_carries) != len(body_carries):
             raise TypeError("the number of loop carries changed")
+        # A carry must keep its shape and dtype from one iteration to the next.
         next_carries = []
         for carry, new_carry in zip(body_carries, new_carries):
             new_carry = _to_traced(new_carry, batch_ref)
             if new_carry.shape != carry.shape:
                 raise TypeError(f"loop carry shape changed: {carry.shape} -> {new_carry.shape} (this is an error in JAX too)")
             next_carries.append(_cast(new_carry, carry.dtype))
+        # while: finished batch elements keep their old carry, and the loop continues as long as
+        # any element is still active. A counted loop passes its condition through unchanged.
         if while_cond is not None:
             active = while_cond(body_carries)
             next_carries = [where(active, new_carry, carry) for new_carry, carry in zip(next_carries, body_carries)]
@@ -1403,20 +1538,26 @@ def _loop(n_iter, carries, body, while_cond=None):
             cond_out = _any_scalar(next_active)
         else:
             cond_out = _graph.op("Identity", [cond_name])
+        # Identity nodes give every body output its own name.
         step_outputs = [_to_traced(step_output, batch_ref) for step_output in step_outputs]
         out_names = [_graph.op("Identity", [value.name]) for value in next_carries + step_outputs]
     finally:
         _graph = parent
+    # Turn the recorded body into an ONNX subgraph. A Loop body takes (iteration, condition,
+    # carries...) and returns (condition, carries..., per-iteration outputs...).
     value_info = lambda name, value: (name, _ONNX_TYPE[value.dtype], ["B", *value.shape])
     subgraph = _onnx.SubGraph(
         body_graph.nodes,
         [(iter_name, _onnx.INT64, []), (cond_name, _onnx.BOOL, [])] + [value_info(carry.name, carry) for carry in body_carries],
         [(cond_out, _onnx.BOOL, [])] + [value_info(output_name, value) for output_name, value in zip(out_names, next_carries + step_outputs)],
     )
+    # A while loop sets only the initial condition; a counted loop sets only the trip count.
+    # Unused Loop inputs are passed as empty names.
     if while_cond is not None:
         trip_count_input, cond_input = "", _any_scalar(while_cond(carries))
     else:
         trip_count_input, cond_input = _graph.const(np.array(n_iter, np.int64)), ""
+    # Append the Loop node itself: final carries first, then the stacked per-iteration outputs.
     results = [_graph.fresh() for _ in next_carries + step_outputs]
     _graph.nodes.append(("Loop", [trip_count_input, cond_input] + [carry.name for carry in carries], results, {"body": subgraph}))
     final = [Traced(result_name, carry.shape, carry.dtype) for result_name, carry in zip(results, carries)]
@@ -1440,6 +1581,7 @@ def _any_scalar(mask):
     return _graph.op("Greater", [reduced, _graph.const(np.int32(0))])
 
 
+# An Identity node whose output the autodiff pass is told to treat as constant.
 def _stop_gradient(value):
     if not isinstance(value, Traced):
         return value

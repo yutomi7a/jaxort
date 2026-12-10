@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("memo", reason="memo-lang is not installed")
 
+# A small Rational Speech Acts model (literal listener L0, speaker S1, listener L1).
 MODEL = '''
 from enum import IntEnum
 import jax
@@ -51,6 +52,7 @@ def L1[_u: U, _o: O](alpha):
 '''
 
 
+# The same three distributions computed directly in NumPy.
 def reference(alpha):
     meaning_matrix = np.array([[1, 1, 0], [0, 1, 1], [0, 0, 1]], dtype=float)
     L0 = meaning_matrix / meaning_matrix.sum(axis=1, keepdims=True)  # [u, o]
@@ -74,6 +76,7 @@ def models(installed, tmp_path):
         sys.modules.pop("rsa_model", None)
 
 
+# After install(), `import jax` returns jaxort.
 def test_memo_uses_jaxort(models, installed):
     import jax
 
@@ -88,6 +91,7 @@ def test_rsa(models, alpha):
     np.testing.assert_allclose(models.L1(alpha), L1, atol=1e-6)
 
 
+# vmap over the rationality parameter of a compiled model.
 def test_vmap_over_memo_model(models, installed):
     alphas = np.array([1.0, 2.0, 3.0], dtype=np.float32)
     got = installed.vmap(models.L1)(alphas)

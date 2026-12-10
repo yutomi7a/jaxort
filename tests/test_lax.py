@@ -16,6 +16,7 @@ KEY = np.asarray(real_random.PRNGKey(0))
 
 # name: (function taking np, lax, random and returning a function, arguments)
 CASES = {
+    # scan: single carry, pytree carry and outputs, reverse, no xs, vector carry.
     "scan_cumsum": (lambda xnp, lax_impl, random_impl: lambda values: lax_impl.scan(lambda carry, value: (carry + value, carry * value), 0.0, values), (SEQUENCE,)),
     "scan_pytree": (lambda xnp, lax_impl, random_impl: lambda factor, values: lax_impl.scan(
         lambda carry, value: ((carry[0] + value * factor, carry[1] * 2), {"y": carry[0], "z": value}), (factor, 1.0), values), (np.float32(0.5), SEQUENCE)),
@@ -23,14 +24,17 @@ CASES = {
     "scan_length": (lambda xnp, lax_impl, random_impl: lambda factor: lax_impl.scan(lambda carry, _: (carry * factor, carry), 1.0, None, length=4), (np.float32(1.5),)),
     "scan_vector_carry": (lambda xnp, lax_impl, random_impl: lambda vec: lax_impl.scan(lambda carry, value: (carry + value * vec, xnp.sum(carry)), xnp.zeros(3), SEQUENCE),
                           (np.arange(3, dtype=np.float32),)),
+    # Loops with constant bounds, a traced bound, and a data-dependent stop condition.
     "fori_loop": (lambda xnp, lax_impl, random_impl: lambda factor: lax_impl.fori_loop(0, 10, lambda index, vec: vec * factor + index, 1.0), (np.float32(0.9),)),
     "fori_loop_traced_bounds": (lambda xnp, lax_impl, random_impl: lambda bound: lax_impl.fori_loop(0, bound, lambda index, vec: vec + index, 0), (np.int32(7),)),
     "while_loop": (lambda xnp, lax_impl, random_impl: lambda factor: lax_impl.while_loop(lambda state: state[0] < 100.0, lambda state: (state[0] * factor, state[1] + 1), (1.0, 0)),
                    (np.float32(1.7),)),
+    # Branching with a traced predicate or index.
     "cond": (lambda xnp, lax_impl, random_impl: lambda value: lax_impl.cond(value > 0, lambda other: other * 2, lambda other: -other, value), (np.float32(-3.0),)),
     "cond_tuple": (lambda xnp, lax_impl, random_impl: lambda value: lax_impl.cond(value > 0, lambda other: (other * 2, other), lambda other: (-other, other + 1), value), (np.float32(3.0),)),
     "switch": (lambda xnp, lax_impl, random_impl: lambda index, value: lax_impl.switch(index, [lambda other: other, lambda other: other * 10, lambda other: -other], value),
                (np.int32(1), np.float32(2.0))),
+    # Mapping, random keys carried through loops, and a loop inside a loop.
     "map": (lambda xnp, lax_impl, random_impl: lambda values: lax_impl.map(lambda value: value ** 2 + 1, values), (SEQUENCE,)),
     "random_walk": (lambda xnp, lax_impl, random_impl: lambda key: lax_impl.scan(lambda carry, subkey: (carry + random_impl.normal(subkey), carry), 0.0, random_impl.split(key, 6)), (KEY,)),
     "fori_loop_key": (lambda xnp, lax_impl, random_impl: lambda key: lax_impl.fori_loop(
@@ -40,6 +44,7 @@ CASES = {
 }
 
 
+# Every case both under jit and eagerly.
 @pytest.mark.parametrize("jit", [True, False], ids=["jit", "eager"])
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_matches_jax(name, jit):
@@ -50,6 +55,7 @@ def test_matches_jax(name, jit):
     assert_tree_close(ours(*args), theirs(*args), tol=1e-5)
 
 
+# Control flow under vmap, where batch elements may take different paths.
 VMAP = {
     "scan": lambda xnp, lax_impl: lambda factor: lax_impl.scan(lambda carry, value: (carry * factor + value, carry), 0.0, SEQUENCE),
     "while_loop": lambda xnp, lax_impl: lambda factor: lax_impl.while_loop(lambda state: state < 10.0, lambda state: state * factor, 1.0),
@@ -63,6 +69,7 @@ def test_vmap(name):
     assert_tree_close(jaxort.vmap(VMAP[name](jnp, jaxort_lax))(values), jax.vmap(VMAP[name](real_jnp, real_lax))(values))
 
 
+# The graph must not be unrolled, and a second call must reuse it.
 def test_loop_is_one_onnx_node():
     func = jaxort.jit(lambda factor: jaxort_lax.fori_loop(0, 1000, lambda index, vec: vec * factor, 1.0))
     model = func.export_onnx(np.float32(1.0))

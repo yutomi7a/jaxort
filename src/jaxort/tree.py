@@ -1,4 +1,5 @@
 """Stand-in for `jax.tree` (`jax.tree.map` and friends)."""
+# Same functions as jax.tree_util, under the short jax.tree names.
 from ._tree import tree_all as all  # noqa: F401
 from ._tree import tree_flatten as flatten  # noqa: F401
 from ._tree import tree_leaves as leaves  # noqa: F401

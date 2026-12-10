@@ -6,10 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Command-line arguments: the wheel to install and the Python script to run.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [wheel, script] = process.argv.slice(2);
+// Forward Python's stdout and stderr to the Node.js process.
 const pyodide = await loadPyodide({ stdout: (text) => console.log(text), stderr: (text) => console.error(text) });
 await pyodide.loadPackage(["numpy", "micropip"], { messageCallback: () => {} });
+// Copy the wheel into Pyodide's in-memory file system.
 const name = path.basename(wheel);
 pyodide.FS.writeFile("/tmp/" + name, fs.readFileSync(wheel));
 // Copy every .py next to the script into /tmp (for models the script imports)
@@ -17,6 +20,7 @@ for (const fileName of fs.readdirSync(path.dirname(script))) {
   if (fileName.endsWith(".py")) pyodide.FS.writeFile("/tmp/" + fileName, fs.readFileSync(path.join(path.dirname(script), fileName)));
 }
 const moduleName = path.basename(script, ".py");
+// Load onnxruntime-web from node_modules instead of the CDN.
 pyodide.globals.set("ORT_URL", "file://" + path.join(here, "node_modules/onnxruntime-web/dist") + "/");
 await pyodide.runPythonAsync(`
 import micropip
@@ -27,6 +31,7 @@ await jaxort.init_web(ORT_URL)
 jaxort.install()
 `);
 // Model calls wait for onnxruntime-web via run_sync, so call through callPromising
+// Import the script as a module; the return value becomes the process exit code.
 const main = pyodide.runPython(`
 def _main():
     import sys, traceback
