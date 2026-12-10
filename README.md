@@ -109,7 +109,7 @@ open("f.onnx", "wb").write(f.export_onnx(np.float32(1.0)))
 ```sh
 uv venv && uv pip install -e ".[test]" marimo plotly
 pytest                                       # ONNX writer, comparisons with NumPy, memo models
-(cd tests/web && npm install) && pytest tests/test_pyodide.py   # Pyodide + onnxruntime-web (Node.js 22)
+(cd tests/web && pnpm install) && pytest tests/test_pyodide.py   # Pyodide + onnxruntime-web (Node.js 22)
 ```
 
 `tests/test_random.py`, `test_lax.py` and `test_grad.py` compare results against real JAX (installed only for tests).

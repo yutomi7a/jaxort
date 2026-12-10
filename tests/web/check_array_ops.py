@@ -1,0 +1,66 @@
+"""Script that runs the jnp operator functions and array operations in both Pyodide and plain Python so their outputs can be compared.
+
+onnxruntime-web may not implement every op and dtype that desktop onnxruntime does, so each function is run under jit and
+vmap (and grad / hessian where it is differentiable).
+"""
+import json
+import sys
+
+import jax
+import jax.numpy as jnp
+import numpy
+
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")
+
+floats = numpy.array([[0.5, -1.5, 2.0], [3.0, 0.25, -2.0]], numpy.float32)
+other = numpy.array([[1.5, 2.0, -0.5], [3.0, -4.0, 0.75]], numpy.float32)
+ints = numpy.array([[-7, -6, -1], [0, 5, 7]], numpy.int32)
+divisors = numpy.array([[2, -3, 4], [-5, -2, 7]], numpy.int32)
+keys = numpy.array([[1, 2, 1024], [3, 4, 5]], numpy.uint32)
+
+# name -> (function, input)
+cases = {}
+for name in ("add", "subtract", "multiply", "divide", "floor_divide", "mod", "pow", "equal", "not_equal", "less",
+             "less_equal", "greater", "greater_equal", "logical_and", "logical_or", "logical_xor"):
+    cases[name] = (lambda x, name=name: getattr(jnp, name)(x, other), floats)
+for name in ("floor_divide", "mod", "bitwise_and", "bitwise_or", "bitwise_xor"):
+    cases["int_" + name] = (lambda x, name=name: getattr(jnp, name)(x, divisors), ints)
+cases.update({
+    "unary": (lambda x: (jnp.invert(x), jnp.absolute(x), jnp.positive(x)), ints),
+    "shifts": (lambda x: (jnp.left_shift(x, numpy.uint32(3)), jnp.right_shift(x, numpy.uint32(1))), keys),
+    "classify": (lambda x: (jnp.isnan(jnp.log(x)), jnp.isinf(1 / (x - x)), jnp.isfinite(x)), floats),
+    "bool_where": (lambda x: jnp.where(x > 0, x > 1, x < -1), floats),
+    "prod": (lambda x: (jnp.prod(x), jnp.prod(x, axis=0)), floats),
+    "prod_int": (lambda x: jnp.prod(x, axis=1), ints),
+    "full": (lambda x: (jnp.full((2, 3), x[0]), jnp.full_like(x, 7), jnp.linspace(x[0], x[1], 4)), floats),
+    "rearrange": (lambda x: (jnp.ravel(x), jnp.flip(x), jnp.roll(x, 2), jnp.repeat(x, 2, axis=1), jnp.tile(x, (2, 2)),
+                             jnp.split(x, 3, axis=1)), floats),
+    "take": (lambda x: tuple(jnp.take(x, numpy.array([-4, 1, 3]), axis=1, mode=mode) for mode in ("fill", "clip", "wrap")), floats),
+    "take_traced": (lambda x: (jnp.take(x, jnp.argmax(x, axis=1), axis=1), jnp.roll(x, jnp.argmax(x))), floats),
+    "pad": (lambda x: (jnp.pad(x, 1, constant_values=3), jnp.pad(x, 1, mode="reflect")), floats),
+    "triangles": (lambda x: (jnp.diag(x), jnp.diag(x[0]), jnp.tril(x), jnp.triu(x, 1), jnp.diff(x, n=2)), floats),
+})
+differentiable = ("pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles")
+
+
+def loss(func, x):
+    # nan_to_num: take's default mode fills out-of-bounds positions with NaN
+    return sum(jnp.sum(jnp.nan_to_num(leaf) ** 2) for leaf in jax.tree_util.tree_leaves(func(x)))
+
+
+results = {}
+
+
+def record(name, tree):
+    for position, leaf in enumerate(jax.tree_util.tree_leaves(tree)):
+        results[f"{name}:{position}"] = numpy.asarray(leaf, dtype=float).round(5).tolist()
+
+
+for name, (func, value) in cases.items():
+    record(f"{name}:jit", jax.jit(func)(value))
+    record(f"{name}:vmap", jax.vmap(func)(numpy.stack([value, value[::-1]])))
+    if name in differentiable:
+        record(f"{name}:grad", jax.grad(lambda x, func=func: loss(func, x))(value))
+record("take:hessian", jax.hessian(lambda x: jnp.sum(jnp.take(x, numpy.array([0, 0, 2])) ** 3))(floats[0]))
+record("prod:hessian", jax.hessian(jnp.prod)(floats[0]))
+print(json.dumps(results))
