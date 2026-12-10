@@ -9,6 +9,7 @@ import jaxort.numpy as jnp
 from jaxort import _onnx
 
 
+# Known protobuf encodings, including a negative number.
 def test_varint():
     assert _onnx._varint(0) == b"\x00"
     assert _onnx._varint(1) == b"\x01"
@@ -16,6 +17,7 @@ def test_varint():
     assert _onnx._varint(-1) == b"\xff" * 9 + b"\x01"
 
 
+# Build the same model with our writer and with the official onnx helpers and compare them.
 def test_model_matches_onnx_helper():
     from onnx import TensorProto, helper, numpy_helper
 
@@ -52,6 +54,7 @@ def test_model_matches_onnx_helper():
         np.testing.assert_array_equal(onnx.numpy_helper.to_array(left), onnx.numpy_helper.to_array(right))
 
 
+# Constants of every dtype must survive the round trip.
 @pytest.mark.parametrize("dtype", ["float32", "int32", "int64", "bool"])
 def test_initializer_dtypes(dtype):
     array = (np.arange(5) % 2).astype(dtype)
@@ -60,6 +63,7 @@ def test_initializer_dtypes(dtype):
     np.testing.assert_array_equal(onnx.numpy_helper.to_array(tensor_proto), array)
 
 
+# A model recorded by jit passes the onnx checker and runs with a batch of 2.
 def test_traced_model_is_valid_onnx():
     func = jaxort.jit(lambda left, right: jnp.where(left > right, jnp.exp(left), jnp.log(right + 1)) * jnp.arange(4))
     data = func.export_onnx(np.float32(1.0), np.float32(2.0))

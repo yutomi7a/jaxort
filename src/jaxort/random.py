@@ -4,7 +4,7 @@ Produces the same random numbers as JAX (threefry2x32, with the counter layout u
 `jax_threefry_partitionable=True`) using only 32-bit unsigned integer additions, XORs and shifts.
 A traced key (inside `jit`) records ONNX uint32 ops; a concrete key is computed eagerly with NumPy.
 Either way the bit stream is identical to real JAX. The bits-to-float conversion also follows JAX,
-so `uniform` matches JAX exactly and `normal` etc. match up to ~1e-6 rounding differences.
+so `uniform` matches JAX exactly and `normal` etc. match up to ~2e-5 rounding differences.
 
 A key is a uint32 array of shape (2,). `key(seed)` returns the same thing as `PRNGKey(seed)`.
 """
@@ -75,6 +75,7 @@ def _threefry2x32(key0: U32Array, key1: U32Array, word0: U32Array, word1: U32Arr
     intended (uint32 arithmetic), so NumPy overflow warnings are silenced.
     """
     with np.errstate(over="ignore"):
+        # The key schedule is the two key words plus their parity word.
         key_schedule = [key0, key1, key0 ^ key1 ^ _KS_PARITY]
         # Initial key injection.
         word0 = word0 + key_schedule[0]
@@ -136,6 +137,7 @@ def PRNGKey(seed: int | Traced, impl: str | None = None) -> Key:
     if impl not in (None, "threefry2x32"):
         raise NotImplementedError("jaxort random only supports threefry2x32")
     if isinstance(seed, Traced):
+        # A traced seed is 32-bit, so the high word of the key is 0.
         low_word = _u32(seed)
         return core.stack([np.uint32(0), low_word])
     seed_value = np.asarray(seed)
@@ -153,6 +155,7 @@ def PRNGKey(seed: int | Traced, impl: str | None = None) -> Key:
 key = PRNGKey
 
 
+# Keys are plain uint32 arrays here, so wrapping and unwrapping are (almost) no-ops.
 def key_data(keys: Key) -> Key:
     return keys
 
@@ -198,6 +201,7 @@ def bits(key: Key, shape: ShapeLike = (), dtype=None) -> U32Array:
 # ---------------------------------------------------------------- continuous distributions
 
 
+# Convert to float32 (records a Cast for traced values).
 def _f32(value):
     if isinstance(value, Traced):
         return core._cast(value, F32)
@@ -218,6 +222,7 @@ def uniform(key: Key, shape: ShapeLike = (), dtype=None, minval=0.0, maxval=1.0)
     mantissa_bits = _bits32(key, out_shape) >> 9
     floats = core._cast(mantissa_bits, F32) if isinstance(mantissa_bits, Traced) else np.asarray(mantissa_bits).astype(np.float32)
     floats = floats * np.float32(2.0 ** -23)
+    # Scale into [minval, maxval); the maximum guards against rounding below minval.
     samples = core.maximum(minval, _fma(floats, maxval - minval, minval))
     return core.broadcast_to(samples, out_shape) if core.shape(samples) != out_shape else _out(samples)
 
@@ -226,11 +231,13 @@ def _fma(factor, multiplier, addend):
     """a * b + c rounded once (XLA fuses it into a multiply-add, so we match that)."""
     float64 = np.dtype("float64")
     if any(isinstance(value, Traced) for value in (factor, multiplier, addend)):
+        # Emulate the fused multiply-add: compute in float64 and round to float32 once.
         factor, multiplier, addend = (core._cast(value, float64) if isinstance(value, Traced) else np.asarray(value, float64) for value in (factor, multiplier, addend))
         return core._cast(factor * multiplier + addend, F32)
     return (np.asarray(factor, float64) * np.asarray(multiplier, float64) + np.asarray(addend, float64)).astype(np.float32)
 
 
+# Polynomial coefficients for the two ranges of w = -log(1 - x^2): central (w < 5) and tail.
 _ERFINV_LT5 = (2.81022636e-08, 3.43273939e-07, -3.5233877e-06, -4.39150654e-06, 0.00021858087,
                -0.00125372503, -0.00417768164, 0.246640727, 1.50140941)
 _ERFINV_GE5 = (-0.000200214257, 0.000100950558, 0.00134934322, -0.00367342844, 0.00573950773,
@@ -243,6 +250,7 @@ def _erfinv(value):
     log_term = -core.log1p(-value * value)
     is_central = log_term < float32(5.0)
     log_term = core.where(is_central, log_term - float32(2.5), core.sqrt(core.maximum(log_term, float32(0.0))) - float32(3.0))
+    # Evaluate both polynomials at once with Horner's method, selecting coefficients elementwise.
     poly = core.where(is_central, float32(_ERFINV_LT5[0]), float32(_ERFINV_GE5[0]))
     for central_coef, tail_coef in zip(_ERFINV_LT5[1:], _ERFINV_GE5[1:]):
         poly = core.where(is_central, float32(central_coef), float32(tail_coef)) + poly * log_term
@@ -252,6 +260,7 @@ def _erfinv(value):
 def normal(key, shape=(), dtype=None):
     """Standard normal. As in JAX, transforms a uniform sample on (-1, 1) with sqrt(2)*erfinv."""
     _check_float(dtype)
+    # The next float above -1, so that erfinv never sees -1 exactly.
     lower_bound = np.nextafter(np.float32(-1.0), np.float32(0.0))
     with np.errstate(all="ignore"):
         uniform_samples = uniform(key, shape, None, lower_bound, 1.0)
@@ -276,12 +285,14 @@ def truncated_normal(key, lower, upper, shape=None, dtype=None):
         return _out(core.clip(samples, clip_lower, clip_upper))
 
 
+# Inverse CDF of a uniform sample.
 def exponential(key, shape=(), dtype=None):
     _check_float(dtype)
     uniform_samples = uniform(key, shape)
     return _out(-core.log1p(-uniform_samples))
 
 
+# -log(-log(u)) with u in [tiny, 1) so that the logs stay finite.
 def gumbel(key, shape=(), dtype=None, mode=None):
     _check_float(dtype)
     if mode not in (None, "low"):
@@ -291,18 +302,21 @@ def gumbel(key, shape=(), dtype=None, mode=None):
     return _out(-core.log(-core.log(uniform_samples)))
 
 
+# Inverse CDF: sign(u) * log1p(-|u|) for u uniform on (-1, 1).
 def laplace(key, shape=(), dtype=None):
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, -1.0 + np.finfo(np.float32).epsneg, 1.0)
     return _out(core.sign(uniform_samples) * core.log1p(-core.abs(uniform_samples)))
 
 
+# Inverse CDF: logit of a uniform sample.
 def logistic(key, shape=(), dtype=None):
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, np.finfo(np.float32).tiny, 1.0)
     return _out(core.log(uniform_samples) - core.log1p(-uniform_samples))
 
 
+# Inverse CDF: tan(pi * (u - 0.5)).
 def cauchy(key, shape=(), dtype=None):
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, np.finfo(np.float32).eps, 1.0)
@@ -322,6 +336,7 @@ def multivariate_normal(key, mean, cov, shape=None, dtype=None, method="cholesky
     dim = mean_shape[-1]
     if shape is None:
         shape = np.broadcast_shapes(tuple(mean_shape[:-1]), cov.shape[:-2])
+    # mean + L z, where cov = L L^T and z is standard normal.
     cholesky_factor = np.linalg.cholesky(cov).astype(np.float32)
     standard_samples = normal(key, tuple(shape) + (dim,))
     # einsum('...ij,...j->...i', cholesky_factor, standard_samples)
@@ -331,11 +346,13 @@ def multivariate_normal(key, mean, cov, shape=None, dtype=None, method="cholesky
 # ---------------------------------------------------------------- discrete distributions
 
 
+# True with probability p.
 def bernoulli(key, p=0.5, shape=None):
     shape = _shape(shape) if shape is not None else tuple(core.shape(p))
     return _out(uniform(key, shape) < _f32(p))
 
 
+# +1 or -1 with equal probability.
 def rademacher(key, shape=(), dtype=None):
     coin_flips = core.array(bernoulli(key, 0.5, shape), dtype=np.int32)
     signs = 2 * coin_flips - 1
@@ -347,6 +364,8 @@ def categorical(key, logits, axis=-1, shape=None, replace=True, mode=None):
     if not replace:
         raise NotImplementedError("categorical does not yet support replace=False")
     logits_shape = tuple(core.shape(logits))
+    # Build the noise shape: the requested shape with the category axis inserted where `axis`
+    # is in logits, so that argmax over it leaves exactly `shape`.
     axis = axis % len(logits_shape)
     batch_shape = logits_shape[:axis] + logits_shape[axis + 1:]
     shape = batch_shape if shape is None else _shape(shape)
@@ -362,12 +381,15 @@ def randint(key, shape, minval, maxval, dtype=None):
     """Integers in [minval, maxval) (as in JAX, takes the remainder of 64 random bits)."""
     if dtype is not None and np.dtype(dtype).kind not in "iu":
         raise TypeError("the dtype of randint must be an integer type")
+    # JAX combines two 32-bit draws, as if reducing a 64-bit number modulo the span:
+    # (high * 2^32 + low) % span, with every step kept inside uint32.
     shape = _shape(shape)
     subkeys = split(key)
     key_high, key_low = subkeys[0], subkeys[1]
     high_bits, low_bits = _bits32(key_high, shape), _bits32(key_low, shape)
     minval = core.array(minval, dtype=np.int32) if isinstance(minval, Traced) else np.asarray(np.clip(minval, -2**31, 2**31 - 1), np.int32)
     maxval = core.array(maxval, dtype=np.int32) if isinstance(maxval, Traced) else np.asarray(np.clip(maxval, -2**31, 2**31 - 1), np.int32)
+    # multiplier ends up as 2^32 mod span. An empty range (maxval <= minval) returns minval.
     with np.errstate(over="ignore"):
         span = _u32(maxval - minval)
         span = core.where(maxval <= minval, np.uint32(1), span)
@@ -395,6 +417,7 @@ def choice(key, a, shape=(), replace=True, p=None, axis=0):
         population_size = int(population)
     else:
         population_size = core.shape(population)[axis]
+    # Without weights draw uniform indices; with weights use inverse-CDF sampling.
     if p is None:
         indices = randint(key, shape, 0, population_size)
     else:

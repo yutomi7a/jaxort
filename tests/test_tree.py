@@ -17,6 +17,7 @@ def test_flatten_roundtrip():
     assert tree_util.tree_map(lambda value, other: value + other, tree, tree) == treedef.unflatten([6, 8, 2, 4])
 
 
+# `calls` counts how often the Python function actually runs, that is, is traced.
 def test_jit_pytree_and_array_inputs():
     calls = []
 
@@ -34,6 +35,7 @@ def test_jit_pytree_and_array_inputs():
     assert len(calls) == 1  # changing array values does not trigger re-recording
 
 
+# A static argument is baked into the graph, which is re-recorded for each value.
 def test_static_argnums():
     jitted = jaxort.jit(lambda value, factor: value * factor, static_argnums=1)
     assert float(jitted(np.float32(2.0), 3)) == 6.0

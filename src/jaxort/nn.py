@@ -4,6 +4,7 @@ from ._trace import _logsumexp as logsumexp
 from ._trace import _sigmoid as sigmoid  # noqa: F401
 
 
+# Activation functions, built from jnp operations so that they are differentiable.
 def relu(x):
     return core.maximum(x, 0.0)
 
@@ -17,6 +18,7 @@ def log_sigmoid(x):
     return -softplus(-x)
 
 
+# x - logsumexp(x) is numerically stable; softmax is its exponential.
 def log_softmax(x, axis=-1):
     return x - logsumexp(x, axis=axis, keepdims=True)
 

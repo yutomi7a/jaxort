@@ -8,12 +8,14 @@ import jaxort.numpy as jnp
 
 jax = pytest.importorskip("jax")
 
+# Shared inputs: mixed signs, negative divisors (to check rounding) and non-finite values.
 FLOATS = np.array([[0.5, -1.5, 2.0], [3.0, 0.25, -2.0]], dtype=np.float32)
 OTHER = np.array([[1.5, 2.0, -0.5], [3.0, -4.0, 0.75]], dtype=np.float32)
 INTS = np.array([-7, -6, -1, 0, 5, 7], dtype=np.int32)
 DIVISORS = np.array([2, -3, 4, -5, -2, 7], dtype=np.int32)
 SPECIAL = np.array([np.nan, np.inf, -np.inf, 0.0], dtype=np.float32)
 
+# Functions taking two operands, tested by name.
 BINARY_FLOAT = ["add", "subtract", "multiply", "divide", "true_divide", "floor_divide", "mod", "remainder", "equal",
                 "not_equal", "less", "less_equal", "greater", "greater_equal", "logical_and", "logical_or", "logical_xor"]
 BINARY_INT = BINARY_FLOAT + ["bitwise_and", "bitwise_or", "bitwise_xor"]
@@ -52,12 +54,14 @@ def check(name_or_func, value):
     """Compare concrete, jit and vmap results with JAX."""
     func = name_or_func
     values = np.stack([value, value[::-1]])
+    # The reference is concrete JAX. The two-element batch for vmap differs per element.
     expected = func(jax.numpy, value)
     assert_tree_close(func(jnp, value), expected)
     assert_tree_close(jaxort.jit(lambda x: func(jnp, x))(value), expected)
     assert_tree_close(jaxort.vmap(lambda x: func(jnp, x))(values), jax.vmap(lambda x: func(jax.numpy, x))(values))
 
 
+# Array against array, and Python scalar against array (weak typing).
 @pytest.mark.parametrize("name", BINARY_FLOAT)
 def test_binary_float(name):
     check(lambda np_, x: getattr(np_, name)(x, OTHER), FLOATS)
@@ -69,15 +73,18 @@ def test_binary_int(name):
     check(lambda np_, x: getattr(np_, name)(x, DIVISORS), INTS)
 
 
+# Integer // must round toward negative infinity, not truncate like ONNX Div.
 def test_floor_divide_operator_rounds_down():
     got = jaxort.jit(lambda x: (x // DIVISORS, x // -2, 7 // (x * 2 + 1)))(INTS)
     assert_tree_close(got, (INTS // DIVISORS, INTS // -2, 7 // (INTS * 2 + 1)), exact=True)
 
 
+# where() with boolean branches, which needs a workaround in onnxruntime.
 def test_bool_where():
     check(lambda np_, x: np_.where(x > 0, x > 1, x < -1), FLOATS)
 
 
+# Shifts are only supported on uint32.
 def test_shifts():
     keys = np.array([1, 2, 1024], dtype=np.uint32)
     check(lambda np_, x: (np_.left_shift(x, np.uint32(3)), np_.right_shift(x, np.uint32(1))), keys)
@@ -88,6 +95,7 @@ def test_array_op(name):
     check(*CASES[name])
 
 
+# take and roll with indices that are themselves arguments, so they differ per batch element.
 def test_traced_indices_and_shift():
     func = lambda np_, x, index: (np_.take(x, index, axis=1), np_.take(x, index), np_.take(FLOATS, index, axis=1),
                                   np_.roll(x, index[0], axis=1), np_.roll(x, index[1]))
@@ -99,6 +107,7 @@ def test_traced_indices_and_shift():
                       jax.vmap(lambda x, i: func(jax.numpy, x, i))(values, indices))
 
 
+# Differentiable cases: reuse those above and add operator and traced-index variants.
 GRAD_CASES = {
     name: CASES[name][0]
     for name in ("pow", "prod", "full", "linspace", "ravel", "flip", "roll", "repeat", "tile", "split", "take",
@@ -127,6 +136,7 @@ def test_grad(name):
     assert_tree_close(jaxort.grad(lambda x: scalar_loss(jnp, func, x))(FLOATS), expected, tol=1e-4)
 
 
+# The gradient of prod must be right with zero, one and two zeros in the input.
 @pytest.mark.parametrize("zeros", [0, 1, 2])
 def test_prod_grad_and_hessian_with_zeros(zeros):
     value = np.array([2.0, 3.0, 4.0, 5.0], dtype=np.float32)
@@ -136,6 +146,7 @@ def test_prod_grad_and_hessian_with_zeros(zeros):
         assert_tree_close(jaxort.hessian(jnp.prod)(value), jax.hessian(jax.numpy.prod)(value))
 
 
+# Repeated indices: gradients must accumulate, also at second order.
 def test_take_hessian():
     func = lambda np_, x: np_.sum(np_.take(x, np.array([0, 0, 2])) ** 3)
     value = FLOATS[0]

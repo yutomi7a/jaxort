@@ -68,6 +68,7 @@ def _(mo):
 
 @app.cell
 def _():
+    # Imports shared by all cells (marimo passes the returned names to the cells that use them).
     import collections
     from importlib import metadata
 
@@ -125,6 +126,7 @@ def _(mo):
 
 @app.cell
 def _(jax, jnp, np):
+    # A jaxpr shows what jax2onnx receives as its input.
     sample_vector = np.linspace(-1, 1, 5, dtype=np.float32)
     jax.make_jaxpr(lambda values: jnp.exp(values).sum())(sample_vector)
     return (sample_vector,)
@@ -160,6 +162,7 @@ def _(mo):
 
 @app.cell
 def _(jax, jaxort, jnp, np, jaxort_np, pd):
+    # Run a small function under jit and record the type and repr of each intermediate value.
     def _probe(name, array_module, jit):
         seen = []
 
@@ -194,6 +197,7 @@ def _(mo):
 
 @app.cell
 def _(jax, jaxort, jnp, onnx, jaxort_np, pd, to_onnx, sample_vector):
+    # List the name and shape of every model input and output; a symbolic dimension keeps its name.
     def io_shapes(model):
         rows = []
         for kind, value_infos in [("input", model.graph.input), ("output", model.graph.output)]:
@@ -226,6 +230,7 @@ def _(mo):
 
 @app.cell
 def _(jaxort, np, onnx, jaxort_np, pd):
+    # Compare STATS before and after three calls to see when jaxort traces again.
     _before = dict(jaxort.STATS)
     _sum_exp = jaxort.jit(lambda values: jaxort_np.exp(values).sum())
     _result1 = _sum_exp(np.array([0.0, 1.0], np.float32))   # 1st call: trace and run
@@ -270,6 +275,7 @@ def _(mo):
 
 @app.cell
 def _(jax, jaxort, jnp, lax, np, jaxort_np):
+    # Inputs and function pairs used by the comparison cells below.
     input_vector = np.linspace(-1, 1, 5, dtype=np.float32)
     input_matrix = np.linspace(-1, 1, 12, dtype=np.float32).reshape(4, 3)
     key0 = np.asarray(jax.random.key_data(jax.random.PRNGKey(0)))
@@ -313,10 +319,12 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
                 for subgraph in subgraphs:
                     yield from walk(subgraph, f"{where} › {node.op_type}.{attribute.name}")
 
+    # Run a model on onnxruntime, feeding the arguments in input order.
     def run_onnx(model_bytes, args):
         inference_session = ort.InferenceSession(model_bytes)
         return inference_session.run(None, {info.name: arg for info, arg in zip(inference_session.get_inputs(), args)})[0]
 
+    # For one case: the JAX reference, then each tool's model, size, result or error.
     def compare(name):
         jax_func, jaxort_func, args, opset = cases[name]
         outcome = {"ref": np.asarray(jax.jit(jax_func)(*args))}
@@ -339,6 +347,7 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
 
     results = {name: compare(name) for name in cases}
 
+    # Number of nodes of each op type, including subgraphs.
     def op_counts(model):
         return collections.Counter(node.op_type for _, node in walk(model.graph))
 
@@ -347,6 +356,7 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
 
 @app.cell
 def _(mo, np, op_counts, pd, results):
+    # One line of the summary table.
     def _row(name, impl, outcome, expected):
         if outcome["error"]:
             return {"Function": name, "Implementation": impl, "Nodes": None, "Ops": "(export failed)",
@@ -376,6 +386,7 @@ def _(mo):
 
 @app.cell
 def _(alt, cases, summary):
+    # Grouped bar chart of node counts per function.
     alt.Chart(summary.dropna(subset=["Nodes"])).mark_bar().encode(
         y=alt.Y("Function:N", sort=list(cases), title=None),
         yOffset=alt.YOffset("Implementation:N"),
@@ -388,6 +399,7 @@ def _(alt, cases, summary):
 
 @app.cell(hide_code=True)
 def _(cases, mo):
+    # Dropdown that selects which case the next cell shows.
     case_picker = mo.ui.dropdown(options=list(cases), value="grad", label="Function whose nodes to list")
     mo.md(f"""
     ### Node lists side by side
@@ -399,6 +411,7 @@ def _(cases, mo):
 
 @app.cell
 def _(case_picker, mo, np, pd, results, walk):
+    # The nodes of one model as a table, or the export error.
     def node_table(outcome):
         if outcome["error"]:
             return mo.callout(mo.md(f"Export failed.\n\n`{outcome['error'][:400]}`"), kind="danger")
@@ -465,6 +478,7 @@ def _(mo):
 
 @app.cell
 def _(jax, jaxort, sample_count, np, ort, seed, to_onnx):
+    # Draw the same samples from the same key with JAX, jax2onnx and jaxort.
     _count = sample_count.value
     key = np.asarray(jax.random.key_data(jax.random.PRNGKey(seed.value)))
     _key_spec = [jax.ShapeDtypeStruct((2,), np.uint32)]
@@ -480,6 +494,7 @@ def _(jax, jaxort, sample_count, np, ort, seed, to_onnx):
 
 @app.cell
 def _(alt, mo, normal_j2o, normal_jax, normal_jaxort, np, pd):
+    # Scatter plots against the JAX values: a correct implementation lies on the diagonal.
     _samples_frame = pd.concat([
         pd.DataFrame({"JAX value": normal_jax, "Implementation value": normal_jaxort, "Implementation": "jaxort"}),
         pd.DataFrame({"JAX value": normal_jax, "Implementation value": normal_j2o, "Implementation": "jax2onnx"}),
@@ -518,6 +533,7 @@ def _(mo):
 
 @app.cell
 def _(j2o_random_ops, jax, jaxort, mo, np, ort, pd, to_onnx):
+    # Call one exported model with key0, key0, key1 and show the three implementations.
     _key_spec = [jax.ShapeDtypeStruct((2,), np.uint32)]
     _model = to_onnx(lambda key_words: jax.random.normal(jax.random.wrap_key_data(key_words), (4,)), _key_spec, opset=21)
     _inference_session = ort.InferenceSession(_model.SerializeToString())
@@ -551,6 +567,7 @@ def _(mo):
 
 @app.cell
 def _(jax, jnp, lax, np, ort, pd, to_onnx):
+    # Hand-written threefry2x32, exported with jax2onnx and compared with jax.random.
     _ROT = ((13, 15, 26, 6), (17, 29, 16, 24))
 
     def _rotate_left(word, distance):

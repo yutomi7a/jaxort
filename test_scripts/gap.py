@@ -12,15 +12,18 @@ import numpy as np
 
 import jaxort
 
+# Submodules to compare, as suffixes of "jax" / "jaxort".
 MODULES = ["", ".numpy", ".numpy.linalg", ".numpy.fft", ".lax", ".random", ".nn", ".nn.initializers",
            ".scipy.special", ".scipy.stats", ".scipy.stats.norm", ".scipy.linalg", ".tree", ".tree_util", ".typing"]
 
 
+# __all__ if the module defines it, otherwise every public attribute that is callable.
 def public_callables(module):
     names = getattr(module, "__all__", None) or dir(module)
     return {name for name in names if not name.startswith("_") and callable(getattr(module, name, None))}
 
 
+# Print how many of JAX's names jaxort defines, followed by the missing ones.
 def report_module(suffix):
     wanted = public_callables(importlib.import_module("jax" + suffix))
     try:
@@ -34,6 +37,7 @@ def report_module(suffix):
     print(" ".join(sorted(wanted - defined)))
 
 
+# The same for array methods and attributes.
 def report_array_methods():
     names = sorted(name for name in dir(jax.Array) if not name.startswith("_"))
 

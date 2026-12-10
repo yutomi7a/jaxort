@@ -2,6 +2,8 @@
 import numpy as np
 
 
+# Compare two pytrees leaf by leaf: shapes must be equal, and values equal (exact=True) or
+# within `tol`, used as both the relative and the absolute tolerance.
 def assert_tree_close(got, expected, tol=1e-5, exact=False):
     import jax
 

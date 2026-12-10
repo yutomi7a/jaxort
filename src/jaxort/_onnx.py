@@ -31,6 +31,7 @@ _A_FLOAT, _A_INT, _A_STRING, _A_GRAPH, _A_FLOATS, _A_INTS = 1, 2, 3, 5, 6, 7
 # ---------------------------------------------------------------- protobuf encoding
 
 
+# Protobuf base-128 integer: 7 bits per byte, low bits first; the high bit means "more follows".
 def _varint(value):
     value &= (1 << 64) - 1  # negative int64 values are 10 bytes in two's complement
     encoded = bytearray()
@@ -44,10 +45,12 @@ def _varint(value):
             return bytes(encoded)
 
 
+# Field tag = field number and wire type (0 varint, 2 length-delimited, 5 fixed 32-bit).
 def _key(field, wire_type):
     return _varint((field << 3) | wire_type)
 
 
+# Encoders for one field each: integer, bytes / string / sub-message, and float.
 def _int(field, value):
     return _key(field, 0) + _varint(int(value))
 
@@ -69,6 +72,7 @@ def tensor(name, array):
     """TensorProto (a constant). Values go into raw_data in little-endian order."""
     array = np.array(array, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
     onnx_type = DTYPE_TO_ONNX[array.dtype]
+    # TensorProto fields: 1 dims, 2 data_type, 8 name, 9 raw_data.
     message = b"".join(_int(1, size) for size in array.shape)
     message += _int(2, onnx_type) + _bytes(8, name)
     message += _bytes(9, array.astype(array.dtype.newbyteorder("<"), copy=False).tobytes())
@@ -82,6 +86,8 @@ class SubGraph:
         self.nodes, self.inputs, self.outputs, self.name = nodes, inputs, outputs, name
 
 
+# AttributeProto fields: 1 name, 2 f, 3 i, 4 s, 6 g, 7 floats, 8 ints, 20 type.
+# The attribute type is chosen from the Python type of the value.
 def _attribute(name, value):
     message = _bytes(1, name)
     if isinstance(value, SubGraph):
@@ -100,6 +106,7 @@ def _attribute(name, value):
     raise TypeError(f"cannot serialize value {value!r} of ONNX attribute {name}")
 
 
+# NodeProto fields: 1 input, 2 output, 4 op_type, 5 attribute (sorted for stable bytes).
 def node(op_type, inputs, outputs, attrs=None):
     message = b"".join(_bytes(1, input_name) for input_name in inputs)
     message += b"".join(_bytes(2, output_name) for output_name in outputs)
@@ -112,6 +119,7 @@ def node(op_type, inputs, outputs, attrs=None):
 def value_info(name, elem_type, dims):
     """ValueInfoProto. Each element of dims is an int (a size) or a str (a symbolic size such as "B")."""
     shape = b""
+    # Dimension: field 1 is a fixed size (dim_value), field 2 a symbolic name (dim_param).
     for size in dims:
         dimension = _bytes(2, size) if isinstance(size, str) else _int(1, size)
         shape += _bytes(1, dimension)
@@ -121,6 +129,7 @@ def value_info(name, elem_type, dims):
 
 def graph(nodes, initializers, inputs, outputs, name="jaxort"):
     """Bytes of a GraphProto."""
+    # GraphProto fields: 1 node, 2 name, 5 initializer, 11 input, 12 output.
     message = b"".join(_bytes(1, node(*item)) for item in nodes)
     message += _bytes(2, name)
     message += b"".join(_bytes(5, tensor(item, array)) for item, array in initializers)
@@ -136,6 +145,8 @@ def model(nodes, initializers, inputs, outputs, name="jaxort"):
     inputs / outputs: [(name, elem_type, dims)]. Attribute values may also be a SubGraph (body of a Loop / If).
     """
     graph_bytes = graph(nodes, initializers, inputs, outputs, name)
+    # ModelProto fields: 1 ir_version, 2 producer_name, 7 graph, 8 opset_import.
+    # The empty domain name means the default ONNX operator set.
     opset = _bytes(1, "") + _int(2, OPSET)
     return (
         _int(1, IR_VERSION)

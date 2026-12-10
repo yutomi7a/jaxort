@@ -29,6 +29,7 @@ def _auto_jit(func, *args):
     return core.jit(func)(*args)
 
 
+# A loop whose state has no array leaves has nothing to feed to a model.
 def _has_leaves(*trees):
     return any(len(tree_leaves(tree)) for tree in trees)
 
@@ -38,6 +39,7 @@ def _has_leaves(*trees):
 
 def scan(f, init, xs=None, length=None, reverse=False, unroll=1, _split_transpose=False):
     """Repeat `carry, y = f(carry, x)` along the leading axis of xs; return (final carry, stacked ys)."""
+    # Determine the number of iterations and check that all xs agree.
     xs_leaves, xs_treedef = tree_flatten(xs)
     if length is None:
         if not xs_leaves:
@@ -48,6 +50,8 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1, _split_transpos
         if int(core.shape(step_input)[0]) != length:
             raise ValueError("scan: leading axis lengths of xs differ")
 
+    # Outside a trace: compile the whole loop. Without any array inputs, or without a batch
+    # reference, simply run it in Python.
     if core._graph is None:
         if _has_leaves(init, xs):
             return _auto_jit(lambda carry_in, xs_in: scan(f, carry_in, xs_in, length, reverse), init, xs)
@@ -56,12 +60,14 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1, _split_transpos
     if batch_ref is None:
         return _scan_python(f, init, xs, length, reverse)
 
+    # Inside a trace: record f once as the body of an ONNX Loop.
     init_leaves, carry_treedef = tree_flatten(init)
     carries = [
         core._to_traced(core._as_constant(leaf) if not isinstance(leaf, Traced) else leaf, batch_ref) for leaf in init_leaves
     ]
     ys_treedefs = []
 
+    # Pick this iteration's slice of xs, call f, and flatten what it returns.
     def body(iteration, carries_in):
         index = (length - 1 - iteration) if reverse else iteration
         step_input = xs_treedef.unflatten([_index(sequence, index) for sequence in xs_leaves])
@@ -73,6 +79,7 @@ def scan(f, init, xs=None, length=None, reverse=False, unroll=1, _split_transpos
         ys_treedefs.append(y_treedef)
         return new_carries, y_leaves
 
+    # With reverse=True the outputs come out last-first, so flip them back into xs order.
     final, step_outputs = core._loop(length, carries, body)
     if reverse:
         step_outputs = [stacked_y[::-1] for stacked_y in step_outputs]
@@ -86,6 +93,7 @@ def _index(sequence, index):
     return core._as_constant(sequence)[index]
 
 
+# Plain Python version of scan, used when no loop needs to be recorded.
 def _scan_python(f, init, xs, length, reverse):
     carry, step_outputs = init, []
     order = range(length - 1, -1, -1) if reverse else range(length)
@@ -113,6 +121,7 @@ def map(f, xs):
 
 def fori_loop(lower, upper, body_fun, init_val, unroll=None):
     """Repeat `val = body_fun(i, val)` for i = lower, ..., upper-1."""
+    # Concrete bounds give a fixed trip count, which keeps the loop differentiable.
     concrete = not isinstance(lower, Traced) and not isinstance(upper, Traced)
     if concrete:
         start, stop = int(lower), int(upper)
@@ -135,6 +144,7 @@ def fori_loop(lower, upper, body_fun, init_val, unroll=None):
         leaves, treedef = tree_flatten(init_val)
         carries = [core._to_traced(leaf, batch_ref) for leaf in leaves]
 
+        # The loop counter starts at 0, so add the lower bound.
         def body(iteration, carries_in):
             new_leaves, new_treedef = tree_flatten(body_fun(iteration + start, treedef.unflatten(carries_in)))
             if new_treedef != treedef:
@@ -157,6 +167,7 @@ def fori_loop(lower, upper, body_fun, init_val, unroll=None):
     return while_loop(cond_fun, while_body, (lower, upper, init_val))[2]
 
 
+# The builtin max, saved because this module defines its own `max` further down.
 builtins_max = max
 
 
@@ -178,6 +189,7 @@ def while_loop(cond_fun, body_fun, init_val):
     leaves, treedef = tree_flatten(init_val)
     carries = [core._to_traced(leaf, batch_ref) for leaf in leaves]
 
+    # The loop condition must be a boolean traced value.
     def cond(carries_in):
         result = cond_fun(treedef.unflatten(carries_in))
         return core._to_traced(core.array(result, dtype=bool) if not isinstance(result, Traced) else result, batch_ref)
@@ -195,6 +207,7 @@ def while_loop(cond_fun, body_fun, init_val):
 # ---------------------------------------------------------------- cond / switch / select
 
 
+# Leafwise `where` over two results with the same structure.
 def _select_trees(pred, on_true, on_false):
     true_leaves, true_treedef = tree_flatten(on_true)
     false_leaves, false_treedef = tree_flatten(on_false)
@@ -209,6 +222,7 @@ def cond(pred, true_fun, false_fun, *operands, operand=None):
         operands = (operand,)
     if not isinstance(pred, Traced):
         return true_fun(*operands) if bool(np.asarray(pred)) else false_fun(*operands)
+    # A numeric predicate counts as true when it is non-zero.
     predicate = pred if pred.dtype == core.BOOL else pred != 0
     return _select_trees(predicate, true_fun(*operands), false_fun(*operands))
 
@@ -220,6 +234,8 @@ def switch(index, branches, *operands, operand=None):
     num_branches = len(branches)
     if not isinstance(index, Traced):
         return branches[int(np.clip(int(np.asarray(index)), 0, num_branches - 1))](*operands)
+    # Start from the last branch and wrap one select per earlier branch around it.
+    # Every branch is evaluated.
     clamped = core.clip(core.array(index, dtype=np.int32), 0, num_branches - 1)
     result = branches[num_branches - 1](*operands)
     for branch in range(num_branches - 2, -1, -1):
@@ -238,11 +254,13 @@ def stop_gradient(x):
 
 # ---------------------------------------------------------------- elementwise ops and others
 
+# jax.lax names that are thin aliases of operators and jnp functions.
 add = lambda x, y: x + y
 sub = lambda x, y: x - y
 mul = lambda x, y: x * y
-div = lambda x, y: x / y
-rem = lambda x, y: x % y
+# div and rem are not `/` and `%`: on integers they truncate toward zero.
+div = lambda x, y: core._lax_division(x, y, remainder=False)
+rem = lambda x, y: core._lax_division(x, y, remainder=True)
 neg = core.negative
 exp, log, log1p, expm1, sqrt, tanh = core.exp, core.log, core.log1p, core.expm1, core.sqrt, core.tanh
 sin, cos, abs, sign, floor, ceil, round = core.sin, core.cos, core.abs, core.sign, core.floor, core.ceil, core.round
@@ -269,6 +287,7 @@ dot = core.dot
 cumsum = lambda x, axis=0, reverse=False: _cumsum(x, axis, reverse)
 
 
+# The reversed cumulative sum is total - cumsum + x.
 def _cumsum(value, axis, reverse):
     if not reverse:
         return core.cumsum(value, axis)
@@ -279,6 +298,7 @@ def rsqrt(x):
     return 1.0 / core.sqrt(x)
 
 
+# Repeated multiplication; `y` must be a concrete non-negative integer.
 def integer_pow(x, y):
     result = None
     for _ in range(int(y)):
@@ -294,6 +314,7 @@ def convert_element_type(x, new_dtype):
     return core.array(x, dtype=new_dtype)
 
 
+# Constant constructors (computed with NumPy, so they cannot take traced values).
 def full(shape, fill_value, dtype=None):
     return core._as_constant(np.full(shape, fill_value, dtype=dtype or np.asarray(fill_value).dtype))
 
@@ -307,6 +328,7 @@ def iota(dtype, size):
     return core._as_constant(np.arange(size, dtype=dtype))
 
 
+# Adds new leading dimensions of the given sizes.
 def broadcast(x, sizes):
     return core.broadcast_to(x, tuple(sizes) + tuple(core.shape(x)))
 
