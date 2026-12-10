@@ -16,24 +16,24 @@
 # jaxort = { path = "jaxort-0.3.1-py3-none-any.whl" }
 # ///
 #
-# jaxort と jax2onnx をくらべる
+# Comparing jaxort with jax2onnx
 #
-# 同じ小さな関数（exp/sum、grad、vmap、ループ、cond、ループの微分、乱数）を
-#   - 本物の JAX
-#   - jax2onnx 0.19.1（JAX の jaxpr を ONNX に変換する）
-#   - jaxort 0.3.1（JAX を使わずに Python の実行を記録して ONNX にし、onnxruntime で実行する）
-# で計算し、ONNX のノード一覧と数値結果を並べる。
+# The same small functions (exp/sum, grad, vmap, loop, cond, grad through a loop, random numbers) are computed with
+#   - real JAX
+#   - jax2onnx 0.19.1 (converts a JAX jaxpr to ONNX)
+#   - jaxort 0.3.1 (records the Python execution as ONNX without using JAX, and runs it on onnxruntime)
+# and the ONNX node lists and numerical results are shown side by side.
 #
-# wheel は git で管理していないので、先にプロジェクトのルートで作る:
+# The wheel is not tracked by git, so build it first from the project root:
 #   uv build --wheel --out-dir test_scripts
 #
-# 実行方法（このファイルと jaxort-0.3.1-py3-none-any.whl を同じフォルダに置く）:
+# How to run (with this file and jaxort-0.3.1-py3-none-any.whl in the same folder):
 #   uvx marimo edit --sandbox compare_jaxort_jax2onnx.py
-# または
+# or
 #   uv run -p 3.14 --with marimo --with numpy --with pandas --with altair --with jax --with jax2onnx==0.19.1 \
 #     --with onnx --with onnxruntime --with ./jaxort-0.3.1-py3-none-any.whl marimo edit compare_jaxort_jax2onnx.py
 #
-# 本物の JAX が必要なので、ブラウザ（WASM 版）では動かない。
+# It needs real JAX, so it does not run in the browser (WASM).
 
 import marimo
 
@@ -41,51 +41,30 @@ __generated_with = "0.26.0"
 app = marimo.App(width="medium")
 
 
-@app.cell
-def _(j2o_random_ops, jax, jaxort, mo, np, ort, pd, to_onnx):
-    _key_spec = [jax.ShapeDtypeStruct((2,), np.uint32)]
-    _model = to_onnx(lambda key_words: jax.random.normal(jax.random.wrap_key_data(key_words), (4,)), _key_spec, opset=21)
-    _inference_session = ort.InferenceSession(_model.SerializeToString())
-    _jaxort_normal = jaxort.jit(lambda key_words: jaxort.random.normal(key_words, (4,)))
-    _key0 = np.asarray(jax.random.key_data(jax.random.PRNGKey(0)))
-    _key1 = np.asarray(jax.random.key_data(jax.random.PRNGKey(1)))
-    _format = lambda values: np.array2string(np.asarray(values), precision=4)
-    _rows = []
-    for _label, _key in [("1回目 key0", _key0), ("2回目 key0", _key0), ("3回目 key1", _key1)]:
-        _rows.append({"呼び出し": _label,
-                      "jax2onnx (ONNX)": _format(_inference_session.run(None, {_inference_session.get_inputs()[0].name: _key})[0]),
-                      "本物の JAX": _format(jax.random.normal(jax.random.wrap_key_data(_key), (4,))),
-                      "jaxort": _format(_jaxort_normal(_key))})
-    mo.vstack([
-        mo.md(f"jax2onnx が書き出した演算: `{', '.join(j2o_random_ops)}`（key の入力はどこにもつながっていません）"),
-        pd.DataFrame(_rows),
-    ])
-
-
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    # jaxort と jax2onnx をくらべる
+    # Comparing jaxort with jax2onnx
 
-    どちらも「JAX のコードを ONNX にする」道具ですが、やっていることはまったく違います。
+    Both are tools that "turn JAX code into ONNX", but they work in completely different ways.
 
     | | **jax2onnx** | **jaxort** |
     |---|---|---|
-    | ひとことで | 本物の JAX を使って ONNX ファイルを**書き出す変換器** | JAX がない環境で JAX の**ふりをして**、その場で ONNX を作って**実行するランタイム** |
-    | 入口 | `jax.make_jaxpr` で作った jaxpr | Python の実行そのもの（`jnp.exp` などを自前の関数に差し替える） |
-    | JAX 本体 | 必要（ブラウザでは動かない） | 不要（Pyodide で動く） |
-    | ONNX の組み立て | `onnx` パッケージ | protobuf を手書き（`_onnx.py`） |
-    | 実行 | しない（ファイルを渡して終わり） | onnxruntime / onnxruntime-web で実行して NumPy で返す |
+    | In one line | A **converter** that uses real JAX to **export** an ONNX file | A **runtime** that **stands in for** JAX where it is unavailable, building ONNX on the spot and **running** it |
+    | Input | A jaxpr made by `jax.make_jaxpr` | The Python execution itself (`jnp.exp` and others are replaced by its own functions) |
+    | JAX itself | Required (does not run in the browser) | Not needed (runs in Pyodide) |
+    | Building ONNX | The `onnx` package | Hand-written protobuf (`_onnx.py`) |
+    | Execution | None (it hands over a file) | Runs on onnxruntime / onnxruntime-web and returns NumPy |
 
-    このノートブックでは、同じ小さな関数を **本物の JAX・jax2onnx・jaxort** の3つで計算して、
-    ONNX のノード一覧と数値結果を見比べます。章立ては次のとおりです。
+    This notebook computes the same small functions with **real JAX, jax2onnx and jaxort**,
+    and compares the ONNX node lists and numerical results. The sections are:
 
-    1. 入口の違い（jaxpr と、jaxort が記録する値）
-    2. トレースの仕組み（`Traced` と `ConstArray`、バッチ軸 B）
-    3. 書き出しと実行
-    4. 同じ関数での比較（ノード一覧・数値）
-    5. 乱数（jax2onnx の issue #11 と jaxort の threefry）
-    6. まとめ
+    1. The difference in input (a jaxpr versus the values jaxort records)
+    2. How tracing works (`Traced`, `ConstArray` and the batch axis B)
+    3. Export and execution
+    4. Comparison on the same functions (node lists and numbers)
+    5. Random numbers (jax2onnx issue #11 and jaxort's threefry)
+    6. Summary
     """)
 
 
@@ -106,9 +85,9 @@ def _():
     from jax2onnx import to_onnx
 
     import jaxort
-    import jaxort.numpy as jaxort_np  # jaxort 版の jax.numpy（本物の jnp と区別するため jaxort_np と呼ぶ）
+    import jaxort.numpy as jaxort_np  # jaxort's jax.numpy (named jaxort_np to tell it apart from the real jnp)
 
-    ort.set_default_logger_severity(3)  # onnxruntime の警告ログ（使われない初期値の削除など）を出さない
+    ort.set_default_logger_severity(3)  # silence onnxruntime warnings (such as removal of unused initializers)
     return (
         alt,
         collections,
@@ -130,7 +109,7 @@ def _():
 @app.cell(hide_code=True)
 def _(jax, metadata, mo, onnx, ort):
     mo.md(f"""
-    使っているバージョン: JAX {jax.__version__} / jax2onnx {metadata.version("jax2onnx")} /
+    Versions in use: JAX {jax.__version__} / jax2onnx {metadata.version("jax2onnx")} /
     jaxort {metadata.version("jaxort")} / onnx {onnx.__version__} / onnxruntime {ort.__version__}
     """)
 
@@ -138,11 +117,11 @@ def _(jax, metadata, mo, onnx, ort):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 1. 入口の違い
+    ## 1. The difference in input
 
-    **jax2onnx** は、まず本物の JAX に関数をトレースさせて **jaxpr**（JAX の中間表現）を作ります。
-    そのあと jaxpr の命令（プリミティブ）を1つずつ、プラグインで ONNX ノードに置き換えます。
-    下は `jnp.exp(x).sum()` の jaxpr です。`exp` と `reduce_sum` の2命令だけです。
+    **jax2onnx** first has real JAX trace the function into a **jaxpr** (JAX's intermediate representation).
+    It then replaces each jaxpr instruction (primitive) with ONNX nodes, one at a time, through plugins.
+    Below is the jaxpr of `jnp.exp(x).sum()`. It has just two instructions, `exp` and `reduce_sum`.
     """)
 
 
@@ -156,28 +135,28 @@ def _(jax, jnp, np):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    **jaxort** は JAX をまったく使いません。`jaxort.numpy.exp` などは jaxort 自身の関数で、
-    呼ばれるたびに ONNX ノードを1つ記録します。つまり「Python が実際に実行した順番」がそのままグラフになります。
+    **jaxort** does not use JAX at all. `jaxort.numpy.exp` and the others are jaxort's own functions,
+    and each call records ONNX nodes. So "the order in which Python actually ran" becomes the graph as it is.
 
-    memo-lang のように中で `import jax` するライブラリには、`jaxort.install()` を先に呼びます。
-    これで `sys.modules["jax"]` などが jaxort に差し替わり、memo はそれと知らずに jaxort を使います
-    （このノートブックでは本物の JAX と並べたいので `install()` は呼ばず、`import jaxort` で直接使います）。
+    For a library that does `import jax` internally, such as memo-lang, call `jaxort.install()` first.
+    This swaps `sys.modules["jax"]` and related entries for jaxort, so memo uses jaxort without knowing it
+    (this notebook wants real JAX alongside, so it does not call `install()` and uses `import jaxort` directly).
     """)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 2. トレースの仕組み
+    ## 2. How tracing works
 
-    関数の中で値がどう見えているかを、両方で覗いてみます。
+    Let's look at how values appear inside a function in both.
 
-    - 本物の JAX の `jit` の中では、引数も定数もすべて **tracer** です。
-    - jaxort では値が2種類に分かれます。
-        - **`Traced`**（traced）: 引数に依存する値。ONNX ノードとして記録されます。
-        - **`ConstArray`**（constant array）: 引数に依存しない値。NumPy でその場で計算され、ONNX には定数として入ります。
+    - Inside real JAX's `jit`, arguments and constants alike are **tracers**.
+    - In jaxort, values fall into two kinds.
+        - **`Traced`**: a value that depends on the arguments. It is recorded as ONNX nodes.
+        - **`ConstArray`** (constant array): a value that does not depend on the arguments. NumPy computes it on the spot, and it enters ONNX as a constant.
 
-    memo のモデルでは、ドメインや定数の表の計算が `ConstArray` 側で済むので、ONNX のグラフが小さくなります。
+    In memo models the domains and constant tables are computed on the `ConstArray` side, which keeps the ONNX graph small.
     """)
 
 
@@ -188,30 +167,30 @@ def _(jax, jaxort, jnp, np, jaxort_np, pd):
 
         def probed(values):
             constant = array_module.arange(3.0)
-            for label, item in [("引数 values", values), ("定数 arange(3.0)", constant), ("values + 定数", values + constant), ("定数 * 2", constant * 2)]:
-                seen.append({"実装": name, "値": label, "型": type(item).__name__, "repr": repr(item)[:60]})
+            for label, item in [("argument values", values), ("constant arange(3.0)", constant), ("values + constant", values + constant), ("constant * 2", constant * 2)]:
+                seen.append({"Implementation": name, "Value": label, "Type": type(item).__name__, "repr": repr(item)[:60]})
             return (values + constant).sum()
 
         jit(probed)(np.ones(3, np.float32))
         return seen
 
-    probe_table = pd.DataFrame(_probe("JAX の jit", jnp, jax.jit) + _probe("jaxort の jit", jaxort_np, jaxort.jit))
+    probe_table = pd.DataFrame(_probe("JAX jit", jnp, jax.jit) + _probe("jaxort jit", jaxort_np, jaxort.jit))
     probe_table  # noqa: B018  (marimo displays the last expression)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    `Traced(x0, (3,), float32)` のように、jaxort の `Traced` は ONNX のテンソル名・形・型だけを持つ入れ物です。
-    `values + 定数` は新しいノード（`v2` など）として記録され、`定数 * 2` は `ConstArray` のまま NumPy で計算されています。
+    As in `Traced(x0, (3,), float32)`, jaxort's `Traced` is a container holding only an ONNX tensor name, shape and dtype.
+    `values + constant` is recorded as a new node (`v2` and so on), while `constant * 2` stays a `ConstArray` computed by NumPy.
 
-    ### バッチ軸 B
+    ### The batch axis B
 
-    jaxort が記録する値は、すべて先頭に**バッチ軸 B** を持ちます。下は同じ `jnp.exp(x).sum()` を
-    両方で ONNX にしたときの入出力の形です。jax2onnx は形がそのまま、jaxort は先頭に `B` がつきます。
+    Every value jaxort records has a leading **batch axis B**. Below are the input and output shapes when the same
+    `jnp.exp(x).sum()` is turned into ONNX by both. jax2onnx keeps the shapes as they are; jaxort adds a leading `B`.
 
-    このおかげで jaxort の `vmap` は「写像する軸を B に畳み込んで1回実行する」だけで済みます
-    （jax2onnx は vmap を JAX に任せ、JAX がバッチ化した jaxpr をそのまま変換します）。
+    This is why jaxort's `vmap` only has to "fold the mapped axis into B and run once"
+    (jax2onnx leaves vmap to JAX and converts the batched jaxpr as it is).
     """)
 
 
@@ -219,31 +198,31 @@ def _(mo):
 def _(jax, jaxort, jnp, onnx, jaxort_np, pd, to_onnx, sample_vector):
     def io_shapes(model):
         rows = []
-        for kind, value_infos in [("入力", model.graph.input), ("出力", model.graph.output)]:
+        for kind, value_infos in [("input", model.graph.input), ("output", model.graph.output)]:
             for info in value_infos:
                 dims = [dim.dim_param or str(dim.dim_value) for dim in info.type.tensor_type.shape.dim]
-                rows.append({"種類": kind, "名前": info.name, "形": "(" + ", ".join(dims) + ")"})
+                rows.append({"Kind": kind, "Name": info.name, "Shape": "(" + ", ".join(dims) + ")"})
         return rows
 
     _jax2onnx_model = to_onnx(lambda values: jnp.exp(values).sum(), [jax.ShapeDtypeStruct(sample_vector.shape, sample_vector.dtype)])
     _jaxort_model = onnx.load_from_string(jaxort.jit(lambda values: jaxort_np.exp(values).sum()).export_onnx(sample_vector))
-    pd.DataFrame([{"実装": "jax2onnx", **row} for row in io_shapes(_jax2onnx_model)]
-                 + [{"実装": "jaxort", **row} for row in io_shapes(_jaxort_model)])
+    pd.DataFrame([{"Implementation": "jax2onnx", **row} for row in io_shapes(_jax2onnx_model)]
+                 + [{"Implementation": "jaxort", **row} for row in io_shapes(_jaxort_model)])
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 3. 書き出しと実行
+    ## 3. Export and execution
 
-    - **jax2onnx** は `onnx` パッケージの `ModelProto` を返します。実行はしません。
-      ファイルに保存して、別の場所（onnxruntime-web など）で読み込んで使います。
-    - **jaxort** は `onnx` パッケージを使わずに protobuf のバイト列を手書きで作ります（Pyodide に `onnx` がないため）。
-      作ったモデルはその場で onnxruntime に読み込み、実行し、結果を NumPy 配列で返します。
-      同じ引数の形で2回目以降に呼ぶと、記録済みのセッションを使い回します。
+    - **jax2onnx** returns a `ModelProto` of the `onnx` package. It does not run it.
+      You save it to a file and load it elsewhere (onnxruntime-web, for example).
+    - **jaxort** writes the protobuf bytes by hand without the `onnx` package (Pyodide does not have `onnx`).
+      It loads the model into onnxruntime on the spot, runs it, and returns the result as NumPy arrays.
+      Later calls with the same argument shapes reuse the recorded session.
 
-    下のセルでは、jaxort が手書きしたバイト列を `onnx` パッケージで読み直して検査し、
-    `jaxort.STATS`（記録した回数・実行した回数）が呼び出しでどう増えるかを見ます。
+    The next cell re-reads jaxort's hand-written bytes with the `onnx` package to check them,
+    and shows how `jaxort.STATS` (number of traces and runs) grows with each call.
     """)
 
 
@@ -251,43 +230,43 @@ def _(mo):
 def _(jaxort, np, onnx, jaxort_np, pd):
     _before = dict(jaxort.STATS)
     _sum_exp = jaxort.jit(lambda values: jaxort_np.exp(values).sum())
-    _result1 = _sum_exp(np.array([0.0, 1.0], np.float32))   # 1回目: 記録して実行
-    _result2 = _sum_exp(np.array([2.0, 3.0], np.float32))   # 2回目: 同じ形なので実行だけ
-    _result3 = _sum_exp(np.zeros(4, np.float32))            # 形が変わったので記録し直す
+    _result1 = _sum_exp(np.array([0.0, 1.0], np.float32))   # 1st call: trace and run
+    _result2 = _sum_exp(np.array([2.0, 3.0], np.float32))   # 2nd call: same shape, so run only
+    _result3 = _sum_exp(np.zeros(4, np.float32))            # the shape changed, so trace again
     _after = dict(jaxort.STATS)
 
     _model_bytes = _sum_exp.export_onnx(np.zeros(2, np.float32))
     _model = onnx.load_from_string(_model_bytes)
-    onnx.checker.check_model(_model)  # 手書きの protobuf が正しい ONNX であることの確認
+    onnx.checker.check_model(_model)  # check that the hand-written protobuf is valid ONNX
 
     pd.DataFrame([
-        {"項目": "ONNX のバイト数", "値": len(_model_bytes)},
-        {"項目": "IR バージョン / opset", "値": f"{_model.ir_version} / {_model.opset_import[0].version}"},
-        {"項目": "onnx.checker", "値": "OK"},
-        {"項目": "3回呼んで増えた記録回数 (traces)", "値": _after["traces"] - _before["traces"]},
-        {"項目": "3回呼んで増えた実行回数 (runs)", "値": _after["runs"] - _before["runs"]},
-        {"項目": "結果", "値": f"{float(_result1):.4f}, {float(_result2):.4f}, {float(_result3):.4f}"},
+        {"Item": "ONNX size in bytes", "Value": len(_model_bytes)},
+        {"Item": "IR version / opset", "Value": f"{_model.ir_version} / {_model.opset_import[0].version}"},
+        {"Item": "onnx.checker", "Value": "OK"},
+        {"Item": "traces added by 3 calls", "Value": _after["traces"] - _before["traces"]},
+        {"Item": "runs added by 3 calls", "Value": _after["runs"] - _before["runs"]},
+        {"Item": "results", "Value": f"{float(_result1):.4f}, {float(_result2):.4f}, {float(_result3):.4f}"},
     ])
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 4. 同じ関数での比較
+    ## 4. Comparison on the same functions
 
-    次の関数を、JAX 版（`jnp`, `jax.lax`）と jaxort 版（`jaxort_np`, `jaxort.lax`）で同じ形に書いて比べます。
+    The following functions are written in the same form for JAX (`jnp`, `jax.lax`) and jaxort (`jaxort_np`, `jaxort.lax`) and compared.
 
-    | 名前 | 内容 | 見どころ |
+    | Name | Content | What to look for |
     |---|---|---|
-    | exp/sum | `exp(x).sum()` | どちらも `Exp` と `ReduceSum` だけ |
-    | grad | `grad(exp(x).sum())` | jax2onnx は JAX が微分した後の jaxpr を変換。jaxort は記録したグラフを自前で逆にたどる |
-    | vmap | `vmap(exp(x).sum())` | jaxort は軸を B に畳む `Reshape` が入る |
-    | ループ | `fori_loop` を10回 | どちらも ONNX の `Loop` |
-    | cond | `cond(x.sum() > 0, exp, neg)` | jax2onnx は `If`、jaxort は両方計算して `Where` |
-    | ループの微分 | `grad(fori_loop(...).sum())` | jaxort は逆向きの `Loop` を組む |
-    | 乱数 | `random.normal(key, (4,))` | 5章で詳しく |
+    | exp/sum | `exp(x).sum()` | Both use only `Exp` and `ReduceSum` |
+    | grad | `grad(exp(x).sum())` | jax2onnx converts the jaxpr after JAX has differentiated it. jaxort walks its recorded graph backwards itself |
+    | vmap | `vmap(exp(x).sum())` | jaxort adds a `Reshape` that folds the axis into B |
+    | loop | `fori_loop` 10 times | Both use an ONNX `Loop` |
+    | cond | `cond(x.sum() > 0, exp, neg)` | jax2onnx uses `If`; jaxort computes both branches and selects with `Where` |
+    | grad of loop | `grad(fori_loop(...).sum())` | jaxort builds a reverse `Loop` |
+    | random | `random.normal(key, (4,))` | Details in section 5 |
 
-    jaxort の数値は、jaxort が作った ONNX を onnxruntime で直接実行して求めています（`jaxort.jit` で呼んだ結果と同じです）。
+    jaxort's numbers come from running the ONNX it built directly on onnxruntime (the same result as calling `jaxort.jit`).
     """)
 
 
@@ -309,17 +288,17 @@ def _(jax, jaxort, jnp, lax, np, jaxort_np):
     def _loop_jaxort(values):
         return jaxort.lax.fori_loop(0, 10, lambda index, state: state * 0.9 + jaxort_np.sin(state), values)
 
-    # 各ケース: (JAX 版, jaxort 版, 引数, jax2onnx の opset)
-    # 乱数だけ opset 21 にする（opset 22 以降の RandomNormal は onnxruntime に実装がない）
+    # each case: (JAX version, jaxort version, arguments, jax2onnx opset)
+    # only random uses opset 21 (onnxruntime has no RandomNormal for opset 22 and later)
     cases = {
         "exp/sum": (_sum_exp_jax, _sum_exp_jaxort, (input_vector,), None),
         "grad": (jax.grad(_sum_exp_jax), jaxort.grad(_sum_exp_jaxort), (input_vector,), None),
         "vmap": (jax.vmap(_sum_exp_jax), jaxort.vmap(_sum_exp_jaxort), (input_matrix,), None),
-        "ループ": (_loop_jax, _loop_jaxort, (input_vector,), None),
+        "loop": (_loop_jax, _loop_jaxort, (input_vector,), None),
         "cond": (lambda values: lax.cond(values.sum() > 0, jnp.exp, lambda operand: -operand, values),
                  lambda values: jaxort.lax.cond(values.sum() > 0, jaxort_np.exp, lambda operand: -operand, values), (input_vector,), None),
-        "ループの微分": (jax.grad(lambda values: _loop_jax(values).sum()), jaxort.grad(lambda values: _loop_jaxort(values).sum()), (input_vector,), None),
-        "乱数": (lambda key_words: jax.random.normal(jax.random.wrap_key_data(key_words), (4,)),
+        "grad of loop": (jax.grad(lambda values: _loop_jax(values).sum()), jaxort.grad(lambda values: _loop_jaxort(values).sum()), (input_vector,), None),
+        "random": (lambda key_words: jax.random.normal(jax.random.wrap_key_data(key_words), (4,)),
                  lambda key_words: jaxort.random.normal(key_words, (4,)), (key0,), 21),
     }
     return (cases,)
@@ -327,8 +306,8 @@ def _(jax, jaxort, jnp, lax, np, jaxort_np):
 
 @app.cell
 def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
-    def walk(graph, where="メイン"):
-        """ONNX グラフのノードを、Loop や If の中（サブグラフ）まで含めて列挙する。"""
+    def walk(graph, where="main"):
+        """List the nodes of an ONNX graph, including those inside Loop and If (subgraphs)."""
         for node in graph.node:
             yield where, node
             for attribute in node.attribute:
@@ -343,7 +322,7 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
     def compare(name):
         jax_func, jaxort_func, args, opset = cases[name]
         outcome = {"ref": np.asarray(jax.jit(jax_func)(*args))}
-        # jax2onnx: 本物の JAX から ONNX を書き出し、onnxruntime で実行
+        # jax2onnx: export ONNX from real JAX and run it on onnxruntime
         try:
             export_kwargs = {} if opset is None else {"opset": opset}
             exported = to_onnx(jax_func, [jax.ShapeDtypeStruct(arg.shape, arg.dtype) for arg in args], **export_kwargs)
@@ -351,7 +330,7 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
                                "value": run_onnx(exported.SerializeToString(), args), "error": None}
         except Exception as error:  # noqa: BLE001
             outcome["jax2onnx"] = {"model": None, "bytes": None, "value": None, "error": f"{type(error).__name__}: {error}"}
-        # jaxort: その場で記録した ONNX を取り出し、バッチ軸 B=1 をつけて onnxruntime で実行
+        # jaxort: take the ONNX recorded on the spot, add the batch axis B=1 and run it on onnxruntime
         try:
             recorded_bytes = jaxort.jit(jaxort_func).export_onnx(*args)
             outcome["jaxort"] = {"model": onnx.load_from_string(recorded_bytes), "bytes": len(recorded_bytes),
@@ -372,13 +351,13 @@ def _(cases, collections, jax, jaxort, np, onnx, ort, to_onnx):
 def _(mo, np, op_counts, pd, results):
     def _row(name, impl, outcome, expected):
         if outcome["error"]:
-            return {"関数": name, "実装": impl, "ノード数": None, "演算の種類": "（書き出せない）",
-                    "バイト数": None, "JAX との最大誤差": None, "備考": outcome["error"][:90]}
+            return {"Function": name, "Implementation": impl, "Nodes": None, "Ops": "(export failed)",
+                    "Bytes": None, "Max error vs JAX": None, "Notes": outcome["error"][:90]}
         counts = op_counts(outcome["model"])
         max_error = float(np.max(np.abs(np.asarray(outcome["value"], np.float64) - expected)))
-        return {"関数": name, "実装": impl, "ノード数": sum(counts.values()),
-                "演算の種類": ", ".join(f"{op_type}×{count}" if count > 1 else op_type for op_type, count in sorted(counts.items(), key=lambda entry: -entry[1])),
-                "バイト数": outcome["bytes"], "JAX との最大誤差": max_error, "備考": ""}
+        return {"Function": name, "Implementation": impl, "Nodes": sum(counts.values()),
+                "Ops": ", ".join(f"{op_type}×{count}" if count > 1 else op_type for op_type, count in sorted(counts.items(), key=lambda entry: -entry[1])),
+                "Bytes": outcome["bytes"], "Max error vs JAX": max_error, "Notes": ""}
 
     summary = pd.DataFrame([
         _row(name, impl, result[impl], np.asarray(result["ref"], np.float64))
@@ -391,29 +370,29 @@ def _(mo, np, op_counts, pd, results):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ノード数は `Loop` や `If` の中のサブグラフも含めて数えています。下のグラフは同じ表を棒グラフにしたものです
-    （書き出せなかったものは棒がありません）。乱数の jaxort はノード数が多いですが、これは threefry を
-    uint32 の足し算・XOR・シフトで組み立てているためです（5章）。
+    Node counts include the subgraphs inside `Loop` and `If`. The chart below shows the same table as bars
+    (anything that failed to export has no bar). jaxort has many nodes for random numbers because it builds
+    threefry out of uint32 additions, XORs and shifts (section 5).
     """)
 
 
 @app.cell
 def _(alt, cases, summary):
-    alt.Chart(summary.dropna(subset=["ノード数"])).mark_bar().encode(
-        y=alt.Y("関数:N", sort=list(cases), title=None),
-        yOffset=alt.YOffset("実装:N"),
-        x=alt.X("ノード数:Q", scale=alt.Scale(type="symlog"), title="ノード数（対数目盛り）"),
-        color=alt.Color("実装:N", title="実装",
+    alt.Chart(summary.dropna(subset=["Nodes"])).mark_bar().encode(
+        y=alt.Y("Function:N", sort=list(cases), title=None),
+        yOffset=alt.YOffset("Implementation:N"),
+        x=alt.X("Nodes:Q", scale=alt.Scale(type="symlog"), title="Nodes (log scale)"),
+        color=alt.Color("Implementation:N", title="Implementation",
                         scale=alt.Scale(domain=["jaxort", "jax2onnx"], range=["#4c78a8", "#f58518"])),
-        tooltip=["関数", "実装", "ノード数", "演算の種類", "JAX との最大誤差"],
-    ).properties(width=520, height=320, title="同じ関数から作られる ONNX のノード数")
+        tooltip=["Function", "Implementation", "Nodes", "Ops", "Max error vs JAX"],
+    ).properties(width=520, height=320, title="ONNX node counts for the same functions")
 
 
 @app.cell(hide_code=True)
 def _(cases, mo):
-    case_picker = mo.ui.dropdown(options=list(cases), value="grad", label="ノード一覧を見る関数")
+    case_picker = mo.ui.dropdown(options=list(cases), value="grad", label="Function whose nodes to list")
     mo.md(f"""
-    ### ノード一覧を並べて見る
+    ### Node lists side by side
 
     {case_picker}
     """)
@@ -424,8 +403,8 @@ def _(cases, mo):
 def _(case_picker, mo, np, pd, results, walk):
     def node_table(outcome):
         if outcome["error"]:
-            return mo.callout(mo.md(f"書き出せませんでした。\n\n`{outcome['error'][:400]}`"), kind="danger")
-        rows = [{"場所": where, "op": node.op_type, "入力": ", ".join(node.input), "出力": ", ".join(node.output)}
+            return mo.callout(mo.md(f"Export failed.\n\n`{outcome['error'][:400]}`"), kind="danger")
+        rows = [{"Location": where, "op": node.op_type, "Inputs": ", ".join(node.input), "Outputs": ", ".join(node.output)}
                 for where, node in walk(outcome["model"].graph)]
         return mo.ui.table(pd.DataFrame(rows), selection=None, page_size=15)
 
@@ -434,10 +413,10 @@ def _(case_picker, mo, np, pd, results, walk):
 
     _result = results[case_picker.value]
     mo.vstack([
-        mo.md(f"**本物の JAX の結果**: `{value_text(_result['ref'])}`"),
+        mo.md(f"**Result from real JAX**: `{value_text(_result['ref'])}`"),
         mo.hstack([
-            mo.vstack([mo.md(f"**jax2onnx** の結果: `{value_text(_result['jax2onnx']['value'])}`"), node_table(_result["jax2onnx"])]),
-            mo.vstack([mo.md(f"**jaxort** の結果: `{value_text(_result['jaxort']['value'])}`"), node_table(_result["jaxort"])]),
+            mo.vstack([mo.md(f"**jax2onnx** result: `{value_text(_result['jax2onnx']['value'])}`"), node_table(_result["jax2onnx"])]),
+            mo.vstack([mo.md(f"**jaxort** result: `{value_text(_result['jaxort']['value'])}`"), node_table(_result["jaxort"])]),
         ], widths="equal", gap=1, align="start"),
     ])
 
@@ -445,43 +424,43 @@ def _(case_picker, mo, np, pd, results, walk):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 読みどころ
+    ### Highlights
 
-    - **grad**: jax2onnx は JAX が微分を済ませた jaxpr（`exp(x) * 1` に相当）を変換するので `Exp` と `Mul` だけです。
-      jaxort は先に元の関数（`Exp` → `ReduceSum`）を記録し、そのグラフを逆にたどって
-      `ReduceSum` の逆（`Expand`）と `Exp` の逆（`Mul`）を足します。元の関数のノードが残るので少し多くなります。
-    - **vmap**: jax2onnx は JAX がバッチ化した `ReduceSum(axis=1)` をそのまま変換します。
-      jaxort は入力 `(B, 4, 3)` を `Reshape` で `(B·4, 3)` に畳み、1回計算して `(B, 4)` に戻します。
-    - **ループ**: どちらも1個の `Loop` になります（中身は「場所」の列で `Loop.body` と表示されます）。
-    - **cond**: jax2onnx は ONNX の `If` で片方だけ計算します。jaxort は両方の分岐を計算して `Where` で選びます。
-      これは vmap した JAX の `cond` と同じ振る舞いで、B 個の点で分岐先が違っても1回で計算できます。
-    - **ループの微分**: jax2onnx 0.19.1 は `fori_loop` の微分を書き出せません（`lax.scan` にしても
-      「Reverse scan is not supported」で止まります）。jaxort は各回の値を計算し直しながら、逆向きの `Loop` で勾配を流します。
-      HMC のリープフロッグのように「微分をループの中で使う」場合はどちらも書き出せますが、「ループ全体を微分する」のは jaxort だけです。
+    - **grad**: jax2onnx converts a jaxpr that JAX has already differentiated (equivalent to `exp(x) * 1`), so it has only `Exp` and `Mul`.
+      jaxort first records the original function (`Exp` → `ReduceSum`), then walks that graph backwards and adds
+      the reverse of `ReduceSum` (`Expand`) and of `Exp` (`Mul`). The original nodes remain, so there are a few more.
+    - **vmap**: jax2onnx converts the `ReduceSum(axis=1)` that JAX batched.
+      jaxort folds the `(B, 4, 3)` input into `(B·4, 3)` with `Reshape`, computes once, and restores `(B, 4)`.
+    - **loop**: both become a single `Loop` (its contents appear as `Loop.body` in the "Location" column).
+    - **cond**: jax2onnx computes only one branch with ONNX `If`. jaxort computes both branches and selects with `Where`.
+      This behaves like a vmapped JAX `cond`: it computes in one run even if the B points take different branches.
+    - **grad of loop**: jax2onnx 0.19.1 cannot export the derivative of `fori_loop` (even with `lax.scan` it stops with
+      "Reverse scan is not supported"). jaxort sends gradients through a reverse `Loop`, recomputing each iteration's values.
+      Both can export "a derivative used inside a loop", as in HMC leapfrog, but only jaxort can export "the derivative of a whole loop".
     """)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 5. 乱数
+    ## 5. Random numbers
 
-    JAX の乱数は **key** で決まります。同じ key なら毎回同じ値、違う key なら違う値です。
+    JAX random numbers are determined by the **key**. The same key always gives the same values; a different key gives different ones.
 
-    - **jax2onnx 0.19.1** は `jax.random.normal` を ONNX の `RandomNormal` 演算に置き換えます。
-      この演算は key を受け取らないので、**key を無視**して onnxruntime の乱数を返します（[issue #11](https://github.com/enpasos/jax2onnx/issues/11)）。
-      さらに opset 22 以降の `RandomNormal` は onnxruntime に実装がないので、ここでは opset 21 で書き出しています。
-    - **jaxort** は JAX と同じ **threefry2x32** を uint32 の足し算・XOR・シフトで組み立てるので、JAX と同じ乱数列になります。
-      `bits` / `uniform` などはビット単位で一致し、`normal` は逆誤差関数の計算の丸めで 1e-5 程度ずれることがあります。
+    - **jax2onnx 0.19.1** replaces `jax.random.normal` with the ONNX `RandomNormal` op.
+      That op takes no key, so it **ignores the key** and returns onnxruntime's own random numbers ([issue #11](https://github.com/enpasos/jax2onnx/issues/11)).
+      Also, onnxruntime has no `RandomNormal` for opset 22 and later, so this notebook exports with opset 21.
+    - **jaxort** builds the same **threefry2x32** as JAX from uint32 additions, XORs and shifts, so it produces the same random stream.
+      `bits`, `uniform` and the like match bit for bit; `normal` can differ by up to about 2e-5 because of rounding in the inverse error function.
 
-    下のスライダーで seed を変えて、同じ key で3つの実装を比べます。
+    Change the seed with the slider below to compare the three implementations on the same key.
     """)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     seed = mo.ui.slider(0, 100, value=0, label="seed", show_value=True)
-    sample_count = mo.ui.slider(50, 1000, step=50, value=300, label="サンプル数", show_value=True)
+    sample_count = mo.ui.slider(50, 1000, step=50, value=300, label="samples", show_value=True)
     mo.hstack([seed, sample_count], justify="start", gap=2)
     return sample_count, seed
 
@@ -504,27 +483,27 @@ def _(jax, jaxort, sample_count, np, ort, seed, to_onnx):
 @app.cell
 def _(alt, mo, normal_j2o, normal_jax, normal_jaxort, np, pd):
     _samples_frame = pd.concat([
-        pd.DataFrame({"JAX の値": normal_jax, "その実装の値": normal_jaxort, "実装": "jaxort"}),
-        pd.DataFrame({"JAX の値": normal_jax, "その実装の値": normal_j2o, "実装": "jax2onnx"}),
+        pd.DataFrame({"JAX value": normal_jax, "Implementation value": normal_jaxort, "Implementation": "jaxort"}),
+        pd.DataFrame({"JAX value": normal_jax, "Implementation value": normal_j2o, "Implementation": "jax2onnx"}),
     ])
     _diagonal = alt.Chart(pd.DataFrame({"a": [-4, 4]})).mark_line(color="gray", strokeDash=[4, 4]).encode(
-        x=alt.X("a:Q", title="JAX の値"), y=alt.Y("a:Q", title=None))
+        x=alt.X("a:Q", title="JAX value"), y=alt.Y("a:Q", title=None))
 
     def _panel(impl, color):
-        points = alt.Chart(_samples_frame[_samples_frame["実装"] == impl]).mark_circle(size=18, opacity=0.6, color=color).encode(
-            x=alt.X("JAX の値:Q", scale=alt.Scale(domain=[-4, 4])),
-            y=alt.Y("その実装の値:Q", scale=alt.Scale(domain=[-4, 4]), title=f"{impl} の値"),
-            tooltip=["実装", "JAX の値", "その実装の値"],
+        points = alt.Chart(_samples_frame[_samples_frame["Implementation"] == impl]).mark_circle(size=18, opacity=0.6, color=color).encode(
+            x=alt.X("JAX value:Q", scale=alt.Scale(domain=[-4, 4])),
+            y=alt.Y("Implementation value:Q", scale=alt.Scale(domain=[-4, 4]), title=f"{impl} value"),
+            tooltip=["Implementation", "JAX value", "Implementation value"],
         )
         return (_diagonal + points).properties(width=260, height=260, title=impl)
 
     _chart = alt.hconcat(_panel("jaxort", "#4c78a8"), _panel("jax2onnx", "#f58518")).properties(
-        title="同じ key で引いた正規乱数: JAX の値（横軸）と各実装の値（縦軸）")
+        title="Normal samples from the same key: JAX value (horizontal) against each implementation (vertical)")
     mo.vstack([
         _chart,
         mo.md(f"""
-        - jaxort: 対角線の上に乗る（JAX との最大誤差 {np.max(np.abs(normal_jaxort - normal_jax)):.2e}）
-        - jax2onnx: 対角線と無関係に散らばる（JAX との最大誤差 {np.max(np.abs(normal_j2o - normal_jax)):.2f}）
+        - jaxort: lies on the diagonal (max error vs JAX {np.max(np.abs(normal_jaxort - normal_jax)):.2e})
+        - jax2onnx: scattered with no relation to the diagonal (max error vs JAX {np.max(np.abs(normal_j2o - normal_jax)):.2f})
         """),
     ])
 
@@ -532,22 +511,43 @@ def _(alt, mo, normal_j2o, normal_jax, normal_jaxort, np, pd):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### key を無視していることの確認
+    ### Confirming that the key is ignored
 
-    jax2onnx の書き出したモデルに、key0・key0・key1 の順で3回 key を渡します。
-    JAX なら1回目と2回目は同じ値、3回目だけ違う値になるはずです。
+    The model exported by jax2onnx is given keys three times, in the order key0, key0, key1.
+    With JAX, the 1st and 2nd calls would give the same values and only the 3rd would differ.
     """)
+
+
+@app.cell
+def _(j2o_random_ops, jax, jaxort, mo, np, ort, pd, to_onnx):
+    _key_spec = [jax.ShapeDtypeStruct((2,), np.uint32)]
+    _model = to_onnx(lambda key_words: jax.random.normal(jax.random.wrap_key_data(key_words), (4,)), _key_spec, opset=21)
+    _inference_session = ort.InferenceSession(_model.SerializeToString())
+    _jaxort_normal = jaxort.jit(lambda key_words: jaxort.random.normal(key_words, (4,)))
+    _key0 = np.asarray(jax.random.key_data(jax.random.PRNGKey(0)))
+    _key1 = np.asarray(jax.random.key_data(jax.random.PRNGKey(1)))
+    _format = lambda values: np.array2string(np.asarray(values), precision=4)
+    _rows = []
+    for _label, _key in [("1st: key0", _key0), ("2nd: key0", _key0), ("3rd: key1", _key1)]:
+        _rows.append({"Call": _label,
+                      "jax2onnx (ONNX)": _format(_inference_session.run(None, {_inference_session.get_inputs()[0].name: _key})[0]),
+                      "Real JAX": _format(jax.random.normal(jax.random.wrap_key_data(_key), (4,))),
+                      "jaxort": _format(_jaxort_normal(_key))})
+    mo.vstack([
+        mo.md(f"Ops exported by jax2onnx: `{', '.join(j2o_random_ops)}` (the key input is not connected to anything)"),
+        pd.DataFrame(_rows),
+    ])
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### jax2onnx でも threefry を手で書けば一致する
+    ### jax2onnx also matches if threefry is written by hand
 
-    問題は jax2onnx の `jax.random` の変換規則にあるだけで、ONNX そのものの限界ではありません。
-    jaxort と同じように threefry2x32 を uint32 演算で書けば、jax2onnx でも JAX とビット単位で一致します。
-    下は `split` → `fold_in` → `bits` を手書きして jax2onnx で書き出し、`jax.random` と比べたものです
-    （プロジェクトの `jax2onnx-proposal/threefry_in_jax2onnx.py` と同じ内容で、jax2onnx への提案の出発点です）。
+    The problem lies only in jax2onnx's conversion rules for `jax.random`; it is not a limit of ONNX itself.
+    If threefry2x32 is written with uint32 ops, as jaxort does, jax2onnx also matches JAX bit for bit.
+    Below, `split` → `fold_in` → `bits` is written by hand, exported with jax2onnx and compared with `jax.random`
+    (the same content as `test_scripts/threefry_in_jax2onnx.py`, the starting point of a proposal to jax2onnx).
     """)
 
 
@@ -596,30 +596,30 @@ def _(jax, jnp, lax, np, ort, pd, to_onnx):
     for _seed in (0, 1, 42, 2**31 - 1):
         _key_words = np.asarray(jax.random.key_data(jax.random.PRNGKey(_seed)))
         _actual = _inference_session.run(None, {_inference_session.get_inputs()[0].name: _key_words})[0]
-        _rows.append({"seed": _seed, "ONNX (手書き threefry)": str(_actual[:3]) + " …",
+        _rows.append({"seed": _seed, "ONNX (hand-written threefry)": str(_actual[:3]) + " …",
                       "jax.random.bits": str(np.asarray(_reference(_key_words))[:3]) + " …",
-                      "8個すべて一致": bool(np.array_equal(_actual, np.asarray(_reference(_key_words))))})
+                      "all 8 match": bool(np.array_equal(_actual, np.asarray(_reference(_key_words))))})
     pd.DataFrame(_rows)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## 6. まとめ
+    ## 6. Summary
 
     | | jax2onnx 0.19.1 | jaxort 0.3.1 |
     |---|---|---|
-    | 何をするか | JAX → ONNX ファイルの変換 | JAX の代役として記録と実行を両方する |
-    | JAX 本体 | 必要 | 不要（ブラウザで動く） |
-    | 定数の扱い | jaxpr の定数がそのまま入る | 引数に依存しない値は NumPy で先に計算（`ConstArray`） |
-    | vmap | JAX がバッチ化した jaxpr を変換 | 軸をバッチ軸 B に畳んで1回実行 |
-    | 微分 | JAX が微分した後の jaxpr を変換（ループ全体の微分は不可） | 記録したグラフを自前で逆にたどる（`fori_loop` / `scan` の微分も可） |
-    | cond | `If`（片方だけ計算） | 両方計算して `Where` |
-    | 乱数 | key を無視した `RandomNormal` など（issue #11） | threefry で JAX と同じ乱数列 |
-    | グラフの大きさ | ノード数は少なめ（微分では特に） | 微分では元の関数のノードも残るのでノード数は多め。ただしバイト数は小さいことが多い |
+    | What it does | Converts JAX to an ONNX file | Both records and runs, as a substitute for JAX |
+    | JAX itself | Required | Not needed (runs in the browser) |
+    | Constants | The jaxpr's constants go in as they are | Values independent of the arguments are computed first with NumPy (`ConstArray`) |
+    | vmap | Converts the jaxpr batched by JAX | Folds the axis into the batch axis B and runs once |
+    | Differentiation | Converts the jaxpr after JAX has differentiated it (not through a whole loop) | Walks the recorded graph backwards itself (also through `fori_loop` / `scan`) |
+    | cond | `If` (computes one side) | Computes both and uses `Where` |
+    | Random numbers | `RandomNormal` and the like that ignore the key (issue #11) | threefry, the same stream as JAX |
+    | Graph size | Fewer nodes (especially for derivatives) | More nodes, since derivatives keep the original function's nodes, though often fewer bytes |
 
-    使い分けとしては、**決まったモデルを前もって書き出して配る**なら jax2onnx、
-    **受講者が書き換えたコード（memo のモデルなど）をブラウザでその場で動かす**なら jaxort、という関係になります。
+    In short: use jax2onnx to **export a fixed model in advance and distribute it**, and
+    jaxort to **run code that learners have edited (such as memo models) on the spot in the browser**.
     """)
 
 

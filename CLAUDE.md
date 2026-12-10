@@ -21,7 +21,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - Public stand-ins: `numpy`, `lax`, `random`, `nn`, `scipy.special`, `scipy.stats.norm`, `tree`, `tree_util`, `typing`
 
 ## Semantics vs JAX
-- `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~1e-6.
+- `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~2e-5.
 - `lax.scan` / `fori_loop` / `while_loop` / `map` → ONNX Loop; outside jit the loop is jitted internally.
 - `cond` / `switch` with a traced predicate evaluate all branches and select with `where`; with a concrete predicate only one branch runs.
 - Traced dtypes: float32, int32, int64, uint32, bool (float64 only internally in random), like JAX with x64 disabled.
