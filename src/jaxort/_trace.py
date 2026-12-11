@@ -1787,7 +1787,9 @@ def _gammaln(x):
     t = z + 7.5
     result = float(0.5 * np.log(2 * np.pi)) + (z + 0.5) * log(t) - t + log(series)
     # |sin(pi x)| has period 1; reducing x first keeps float32 accurate and gives exactly 0 at the poles.
-    sine = abs(sin((x - round(x)) * float(np.pi)))
+    # Where the reflection is not used, pass 0.5 instead (sine = 1): at positive integers log(0) in the
+    # unused branch would otherwise turn the gradient into nan.
+    sine = abs(sin(where(reflect, x - round(x), 0.5) * float(np.pi)))
     result = where(reflect, float(np.log(np.pi)) - log(sine) - result, result)
     return where(isinf(x), inf, result)  # the formula gives inf - inf = nan there
 
