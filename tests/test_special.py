@@ -71,7 +71,16 @@ def test_at_on_traced_values_is_rejected():
         jaxort.jit(lambda x: jnp.zeros(2).at[0].set(x))(1.0)
 
 
-# The ways the notebooks reach these functions after install().
+# JAX returns a 0-d array for a single element; code such as memo's print_table relies on `.item()`.
+@pytest.mark.parametrize("values", [[0.5, 1.5], [1, 2]])
+def test_single_element_is_an_array(values):
+    element = jnp.array(values)[1]
+    assert isinstance(element, jnp.ndarray) and element.shape == ()
+    assert element.dtype == jax.numpy.array(values)[1].dtype
+    assert type(element.item()) is type(values[1])
+
+
+# The ways third-party code reaches these functions after install().
 def test_installed_imports(installed):
     from jax.scipy.special import factorial
     from jax.scipy.stats.binom import pmf
