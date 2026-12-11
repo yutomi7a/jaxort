@@ -139,7 +139,9 @@ class ConstArray(np.ndarray):
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_const(np.asarray(self), keys)
-        return super().__getitem__(key)
+        result = super().__getitem__(key)
+        # As in JAX, picking a single element gives a 0-d array, not a NumPy scalar.
+        return result if isinstance(result, np.ndarray) else np.asarray(result).view(ConstArray)
 
     # JAX's functional update syntax, `x.at[key].set(values)` (memo's print_table uses it).
     at = property(lambda self: _At(self))
