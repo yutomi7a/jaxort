@@ -141,6 +141,36 @@ class ConstArray(np.ndarray):
             return _gather_const(np.asarray(self), keys)
         return super().__getitem__(key)
 
+    # JAX's functional update syntax, `x.at[key].set(values)` (memo's print_table uses it).
+    at = property(lambda self: _At(self))
+
+
+class _At:
+    """`x.at`: indexing it picks the elements to update."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def __getitem__(self, key):
+        return _AtIndex(self.array, key)
+
+
+class _AtIndex:
+    """`x.at[key]`. Only `set` on constant arrays is supported."""
+
+    def __init__(self, array, key):
+        self.array, self.key = array, key
+
+    def set(self, values):
+        """Return a copy of the array with the elements at `key` replaced. Unlike JAX, which drops
+        out-of-bounds updates, an index out of bounds raises IndexError."""
+        keys = self.key if isinstance(self.key, tuple) else (self.key,)
+        if _first_traced(*keys, *tree_leaves(values)) is not None:
+            raise NotImplementedError(".at[...].set with a traced index or value is not supported yet")
+        result = np.array(self.array)
+        result[self.key] = values
+        return result.view(ConstArray)
+
 
 def _as_constant(value):
     """Eager value → ConstArray with JAX-like default dtypes."""
@@ -197,6 +227,10 @@ class Traced:
 
     flatten = ravel
     T = property(lambda self: permute_dims(self))
+
+    @property
+    def at(self):
+        raise NotImplementedError(".at[...] on a traced value is not supported yet")
 
     def squeeze(self, axis=None):
         return squeeze(self, axis)
@@ -1727,6 +1761,44 @@ def _logsumexp(a, axis=None, keepdims=False):
     return _reduce("ReduceLogSumExp", _cast(a, F32), axis, keepdims)
 
 
+# ONNX has no log-gamma, so it is computed with the Lanczos approximation (g = 7, the coefficients XLA uses).
+_LANCZOS_BASE = 0.99999999999980993
+_LANCZOS_COEFFICIENTS = (676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+                         12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7)
+
+
+def _gammaln(x):
+    if not isinstance(x, Traced):
+        import math
+
+        def lgamma(value):
+            if value <= 0 and value == math.floor(value):  # math.lgamma raises at the poles
+                return math.inf
+            return math.lgamma(value)
+
+        return _as_constant(np.vectorize(lgamma, otypes=[np.float64])(np.asarray(x)))
+    x = _cast(x, F32)
+    # Below 0.5, use the reflection formula: lgamma(x) = log(pi / |sin(pi x)|) - lgamma(1 - x).
+    reflect = x < 0.5
+    z = where(reflect, 1 - x, x) - 1
+    series = _LANCZOS_BASE
+    for index, coefficient in enumerate(_LANCZOS_COEFFICIENTS):
+        series = series + coefficient / (z + (index + 1))
+    t = z + 7.5
+    result = float(0.5 * np.log(2 * np.pi)) + (z + 0.5) * log(t) - t + log(series)
+    # |sin(pi x)| has period 1; reducing x first keeps float32 accurate and gives exactly 0 at the poles.
+    sine = abs(sin((x - round(x)) * float(np.pi)))
+    result = where(reflect, float(np.log(np.pi)) - log(sine) - result, result)
+    return where(isinf(x), inf, result)  # the formula gives inf - inf = nan there
+
+
+# n! = gamma(n + 1), and 0 for negative n (same as JAX).
+def _factorial(n, exact=False):
+    if exact:
+        raise NotImplementedError("factorial with exact=True")
+    n = array(n).astype(F32)
+    negative_n = n < 0
+    return where(negative_n, 0.0, exp(_gammaln(where(negative_n, 0.0, n) + 1)).astype(F32))
 
 
 # ---------------------------------------------------------------- lax control flow (ONNX Loop)

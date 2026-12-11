@@ -2,11 +2,13 @@
 # These work on traced values; the implementations are shared with jax.nn and lax.
 from .._trace import _as_constant, _first_traced
 from .._trace import _erf as erf
+from .._trace import _factorial as factorial
+from .._trace import _gammaln as gammaln
 from .._trace import _logsumexp as logsumexp
 from .._trace import _sigmoid as expit
 from .._trace import _xlogy as xlogy
 
-__all__ = ["erf", "expit", "logsumexp", "xlogy"]
+__all__ = ["erf", "expit", "factorial", "gammaln", "logsumexp", "xlogy"]
 
 
 # Any other name comes from SciPy, wrapped so that it rejects traced values. SciPy is

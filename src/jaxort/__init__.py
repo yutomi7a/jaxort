@@ -56,6 +56,7 @@ _ALIASES = {
     "jax.scipy.special": scipy.special,
     "jax.scipy.stats": scipy.stats,
     "jax.scipy.stats.norm": scipy.stats.norm,
+    "jax.scipy.stats.binom": scipy.stats.binom,
     "jax.random": random,
     "jax.lax": lax,
     "jax.tree": tree,

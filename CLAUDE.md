@@ -18,7 +18,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
-- Public stand-ins: `numpy`, `lax`, `random`, `nn`, `scipy.special`, `scipy.stats.norm`, `tree`, `tree_util`, `typing`
+- Public stand-ins: `numpy`, `lax`, `random`, `nn`, `scipy.special`, `scipy.stats.norm` / `binom`, `tree`, `tree_util`, `typing`
 
 ## Semantics vs JAX
 - `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~2e-5.

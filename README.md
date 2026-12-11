@@ -75,7 +75,8 @@ def leapfrog(q, p):
   `argnums`, `has_aux`, pytree (e.g. dict) arguments, second derivatives (`hessian`, `grad(grad(f))`), `jacrev`
   (`jacobian` / `jacfwd` are the same function) and `vmap(grad(f))`. Differentiation through `scan` and fixed-count
   `fori_loop` also works (per-iteration values are recomputed and gradients flow through a reverse loop).
-- Also included: `jax.tree_util` / `jax.tree`, `jax.nn` (`relu`, `softplus`, `log_softmax`, ...) and `jax.scipy.stats.norm`.
+- Also included: `jax.tree_util` / `jax.tree`, `jax.nn` (`relu`, `softplus`, `log_softmax`, ...),
+  `jax.scipy.special` (`gammaln`, `factorial`, ...), `jax.scipy.stats.norm` / `binom`, and `x.at[...].set` on constant arrays.
 - `jit` supports pytree arguments and return values and `static_argnums`; array arguments become ONNX inputs
   (changing their values does not trigger re-recording).
 

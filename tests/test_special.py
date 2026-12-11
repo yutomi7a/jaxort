@@ -1,0 +1,99 @@
+"""Check gammaln, factorial, binom and `.at[...].set` against real JAX."""
+import importlib
+import sys
+
+import numpy as np
+import pytest
+from _compare import assert_tree_close
+
+import jaxort
+import jaxort.numpy as jnp
+from jaxort.scipy import special
+from jaxort.scipy.stats import binom
+
+jax = pytest.importorskip("jax")
+from jax.scipy import special as real_special
+from jax.scipy.stats import binom as real_binom
+
+# Includes the reflection branch (< 0.5), the poles and large values.
+GAMMALN_INPUTS = np.array([-2.5, -1.0, -0.5, 0.0, 0.1, 0.5, 1.0, 2.0, 3.5, 10.0, 100.0, np.inf], dtype=np.float32)
+
+
+def test_gammaln():
+    expected = real_special.gammaln(GAMMALN_INPUTS)
+    assert_tree_close(jaxort.jit(special.gammaln)(GAMMALN_INPUTS), expected, tol=2e-6)
+    assert_tree_close(special.gammaln(GAMMALN_INPUTS), expected, tol=2e-6)
+
+
+@pytest.mark.parametrize("values", [np.arange(-2, 21, dtype=np.int32), np.array([-0.5, 0.5, 2.5], dtype=np.float32)])
+def test_factorial(values):
+    expected = real_special.factorial(values)
+    assert_tree_close(jaxort.jit(special.factorial)(values), expected, tol=1e-5)
+    assert_tree_close(special.factorial(values), expected, tol=1e-5)
+
+
+@pytest.mark.parametrize("p", [0.0, 0.3, 0.62, 1.0])
+def test_binom(p):
+    k = np.array([-1.0, 0.0, 1.0, 2.5, 3.0, 10.0, 11.0], dtype=np.float32)
+    for name in ("pmf", "logpmf"):
+        function, expected = getattr(binom, name), getattr(real_binom, name)(k, 10, p)
+        assert_tree_close(jaxort.jit(function)(k, 10, np.float32(p)), expected, tol=1e-5)
+        assert_tree_close(function(k, 10, p), expected, tol=1e-5)
+
+
+def test_binom_under_vmap():
+    successes = np.arange(5, dtype=np.int32)
+    got = jaxort.vmap(jaxort.jit(binom.pmf), (0, None, None))(successes, 4, 0.62)
+    assert_tree_close(got, real_binom.pmf(successes, 4, 0.62))
+
+
+def test_at_set():
+    values = np.array([[0.999999, 0.5], [1e-9, 2.0]], dtype=np.float32)
+    got = jnp.array(values).at[jnp.isclose(jnp.array(values), 1.0, atol=1e-5)].set(1)
+    assert_tree_close(got, jax.numpy.array(values).at[jax.numpy.isclose(values, 1.0, atol=1e-5)].set(1), exact=True)
+    original = jnp.zeros(3)
+    assert_tree_close(original.at[1].set(5), np.array([0, 5, 0], dtype=np.float32), exact=True)
+    assert_tree_close(original, np.zeros(3, dtype=np.float32), exact=True)  # not modified in place
+
+
+def test_at_on_traced_values_is_rejected():
+    with pytest.raises(NotImplementedError):
+        jaxort.jit(lambda x: x.at[0].set(1.0))(jnp.zeros(2))
+    with pytest.raises(NotImplementedError):
+        jaxort.jit(lambda x: jnp.zeros(2).at[0].set(x))(1.0)
+
+
+# The ways the notebooks reach these functions after install().
+def test_installed_imports(installed):
+    from jax.scipy.special import factorial
+    from jax.scipy.stats.binom import pmf
+
+    assert factorial is special.factorial
+    assert pmf is binom.pmf
+
+
+COIN_MODEL = '''
+from enum import IntEnum
+from memo import memo
+
+class Side(IntEnum):
+    HEADS = 0
+    TAILS = 1
+
+@memo
+def coin[_x: Side]():
+    observer: knows(_x)
+    observer: chooses(y in Side, wpp=1)
+    return Pr[observer.y == _x]
+'''
+
+
+# memo's print_table rounds values with `.at[...].set`.
+def test_print_table(installed, tmp_path, monkeypatch, capsys):
+    pytest.importorskip("memo")
+    # memo reads the model source, so write it to a file and import it
+    (tmp_path / "coin_model.py").write_text(COIN_MODEL)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "coin_model", raising=False)
+    importlib.import_module("coin_model").coin(print_table=True)
+    assert "0.5" in capsys.readouterr().out
