@@ -1,3 +1,3 @@
-"""Stand-in for `jax.scipy.stats` (currently only the normal distribution `norm`)."""
-# Makes `jax.scipy.stats.norm` available as an attribute.
-from . import norm  # noqa: F401
+"""Stand-in for `jax.scipy.stats` (currently the normal `norm` and binomial `binom` distributions)."""
+# Makes `jax.scipy.stats.norm` and `jax.scipy.stats.binom` available as attributes.
+from . import binom, norm  # noqa: F401
