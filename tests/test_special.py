@@ -25,6 +25,14 @@ def test_gammaln():
     assert_tree_close(special.gammaln(GAMMALN_INPUTS), expected, tol=2e-6)
 
 
+# Both sides of the reflection, including positive integers (where its unused branch has log(0)).
+@pytest.mark.parametrize("x", [-2.5, -0.5, 0.1, 0.5, 1.0, 2.0, 3.5, 10.0, 100.0])
+def test_gammaln_grad(x):
+    x = np.float32(x)
+    assert_tree_close(jaxort.grad(special.gammaln)(x), jax.grad(real_special.gammaln)(x))
+    assert_tree_close(jaxort.grad(jaxort.grad(special.gammaln))(x), jax.grad(jax.grad(real_special.gammaln))(x))
+
+
 @pytest.mark.parametrize("values", [np.arange(-2, 21, dtype=np.int32), np.array([-0.5, 0.5, 2.5], dtype=np.float32)])
 def test_factorial(values):
     expected = real_special.factorial(values)
