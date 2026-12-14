@@ -124,8 +124,23 @@ def test_uniform_range(minval, maxval, jit):
     np.testing.assert_allclose(got.astype(np.float64), expected.astype(np.float64), rtol=0, atol=atol)
 
 
-# When maxval - minval is infinite or NaN (overflow or an infinite bound), JAX returns NaN everywhere: XLA
-# compiles the scaling as fma(x, width, -width) + minval with x in [1, 2), which is inf - inf.
+# When maxval - minval is infinite or NaN (overflow or an infinite bound), jaxort returns NaN everywhere.
+# JAX's result depends on how XLA compiles max(minval, minval + (x - 1) * width) with x in [1, 2): as
+# fma(x, width, -width) + minval (jaxlib 0.12 on macOS arm64) it is inf - inf = NaN everywhere; computed as
+# written it is e.g. inf for [-3e38, 3e38) and minval for [3e38, -3e38). JAX must give one of the two.
+def _uniform_as_written(key, shape, minval, maxval):
+    bits = np.asarray(real_random.bits(key, shape))
+    floats = ((bits >> 9) | np.uint32(0x3F800000)).view(np.float32) - np.float32(1.0)
+    with np.errstate(all="ignore"):
+        low, high = np.float32(minval), np.float32(maxval)
+        return np.maximum(low, floats * (high - low) + low)
+
+
+def _assert_jax_fused_or_as_written(expected, as_written):
+    same = (expected == as_written) | (np.isnan(expected) & np.isnan(as_written))
+    assert np.all(np.isnan(expected)) or np.all(same), (expected[:4], as_written[:4])
+
+
 NONFINITE_RANGES = [(-3e38, 3e38), (3e38, -3e38), (0.0, np.inf), (-np.inf, 0.0), (-np.inf, np.inf), (np.inf, np.inf),
                     (1.0, np.nan), (np.nan, 1.0)]
 
@@ -139,13 +154,13 @@ def test_uniform_nonfinite_width(minval, maxval, jit):
 
     ours = jaxort.jit(lambda key: func(jaxort_random, key)) if jit else (lambda key: func(jaxort_random, key))
     got, expected = np.asarray(ours(jaxort_random.PRNGKey(7))), np.asarray(func(real_random, real_random.PRNGKey(7)))
-    assert np.all(np.isnan(expected))
+    _assert_jax_fused_or_as_written(expected, _uniform_as_written(real_random.PRNGKey(7), (100,), minval, maxval))
     assert got.dtype == np.float32 and np.all(np.isnan(got))
 
 
-# Bounds passed as traced arguments: under jit with scalar bounds JAX gives NaN like above. With per-row bounds
-# under vmap XLA fuses differently and JAX gives inf instead (e.g. [0, inf) -> inf); jaxort gives NaN for every
-# non-finite width, so for those rows only check that the result is not finite.
+# Bounds passed as traced arguments, as scalars under jit and per row under vmap (where XLA fuses differently
+# and JAX gives inf for [0, inf) even on macOS arm64). jaxort gives NaN for every non-finite width; JAX may
+# give either form (see test_uniform_nonfinite_width).
 def test_uniform_traced_nonfinite_bounds():
     def func(random_impl, low, high):
         return random_impl.uniform(random_impl.PRNGKey(7), (3,), minval=low, maxval=high)
@@ -153,11 +168,14 @@ def test_uniform_traced_nonfinite_bounds():
     for low, high in [(-3e38, 3e38), (0.0, np.inf)]:
         got = np.asarray(jaxort.jit(lambda lo, hi: func(jaxort_random, lo, hi))(np.float32(low), np.float32(high)))
         expected = np.asarray(jax.jit(lambda lo, hi: func(real_random, lo, hi))(np.float32(low), np.float32(high)))
-        assert np.all(np.isnan(expected)) and np.all(np.isnan(got))
+        _assert_jax_fused_or_as_written(expected, _uniform_as_written(real_random.PRNGKey(7), (3,), low, high))
+        assert np.all(np.isnan(got))
 
     minvals = np.array([0.0, 0.0, -3e38, -np.inf], np.float32)
     maxvals = np.array([1.0, np.inf, 3e38, 5.0], np.float32)
     got = np.asarray(jaxort.jit(jaxort.vmap(lambda lo, hi: func(jaxort_random, lo, hi)))(minvals, maxvals))
     expected = np.asarray(jax.jit(jax.vmap(lambda lo, hi: func(real_random, lo, hi)))(minvals, maxvals))
     np.testing.assert_allclose(got[0], expected[0], rtol=0, atol=np.finfo(np.float32).eps)
-    assert np.all(np.isnan(got[1:])) and not np.any(np.isfinite(expected[1:]))
+    assert np.all(np.isnan(got[1:]))
+    for row in range(1, len(minvals)):
+        _assert_jax_fused_or_as_written(expected[row], _uniform_as_written(real_random.PRNGKey(7), (3,), minvals[row], maxvals[row]))
