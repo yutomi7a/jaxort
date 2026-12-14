@@ -51,6 +51,7 @@ Array = numpy.ndarray
 _ALIASES = {
     "jax": sys.modules[__name__],
     "jax.numpy": numpy,
+    "jax.numpy.linalg": numpy.linalg,
     "jax.nn": nn,
     "jax.scipy": scipy,
     "jax.scipy.special": scipy.special,

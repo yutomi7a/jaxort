@@ -130,6 +130,7 @@ from ._trace import (  # noqa: F401
     zeros,
     zeros_like,
 )
+from . import _linalg as linalg  # noqa: F401
 
 
 # Module-level __getattr__ (PEP 562): called only for names not imported above.
