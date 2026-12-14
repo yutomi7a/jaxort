@@ -348,6 +348,14 @@ def _promote(lhs, rhs):
     return builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
 
 
+# Name of an operand of an elementwise op: traced values are cast and padded to the output rank so that
+# ONNX broadcasting lines up behind the batch axis; constants are stored in the model and broadcast from the right.
+def _as_input(operand, dtype, rank):
+    if isinstance(operand, Traced):
+        return _pad(_cast(operand, dtype), rank).name
+    return _graph.const(np.asarray(operand), dtype)
+
+
 # Record an elementwise binary op with broadcasting and dtype promotion.
 # force: compute in this dtype regardless of the operands (e.g. float32 for division).
 # output_dtype: dtype of the result if it differs from the compute dtype (bool for comparisons).
@@ -364,15 +372,7 @@ def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
             dtype = I32
     lhs_shape, rhs_shape = (lhs.shape if lhs_traced else np.shape(lhs)), (rhs.shape if rhs_traced else np.shape(rhs))
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
-
-    # Traced operands are cast and padded to the output rank so that ONNX broadcasting lines up
-    # behind the batch axis; constants are stored in the model and broadcast from the right.
-    def as_input(operand, is_traced):
-        if is_traced:
-            return _pad(_cast(operand, dtype), len(shape)).name
-        return _graph.const(np.asarray(operand), dtype)
-
-    lhs_name, rhs_name = as_input(lhs, lhs_traced), as_input(rhs, rhs_traced)
+    lhs_name, rhs_name = _as_input(lhs, dtype, len(shape)), _as_input(rhs, dtype, len(shape))
     output = Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
     return output if output_dtype else _cast(output, result_dtype)
 
@@ -791,13 +791,8 @@ def where(c, a, b):
     a_shape, b_shape = (a.shape if a_traced else np.shape(a)), (b.shape if b_traced else np.shape(b))
     shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
 
-    def as_input(operand, dtype):
-        if isinstance(operand, Traced):
-            return _pad(_cast(operand, dtype), len(shape)).name
-        return _graph.const(np.asarray(operand), dtype)
-
     select_dtype = {BOOL: I32, U32: I64}.get(dtype, dtype)  # onnxruntime has no Where kernel for bool or uint32
-    output = _graph.op("Where", [as_input(c, BOOL), as_input(a, select_dtype), as_input(b, select_dtype)])
+    output = _graph.op("Where", [_as_input(c, BOOL, len(shape)), _as_input(a, select_dtype, len(shape)), _as_input(b, select_dtype, len(shape))])
     return _cast(Traced(output, shape, select_dtype), dtype)
 
 
