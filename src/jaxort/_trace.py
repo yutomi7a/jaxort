@@ -1555,10 +1555,6 @@ def _numpy_fallback(name):
 
 # ---------------------------------------------------------------- jax stand-in
 
-class Batched(np.ndarray):
-    """A 1-D array of parameter values being vmapped over (outside of tracing)."""
-
-
 # Description of an argument (shape and dtype only), as in jax.ShapeDtypeStruct.
 class ShapeDtypeStruct:
     def __init__(self, shape, dtype):
@@ -1583,10 +1579,6 @@ def eval_shape(f, *args, **kwargs):
         return tree_map(describe, output)
     finally:
         _graph = saved_graph
-
-
-def _flatten(tree):
-    return tree_flatten(tree)[0]
 
 
 def _run_graph(graph, inputs, output_values, feeds):
