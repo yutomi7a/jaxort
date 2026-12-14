@@ -285,6 +285,19 @@ def _vjp_cumsum(inputs, output, attrs, cotangent):
     return [cotangent.sum(axis=axis, keepdims=True) - core.cumsum(cotangent, axis) + cotangent, None]
 
 
+# (A @ B)' = G @ B^T for A and A^T @ G for B, summed over broadcast leading axes. Each product is only
+# recorded for an operand that takes part in the differentiation (they cost as much as the forward MatMul).
+def _vjp_matmul(inputs, output, attrs, cotangent):
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    active = _ACTIVE[-1]
+    lhs_grad = rhs_grad = None
+    if inputs[0] in active:
+        lhs_grad = _sum_to(core._batched_matmul(cotangent, core.swapaxes(rhs, -1, -2)), _shape_of(lhs))
+    if inputs[1] in active:
+        rhs_grad = _sum_to(core._batched_matmul(core.swapaxes(lhs, -1, -2), cotangent), _shape_of(rhs))
+    return [lhs_grad, rhs_grad]
+
+
 # A cast from int / bool stops the gradient.
 def _vjp_cast(inputs, output, attrs, cotangent):
     return [cotangent] if _is_float(inputs[0]) else [None]
@@ -313,7 +326,7 @@ _RULES = {
     "Reshape": _vjp_reshape, "Unsqueeze": _vjp_reshape, "Squeeze": _vjp_reshape,
     "Expand": _vjp_expand, "Transpose": _vjp_transpose,
     "Gather": _vjp_gather, "GatherElements": _vjp_gather_elements, "GatherND": _vjp_gather_nd, "ScatterElements": _vjp_scatter,
-    "Where": _vjp_where, "Concat": _vjp_concat, "CumSum": _vjp_cumsum,
+    "Where": _vjp_where, "Concat": _vjp_concat, "CumSum": _vjp_cumsum, "MatMul": _vjp_matmul,
 }
 
 _ACTIVE = []  # sets of names of values involved in the current differentiation (a stack, for nested differentiation)

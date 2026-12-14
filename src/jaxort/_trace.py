@@ -1123,6 +1123,26 @@ def matmul(a, b):
     return dot(a, b)
 
 
+def _batched_matmul(a, b):
+    """a @ b in float32 for operands with at least two axes (the leading axes broadcast), as one ONNX MatMul.
+
+    dot / matmul multiply and sum, which holds every product a[i, j] * b[j, k] in memory; this does not.
+    Used by the linear algebra functions (differentiable through the MatMul rule in _ad).
+    """
+    if _first_traced(a, b) is None:
+        return _as_constant(np.matmul(np.asarray(a, np.float32), np.asarray(b, np.float32)))
+    a_shape, b_shape = shape(a), shape(b)
+    output_shape = np.broadcast_shapes(a_shape[:-2], b_shape[:-2]) + (a_shape[-2], b_shape[-1])
+
+    # Traced operands are padded to the output rank so that ONNX broadcasting lines up behind the batch axis.
+    def as_input(operand):
+        if isinstance(operand, Traced):
+            return _pad(_cast(operand, F32), len(output_shape)).name
+        return _graph.const(np.asarray(operand), F32)
+
+    return Traced(_graph.op("MatMul", [as_input(a), as_input(b)]), output_shape, F32)
+
+
 # Dot product of the flattened inputs.
 def vdot(a, b):
     return dot(reshape(a, (-1,)), reshape(b, (-1,)))

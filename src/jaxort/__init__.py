@@ -54,6 +54,7 @@ _ALIASES = {
     "jax.numpy.linalg": numpy.linalg,
     "jax.nn": nn,
     "jax.scipy": scipy,
+    "jax.scipy.linalg": scipy.linalg,
     "jax.scipy.special": scipy.special,
     "jax.scipy.stats": scipy.stats,
     "jax.scipy.stats.norm": scipy.stats.norm,
