@@ -321,7 +321,8 @@ def _pad(value, rank):
 
 
 # Promotion order for mixed-dtype operations: the operand with the higher rank wins, as in JAX with
-# x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally (FMA in random).
+# x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally
+# (FMA in random and float32 sums).
 _DTYPE_RANK = {BOOL: 0, U32: 1, I32: 2, I64: 3, F32: 4, np.dtype("float64"): 5}
 _KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}
 
