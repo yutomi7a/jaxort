@@ -85,15 +85,21 @@ def leapfrog(q, p):
 - **`jax.random`**: JAX's threefry2x32 (the `jax_threefry_partitionable=True` layout) computed with uint32 operations.
   `PRNGKey` / `key`, `key_data`, `wrap_key_data`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
   `categorical`, `choice` (`replace=False` only without `p`), `permutation`, `rademacher`, `normal`,
-  `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy` and `multivariate_normal` (concrete
-  `cov`). A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the same thing.
+  `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy` and `multivariate_normal`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the same thing.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` become ONNX Loop (outside `jit` the loop is still one
   model). `cond`, `switch` and `select` with a traced predicate compute every branch and select, like vmapped JAX; with
   a concrete predicate only one branch runs. Also `stop_gradient`, `integer_pow`, `rsqrt`, `clamp`, `iota`,
   `reduce_sum` / `reduce_max` / `reduce_min` and elementwise ops (`lax.add`, `lax.exp`, ...).
+- **Linear algebra**: `jnp.linalg` (`cholesky`, `solve`, `inv`, `slogdet`, `det`, `norm`) and `jax.scipy.linalg`
+  (`cholesky`, `cho_factor`, `cho_solve`, `solve_triangular`, `solve`, `inv`, `det`), on traced values and with
+  gradients and hessians. ONNX has no factorization ops, so Cholesky, triangular solves and LU (with partial pivoting)
+  are ONNX Loops with one iteration per row; their gradients use explicit rules, not the loops. Leading batch axes and
+  `vmap` work. As in JAX, a matrix that is not positive definite gives NaN from `cholesky`.
+- **`jax.scipy.stats`**: `norm`, `binom`, `bernoulli`, `poisson`, `gamma`, `beta`, `expon`, `uniform`, `t`,
+  `dirichlet` and `multivariate_normal` (log densities and densities; some also cdf / sf / ppf).
 - **Other modules**: `jax.numpy` (most elementwise, reduction, indexing and shape functions), `jax.nn` (`relu`,
-  `softplus`, `log_sigmoid`, `softmax`, `log_softmax`, `one_hot`), `jax.scipy.special` (`erf`, `expit`, `factorial`,
-  `gammaln`, `logsumexp`, `xlogy`), `jax.scipy.stats.norm` / `binom`, `jax.tree_util` / `jax.tree`, `jax.typing`.
+  `softplus`, `log_sigmoid`, `softmax`, `log_softmax`, `one_hot`), `jax.scipy.special` (`betaln`, `erf`, `expit`,
+  `factorial`, `gammaln`, `logsumexp`, `xlogy`, `xlog1py`), `jax.tree_util` / `jax.tree`, `jax.typing`.
 - **Dtypes**: float32, int32, int64, uint32 and bool, as in JAX with x64 disabled.
 
 ## Numerical agreement with JAX
@@ -154,7 +160,9 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
 - `x.at[...]` works on constant arrays only, not on traced values.
 - `vmap` supports only `in_axes` of 0 or None and `out_axes` of 0.
 - Not yet in `jax.random`: `shuffle`, `gamma`, `beta`, `dirichlet`, `poisson`, and `choice(replace=False)` with `p`.
-- Some `jax.numpy` functions (e.g. `jnp.linalg`) cannot be used on traced values. Untraced values fall back to NumPy.
+- Some `jax.numpy` functions cannot be used on traced values. Untraced values fall back to NumPy. In `jnp.linalg` these
+  include `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values (`ord=2`, `-2`, `'nuc'`).
+- The gradient of `det` at an exactly singular matrix is NaN (JAX's cofactor rule keeps it finite).
 - No `custom_vjp` / `custom_jvp`, float64 (x64 mode), devices, sharding or `pmap`. `cond` / `switch` with a traced
   predicate evaluate every branch rather than using an ONNX `If`.
 
@@ -168,6 +176,8 @@ Measured on a 4-core Linux CPU:
   1M elements).
 - `where` with two traced float operands, and therefore a traced `cond`, costs about twice a single ONNX Where.
   onnxruntime's Where turns `-0.0` into `+0.0`, and keeping the sign takes three Where nodes and a multiply.
+- The factorizations run one Loop iteration per row, so they suit small matrices: on a laptop, `cholesky` takes about
+  0.2 ms at n = 10, 2 ms at n = 100 and 20 ms at n = 300; LU-based `solve` and `slogdet` about four times as long.
 
 ## Development
 

@@ -15,10 +15,12 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Layout (src/jaxort, ~3k lines)
 - `_trace.py` tracing core (`Traced`, `ConstArray`, jit, vmap, jnp ops)
 - `_ad.py` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
+- `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
-- Public stand-ins: `numpy`, `lax`, `random`, `nn`, `scipy.special`, `scipy.stats.norm` / `binom`, `tree`, `tree_util`, `typing`
+- Public stand-ins: `numpy` (and `numpy.linalg`), `lax`, `random`, `nn`, `scipy.linalg`, `scipy.special`,
+  `scipy.stats` (norm, binom, bernoulli, poisson, gamma, beta, expon, uniform, t, dirichlet, multivariate_normal), `tree`, `tree_util`, `typing`
 
 ## Semantics vs JAX
 - `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~2e-5.
@@ -28,9 +30,11 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
   bit-exact with JAX in value and gradient; float exponents use ONNX `Pow`.
 - Traced dtypes: float32, int32, int64, uint32, bool (float64 only internally in random and float32 sums), like JAX with x64 disabled.
 - `jnp` names not implemented fall back to NumPy and raise NotImplementedError on traced values.
+- Linear algebra matches JAX's conventions: only the read triangle is used, a non-positive-definite `cholesky` is NaN in
+  the lower triangle, `slogdet` of a singular matrix is (0, -inf), `det` is sign * exp(logdet) (the pivot product for n <= 3).
 
 ## Not supported yet (roadmap)
-- More `jnp` functions on traced values
+- More `jnp` functions on traced values; `jnp.linalg` `eigh` / `svd` / `qr` / `lstsq`
 - `cond`/`switch` as real ONNX `If`
 - while_loop differentiation (JAX lacks it too; low priority)
 - custom_vjp / custom_jvp; devices, sharding, pmap
@@ -40,6 +44,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Performance (4-core Linux CPU)
 - First call (trace + export + session): 2–14 ms
 - Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
+- Factorizations (`cholesky`, LU) loop over rows: ~2 ms for Cholesky at n = 100, ~20 ms at n = 300; LU about 4x that
 - `where` with two traced float operands (and so a traced `cond`) takes about twice as long as one Where: onnxruntime's
   Where turns -0.0 into +0.0, and keeping it costs three Where nodes and a Mul (see `where` in `_trace.py`)
 
