@@ -273,3 +273,113 @@ def test_matmul_vjp_with_constant_and_broadcast_operands():
 
     expected = jax.grad(lambda x: real_jnp.sum(real_jnp.sin(x @ SPD + SPD[:3, :3] @ x)))(left)
     assert_tree_close(jaxort.grad(loss)(left), expected, tol=1e-5)
+
+
+# ---------------------------------------------------------------- LU: solve, inv, slogdet, det
+
+GENERAL = RNG.normal(size=(4, 4)).astype(np.float32)
+SQUARE_CASES = {
+    "1x1": RNG.normal(size=(1, 1)),
+    "2x2": RNG.normal(size=(2, 2)),
+    "3x3": RNG.normal(size=(3, 3)),
+    "4x4": GENERAL,
+    "6x6": RNG.normal(size=(6, 6)),
+    "batch": RNG.normal(size=(2, 3, 3)),
+    "zero_top_left": np.array([[0.0, 2.0, 1.0], [3.0, 1.0, 0.0], [1.0, 1.0, 1.0]]),  # needs a row swap
+    "tie_pivot": np.array([[1.0, 2.0], [-1.0, 3.0]]),  # equal |values|: the first one is the pivot
+    "singular": np.array([[1.0, 2.0], [2.0, 4.0]]),
+    "singular_4x4": np.outer(np.arange(1.0, 5.0), np.arange(1.0, 5.0)),
+    "zero": np.zeros((3, 3)),
+    "negative_zero": -np.zeros((2, 2)),
+    "nan": np.array([[1.0, np.nan], [0.5, 2.0]]),
+    "tiny": GENERAL * 1e-12,
+    "huge": GENERAL * 1e9,
+}
+
+
+@pytest.mark.parametrize("name", sorted(SQUARE_CASES))
+def test_slogdet_and_det(name):
+    a = np.asarray(SQUARE_CASES[name], np.float32)
+    expected_sign, expected_log = real_jnp.linalg.slogdet(a)
+    sign, log_abs_det = jaxort.jit(jnp.linalg.slogdet)(a)
+    assert_tree_close(sign, expected_sign, exact=True)
+    assert_tree_close(log_abs_det, expected_log, tol=2e-6)
+    # Relative tolerance: the 4x4 and larger determinants are exp(log |det|), which is rounded in float32.
+    expected_det = np.asarray(real_jnp.linalg.det(a))
+    got_det = np.asarray(jaxort.jit(jnp.linalg.det)(a))
+    np.testing.assert_allclose(got_det, expected_det, rtol=1e-5, atol=1e-30)
+    assert_tree_close(jnp.linalg.slogdet(a), real_jnp.linalg.slogdet(a), tol=2e-6)  # constants outside jit
+
+
+@pytest.mark.parametrize("name", ["1x1", "2x2", "3x3", "4x4", "6x6", "batch", "zero_top_left", "tie_pivot", "tiny", "huge"])
+def test_solve_and_inv(name):
+    a = np.asarray(SQUARE_CASES[name], np.float32)
+    size = a.shape[-1]
+    for b in (np.arange(1.0, size + 1, dtype=np.float32), np.arange(2.0 * size, dtype=np.float32).reshape(size, 2) - 3):
+        expected = real_jnp.linalg.solve(a, b)
+        assert_tree_close(jaxort.jit(jnp.linalg.solve)(a, b), expected, tol=1e-4)
+        assert_tree_close(jnp.linalg.solve(a, b), expected, tol=1e-4)
+    scale = np.abs(np.asarray(real_jnp.linalg.inv(a))).max()
+    assert_tree_close(jaxort.jit(jnp.linalg.inv)(a) / scale, real_jnp.linalg.inv(a) / scale, tol=1e-5)
+
+
+def test_solve_singular_and_nan_like_jax():
+    for a in (SQUARE_CASES["singular"], SQUARE_CASES["nan"]):
+        a, b = np.asarray(a, np.float32), np.array([1.0, 1.0], np.float32)
+        assert_tree_close(jaxort.jit(jnp.linalg.solve)(a, b), real_jnp.linalg.solve(a, b))
+
+
+def test_solve_broadcasts_batches_and_vmaps():
+    batch, rhs = np.asarray(SQUARE_CASES["batch"], np.float32), RHS[:3, :2].copy()
+    assert_tree_close(jaxort.jit(jnp.linalg.solve)(batch, rhs), real_jnp.linalg.solve(batch, rhs), tol=1e-4)
+    assert_tree_close(jaxort.vmap(jnp.linalg.solve, (0, None))(batch, rhs[:, 0]),
+                      jax.vmap(real_jnp.linalg.solve, (0, None))(batch, rhs[:, 0]), tol=1e-4)
+    with pytest.raises(ValueError):
+        jnp.linalg.solve(batch, RHS[:2, :3])  # an old-style batched vector solve, rejected like JAX
+
+
+def loss_through_lu(n):
+    return lambda a, b: (n.sum(n.sin(n.linalg.solve(a, b))) + n.sum(n.linalg.slogdet(a)[1]) + n.sum(n.linalg.det(a))
+                         + n.sum(n.linalg.inv(a) ** 2))
+
+
+@pytest.mark.parametrize("name", ["2x2", "3x3", "4x4", "batch", "zero_top_left"])
+def test_lu_gradients(name):
+    a = np.asarray(SQUARE_CASES[name], np.float32)
+    b = np.linspace(-1, 1, a.shape[-1] * 2, dtype=np.float32).reshape(a.shape[-1], 2)
+    got = jaxort.grad(loss_through_lu(jnp), argnums=(0, 1))(a, b)
+    expected = jax.grad(loss_through_lu(real_jnp), argnums=(0, 1))(a, b)
+    scale = max(np.abs(np.asarray(leaf)).max() for leaf in expected)
+    assert_tree_close([leaf / scale for leaf in got], [leaf / scale for leaf in expected], tol=1e-5)
+
+
+def test_lu_hessians():
+    a, b = np.asarray(SQUARE_CASES["3x3"], np.float32), np.array([0.5, -1.0, 2.0], np.float32)
+    for function in (lambda n: lambda x: n.linalg.slogdet(x)[1], lambda n: lambda x: n.linalg.det(x),
+                     lambda n: lambda x: n.sum(n.linalg.solve(x, b) ** 3), lambda n: lambda x: n.sum(n.linalg.inv(x) ** 2)):
+        expected = jax.hessian(function(real_jnp))(a)
+        scale = np.abs(np.asarray(expected)).max()
+        assert_tree_close(jaxort.hessian(function(jnp))(a) / scale, expected / scale, tol=1e-5)
+
+
+@pytest.mark.parametrize("assume_a", ["gen", "sym", "pos"])
+@pytest.mark.parametrize("lower", [True, False])
+@pytest.mark.parametrize("rhs", [RHS, RHS[:, 0]], ids=["matrix", "vector"])
+def test_scipy_solve(assume_a, lower, rhs):
+    rhs = np.ascontiguousarray(rhs)
+
+    def solve(lib):
+        return lambda a, b: lib.scipy.linalg.solve(a, b, lower=lower, assume_a=assume_a)
+
+    def loss(lib):
+        return lambda a, b: lib.numpy.sum(solve(lib)(a, b) ** 2)
+
+    assert_tree_close(jaxort.jit(solve(jaxort))(SPD, rhs), solve(jax)(SPD, rhs), tol=1e-5)
+    assert_tree_close(jaxort.grad(loss(jaxort), argnums=(0, 1))(SPD, rhs), jax.grad(loss(jax), argnums=(0, 1))(SPD, rhs), tol=1e-5)
+
+
+def test_scipy_inv_det():
+    assert_tree_close(jaxort.jit(jaxort.scipy.linalg.inv)(GENERAL), jax.scipy.linalg.inv(GENERAL), tol=1e-5)
+    assert_tree_close(jaxort.jit(jaxort.scipy.linalg.det)(GENERAL), jax.scipy.linalg.det(GENERAL), tol=1e-5)
+    with pytest.raises(ValueError):
+        jaxort.scipy.linalg.solve(SPD, RHS, assume_a="banded")

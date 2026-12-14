@@ -7,6 +7,7 @@ batch axes. Each of these primitives computes its value from stop_gradient copie
 VJP rule (core._with_vjp) written with the primitives themselves, so gradients do not go through the
 loops and can be differentiated again (hessian).
 """
+import collections
 import functools
 
 import numpy as np
@@ -208,6 +209,132 @@ def _triangular_solve(a, b, lower, transpose=False, unit_diagonal=False):
     return solution
 
 
+# ---------------------------------------------------------------- LU with partial pivoting
+
+def _lu_value(a):
+    """LU factorization of `a` (..., n, n) with partial pivoting, one column per Loop iteration (as LAPACK's getf2).
+
+    Returns (lu, permutation, permutation_sign): lu holds U and, below the diagonal, the multipliers of the
+    unit lower triangular L, with a[permutation] = L U. The permutation is float32 (exact up to 2^24 rows).
+    As in LAPACK, the first largest |value| is the pivot and a zero pivot column is left as it is.
+    """
+    size = a.shape[-1]
+    positions = np.arange(size, dtype=np.int32)
+    float_positions = positions.astype(np.float32)
+
+    def body(step, carries):
+        matrix, permutation, permutation_sign = carries
+        is_step = core.equal(positions, step)
+        candidates = _select(core.greater_equal(positions, step), core.abs(_pick(matrix, step, -1)), -1.0)
+        pivot_index = core.argmax(candidates, axis=-1)
+        is_pivot = core.equal(core.expand_dims(pivot_index, -1), positions)
+        # Swap rows `step` and `pivot_index` (the same row when they are equal).
+        step_row, pivot_row = _pick(matrix, step, -2), _pick_rows(matrix, is_pivot)
+        matrix = _select(core.expand_dims(is_step, -1), core.expand_dims(pivot_row, -2),
+                         _select(core.expand_dims(is_pivot, -1), core.expand_dims(step_row, -2), matrix))
+        step_entry = core.expand_dims(_pick(permutation, step, -1), -1)
+        pivot_entry = core.sum(_select(is_pivot, permutation, 0.0), axis=-1, keepdims=True)
+        permutation = _select(is_step, pivot_entry, _select(is_pivot, step_entry, permutation))
+        permutation_sign = _select(core.not_equal(pivot_index, step), -permutation_sign, permutation_sign)
+        # Eliminate below the pivot, keeping the multipliers in the column.
+        column, pivot_row = _pick(matrix, step, -1), _pick(matrix, step, -2)
+        pivot = core.expand_dims(_pick(column, step, -1), -1)
+        below = core.greater(positions, step)
+        multipliers = _select(below, column / _select(core.equal(pivot, 0.0), 1.0, pivot), 0.0)
+        right = core.greater(positions, step)
+        update = core.expand_dims(multipliers, -1) * core.expand_dims(pivot_row, -2)
+        trailing = core.logical_and(core.expand_dims(below, -1), core.expand_dims(right, -2))
+        matrix = _select(trailing, matrix - update, matrix)
+        in_column = core.logical_and(core.expand_dims(below, -1), core.expand_dims(is_step, -2))
+        matrix = _select(in_column, core.expand_dims(multipliers, -1), matrix)
+        return [matrix, permutation, permutation_sign], []
+
+    batch_shape = a.shape[:-2]
+    permutation = core._batch_const(np.broadcast_to(float_positions, batch_shape + (size,)), a)
+    sign = core._batch_const(np.ones(batch_shape, np.float32), a)
+    (lu, permutation, permutation_sign), _ = core._loop(size, [a, permutation, sign], body)
+    return lu, permutation, permutation_sign
+
+
+def _pick_rows(matrix, is_row):
+    """The row of `matrix` (..., n, n) marked by the one-hot boolean `is_row` (..., n)."""
+    return core.sum(_select(core.expand_dims(is_row, -1), matrix, 0.0), axis=-2)
+
+
+def _lu_solve_value(lu, permutation, b):
+    """x with a x = b from the LU factorization of a, for b (..., n, k)."""
+    size = lu.shape[-1]
+    # Reorder the equations like the rows of a: one-hot rows of the permutation, applied with a MatMul.
+    permutation_matrix = core.equal(core.expand_dims(permutation, -1), np.arange(size, dtype=np.float32)).astype(F32)
+    permuted = core._batched_matmul(permutation_matrix, b)
+    half = _lower_solve_value(lu, permuted, unit_diagonal=True)
+    return _triangular_solve_value(lu, half, lower=False, transpose=False, unit_diagonal=False)
+
+
+def _solve(a, b):
+    """x with a x = b for a (..., n, n) and b (..., n, k) (JAX's lax.linalg._solve, through LU)."""
+    from ._ad import _sum_to
+
+    if a.shape[-1] == 0:
+        return b
+    a_value = core._stop_gradient(a)
+    a_value = _as_traced(a_value, core._first_traced(a, b))
+    lu, permutation, _ = _lu_value(a_value)
+    value = _lu_solve_value(lu, permutation, core._stop_gradient(b))
+    primals = [operand for operand in (a, b) if isinstance(operand, Traced)]
+
+    # The gradient for b solves the transposed system; the one for a is -b_grad x^T.
+    def vjp(cotangent):
+        b_grad = _solve(_transpose(a), cotangent)
+        grads = []
+        if isinstance(a, Traced):
+            grads.append(_sum_to(-core._batched_matmul(b_grad, _transpose(solution)), a.shape))
+        if isinstance(b, Traced):
+            grads.append(_sum_to(b_grad, b.shape))
+        return grads
+
+    solution = core._with_vjp(value, primals, vjp)
+    return solution
+
+
+def _inverse(a):
+    return _solve(a, np.broadcast_to(np.eye(a.shape[-1], dtype=np.float32), a.shape))
+
+
+def _sign_and_log_abs_det(a):
+    """Values of (sign, log |det a|) from the LU factorization, as JAX's _slogdet_lu (sign 0 and -inf for a
+    zero pivot), and the determinant as JAX computes it: sign * exp(log |det|), or for n <= 3 (JAX's
+    closed-form _det_2x2 / _det_3x3) the product of the pivots."""
+    size = a.shape[-1]
+    if size == 0:
+        ones = core._batch_const(np.ones(a.shape[:-2], np.float32), a)
+        return ones, ones * 0.0, ones
+    lu, _, permutation_sign = _lu_value(a)
+    diagonal = core.diagonal(lu, 0, -2, -1)
+    is_zero = core.any(core.equal(diagonal, 0.0), axis=-1)
+    sign = _select(is_zero, 0.0, permutation_sign * core.prod(core.sign(diagonal), axis=-1))
+    log_abs_det = _select(is_zero, -np.inf, core.sum(core.log(core.abs(diagonal)), axis=-1))
+    det = permutation_sign * core.prod(diagonal, axis=-1) if size <= 3 else sign * core.exp(log_abs_det)
+    return sign, log_abs_det, det
+
+
+# d log|det a| = trace(a^-1 da), so its gradient is the transposed inverse; det's is det times that.
+# (JAX's det rule uses cofactors, which stay finite at singular matrices; here they give NaN.)
+def _inverse_transpose_times(cotangent, a):
+    return core.expand_dims(cotangent, (-1, -2)) * _transpose(_inverse(a))
+
+
+def _slogdet(a):
+    sign, log_abs_det, _ = _sign_and_log_abs_det(core._stop_gradient(a))
+    return sign, core._with_vjp(log_abs_det, [a], lambda cotangent: [_inverse_transpose_times(cotangent, a)])
+
+
+def _det(a):
+    _, _, value = _sign_and_log_abs_det(core._stop_gradient(a))
+    det = core._with_vjp(value, [a], lambda cotangent: [_inverse_transpose_times(cotangent * det, a)])
+    return det
+
+
 # ---------------------------------------------------------------- jnp.linalg
 
 def cholesky(a, *, upper=False, symmetrize_input=True):
@@ -219,6 +346,44 @@ def cholesky(a, *, upper=False, symmetrize_input=True):
         a = (a + _transpose(a)) / 2
     factor = _apply(_cholesky, a)
     return _transpose(factor) if upper else factor
+
+
+SlogdetResult = collections.namedtuple("SlogdetResult", ["sign", "logabsdet"])
+
+
+def solve(a, b):
+    """x with a x = b, through LU with partial pivoting. b is a vector if it is 1-D, else (..., n, k)."""
+    a, b = _inexact(a), _inexact(b)
+    if a.ndim < 2:
+        raise ValueError(f"left hand array must be at least two dimensional; got {a.shape=}")
+    _check_square(a, "solve")
+    if b.ndim > 1 and a.ndim == b.ndim + 1 and a.shape[-1] == b.shape[-1] and a.shape[-1] != b.shape[-2]:
+        raise ValueError(f"Invalid shapes for solve: {a.shape}, {b.shape}. Use solve(a, b[..., None]).squeeze(-1) "
+                         "for a batched 1-dimensional solve.")
+    if b.ndim == 1:
+        return core.squeeze(_apply(_solve, a, core.expand_dims(b, -1)), -1)
+    return _apply(_solve, a, b)
+
+
+def inv(a):
+    a = _inexact(a)
+    _check_square(a, "inv")
+    return _apply(_inverse, a)
+
+
+def slogdet(a, *, method=None):
+    """Sign and log of the absolute value of the determinant (sign 0 and -inf for a singular matrix)."""
+    if method not in (None, "lu"):
+        raise NotImplementedError(f"slogdet with method={method!r}")
+    a = _inexact(a)
+    _check_square(a, "slogdet")
+    return SlogdetResult(*_apply(_slogdet, a))
+
+
+def det(a):
+    a = _inexact(a)
+    _check_square(a, "det")
+    return _apply(_det, a)
 
 
 def _axes_tuple(axis, ndim):

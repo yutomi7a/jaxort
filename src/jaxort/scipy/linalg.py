@@ -64,6 +64,51 @@ def cho_solve(c_and_lower, b, overwrite_b=False, check_finite=True):
     return _triangular(factor, half, vector, lower, transpose=lower)
 
 
+def _positive_definite_solve(a, b, lower):
+    """x with a x = b through the Cholesky factor of a (assume_a='pos'). As in JAX (custom_linear_solve with
+    symmetric=True), the gradient for b reuses the factor and the gradient for a is -b_grad x^T."""
+    from .._ad import _sum_to
+
+    factors = (_linalg._cholesky(a) if lower else _transpose(_linalg._cholesky(_transpose(a))), lower)
+    factors = (core._stop_gradient(factors[0]), lower)
+    value = cho_solve(factors, core._stop_gradient(b))
+    primals = [operand for operand in (a, b) if isinstance(operand, core.Traced)]
+
+    def vjp(cotangent):
+        b_grad = cho_solve(factors, cotangent)
+        grads = []
+        if isinstance(a, core.Traced):
+            grads.append(_sum_to(-core._batched_matmul(b_grad, _transpose(solution)), a.shape))
+        if isinstance(b, core.Traced):
+            grads.append(_sum_to(b_grad, b.shape))
+        return grads
+
+    solution = core._with_vjp(value, primals, vjp)
+    return solution
+
+
+def solve(a, b, lower=False, overwrite_a=False, overwrite_b=False, debug=False, check_finite=True, assume_a="gen"):
+    """x with a x = b. assume_a='pos' solves through the Cholesky factor (of the `lower` or upper triangle)."""
+    valid_assume_a = ["gen", "sym", "her", "pos"]
+    if assume_a not in valid_assume_a:
+        raise ValueError(f"Expected assume_a to be one of {valid_assume_a}; got {assume_a!r}")
+    if assume_a != "pos":
+        return _linalg.solve(a, b)
+    a, b = _inexact(a), _inexact(b)
+    _check_square(a, "solve")
+    if core.ndim(a) == core.ndim(b) + 1:  # b is (..., n)
+        return core.squeeze(_apply(_positive_definite_solve, a, core.expand_dims(b, -1), lower=lower), -1)
+    return _apply(_positive_definite_solve, a, b, lower=lower)
+
+
+def inv(a, overwrite_a=False, check_finite=True):
+    return _linalg.inv(a)
+
+
+def det(a, overwrite_a=False, check_finite=True):
+    return _linalg.det(a)
+
+
 # Any other name comes from SciPy, wrapped so that it rejects traced values.
 def __getattr__(name):
     if name.startswith("__"):
