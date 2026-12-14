@@ -26,7 +26,6 @@ CASES = {
     "bits": (lambda random_impl, key: random_impl.bits(key, (5,)), True),
     "uniform": (lambda random_impl, key: random_impl.uniform(key, (1000,)), True),
     "uniform_scalar": (lambda random_impl, key: random_impl.uniform(key), True),
-    "uniform_range": (lambda random_impl, key: random_impl.uniform(key, (3, 4), minval=-2.0, maxval=5.0), True),
     "normal": (lambda random_impl, key: random_impl.normal(key, (2000,)), False),
     "normal_2d": (lambda random_impl, key: random_impl.normal(key, (3, 5)), False),
     "bernoulli": (lambda random_impl, key: random_impl.bernoulli(key, 0.3, (1000,)), True),
@@ -102,3 +101,24 @@ def test_known_bits_without_jax_semantics_change():
 def test_key_must_be_single():
     with pytest.raises(TypeError):
         jaxort_random.normal(jaxort_random.split(jaxort_random.PRNGKey(0), 3))
+
+
+# uniform with a range ends in minval + f * (maxval - minval). XLA fuses this into one FMA on some CPUs
+# (x86 Linux) and rounds twice on others (macOS arm64), so JAX itself differs by a few ulp between
+# platforms. jaxort uses the fused form; allow one float32 epsilon of the range. The random bits and
+# the [0, 1) floats are still checked bit for bit by "bits" and "uniform".
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("minval, maxval", [(-2.0, 5.0), (0.0, 1e-30), (-1e30, 1e30), (1e6, 1e6 + 1.0)])
+def test_uniform_range(minval, maxval, jit):
+    def func(random_impl, key):
+        return random_impl.uniform(key, (1000,), minval=minval, maxval=maxval)
+
+    ours = jaxort.jit(lambda key: func(jaxort_random, key)) if jit else (lambda key: func(jaxort_random, key))
+    theirs = jax.jit(lambda key: func(real_random, key)) if jit else (lambda key: func(real_random, key))
+    got, expected = np.asarray(ours(jaxort_random.PRNGKey(7))), np.asarray(theirs(real_random.PRNGKey(7)))
+    assert got.dtype == expected.dtype == np.float32
+    # Rounding can reach maxval itself (JAX does the same, e.g. for [1e6, 1e6 + 1)).
+    assert np.all(np.isfinite(got)) and np.all(got >= np.float32(minval)) and np.all(got <= np.float32(maxval))
+    width = np.float64(np.float32(maxval)) - np.float64(np.float32(minval))
+    atol = np.finfo(np.float32).eps * max(width, np.spacing(np.float32(abs(maxval))))
+    np.testing.assert_allclose(got.astype(np.float64), expected.astype(np.float64), rtol=0, atol=atol)
