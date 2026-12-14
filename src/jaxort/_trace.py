@@ -256,9 +256,7 @@ class Traced:
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_traced(self, keys)
         indices = np.arange(self.size).reshape(self.shape)[key]
-        flat = Traced(_graph.op("Reshape", [self.name, _graph.const([0, -1], I64)]), (self.size,), self.dtype).name
-        output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
-        return Traced(output, indices.shape, self.dtype)
+        return _gather_positions(self, indices)
 
     # Python operators. The r-variants cover `constant <op> traced`.
     # `/` always computes in float32.
@@ -563,6 +561,13 @@ def _reduce(op_type, value, axis, keepdims):
     shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)
     result = Traced(output, shape, value.dtype)
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
+
+
+def _gather_positions(value, indices):
+    """Elements of a traced value at constant flat (row-major) positions, in the shape of `indices`."""
+    flat = Traced(_graph.op("Reshape", [value.name, _graph.const([0, -1], I64)]), (value.size,), value.dtype).name
+    output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
+    return Traced(output, indices.shape, value.dtype)
 
 
 def _gather_const(table, key):
@@ -1110,8 +1115,7 @@ def diagonal(x, offset=0, axis1=0, axis2=1):
         return _as_constant(np.diagonal(x, offset, axis1, axis2))
     # Take the diagonal of the flat positions with NumPy, then Gather them from the flat value.
     indices = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)
-    flat_name = Traced(_graph.op("Reshape", [x.name, _graph.const([0, -1], I64)]), (x.size,), x.dtype).name
-    return Traced(_graph.op("Gather", [flat_name, _graph.const(indices, I64)], axis=1), indices.shape, x.dtype)
+    return _gather_positions(x, indices)
 
 
 # Shape queries work on traced values too, because shapes are static.
