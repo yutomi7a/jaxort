@@ -60,3 +60,17 @@ def test_pyodide_matches_cpython(wheel, script):
     assert got.keys() == expected.keys()
     for name in expected:
         numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, err_msg=name)
+
+
+# The runner used to call process.exit while writes to a pipe were still queued, so only the first 64 KB of
+# stdout reached the caller. Check that long lines, many lines and stderr all arrive through pipes.
+def test_runner_flushes_large_output(wheel, tmp_path):
+    script = tmp_path / "large_output.py"
+    script.write_text('import sys\nprint("A" * 200_000)\nfor index in range(20_000):\n    print(f"line {index:05d}")\n'
+                      'sys.stderr.write("E" * 100_000 + "\\n")\nprint("END")\n')
+    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
+                            capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stderr[-3000:]
+    lines = result.stdout.splitlines()
+    assert lines[0] == "A" * 200_000 and lines[1:-1] == [f"line {index:05d}" for index in range(20_000)] and lines[-1] == "END"
+    assert "E" * 100_000 in result.stderr
