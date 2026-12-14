@@ -224,7 +224,13 @@ def uniform(key: Key, shape: ShapeLike = (), dtype=None, minval=0.0, maxval=1.0)
     floats = core._cast(mantissa_bits, F32) if isinstance(mantissa_bits, Traced) else np.asarray(mantissa_bits).astype(np.float32)
     floats = floats * np.float32(2.0 ** -23)
     # Scale into [minval, maxval); the maximum guards against rounding below minval.
-    samples = core.maximum(minval, _fma(floats, maxval - minval, minval))
+    # An infinite or NaN width (e.g. minval=-3e38, maxval=3e38, or an infinite bound) gives NaN everywhere,
+    # like JAX: XLA compiles (x - 1) * width + minval with x in [1, 2) as fma(x, width, -width) + minval,
+    # which is inf - inf there. Overflow in the eager computation is expected, so it does not warn.
+    with np.errstate(over="ignore", invalid="ignore"):
+        width = maxval - minval
+        scaled = core.where(core.isfinite(width), _fma(floats, width, minval), np.float32(np.nan))
+        samples = core.maximum(minval, scaled)
     return core.broadcast_to(samples, out_shape) if core.shape(samples) != out_shape else _out(samples)
 
 

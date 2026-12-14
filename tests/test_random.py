@@ -108,7 +108,7 @@ def test_key_must_be_single():
 # platforms. jaxort uses the fused form; allow one float32 epsilon of the range. The random bits and
 # the [0, 1) floats are still checked bit for bit by "bits" and "uniform".
 @pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
-@pytest.mark.parametrize("minval, maxval", [(-2.0, 5.0), (0.0, 1e-30), (-1e30, 1e30), (1e6, 1e6 + 1.0)])
+@pytest.mark.parametrize("minval, maxval", [(-2.0, 5.0), (0.0, 1e-30), (-1e30, 1e30), (1e6, 1e6 + 1.0), (-0.0, 0.0)])
 def test_uniform_range(minval, maxval, jit):
     def func(random_impl, key):
         return random_impl.uniform(key, (1000,), minval=minval, maxval=maxval)
@@ -122,3 +122,42 @@ def test_uniform_range(minval, maxval, jit):
     width = np.float64(np.float32(maxval)) - np.float64(np.float32(minval))
     atol = np.finfo(np.float32).eps * max(width, np.spacing(np.float32(abs(maxval))))
     np.testing.assert_allclose(got.astype(np.float64), expected.astype(np.float64), rtol=0, atol=atol)
+
+
+# When maxval - minval is infinite or NaN (overflow or an infinite bound), JAX returns NaN everywhere: XLA
+# compiles the scaling as fma(x, width, -width) + minval with x in [1, 2), which is inf - inf.
+NONFINITE_RANGES = [(-3e38, 3e38), (3e38, -3e38), (0.0, np.inf), (-np.inf, 0.0), (-np.inf, np.inf), (np.inf, np.inf),
+                    (1.0, np.nan), (np.nan, 1.0)]
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("minval, maxval", NONFINITE_RANGES)
+def test_uniform_nonfinite_width(minval, maxval, jit):
+    def func(random_impl, key):
+        return random_impl.uniform(key, (100,), minval=minval, maxval=maxval)
+
+    ours = jaxort.jit(lambda key: func(jaxort_random, key)) if jit else (lambda key: func(jaxort_random, key))
+    got, expected = np.asarray(ours(jaxort_random.PRNGKey(7))), np.asarray(func(real_random, real_random.PRNGKey(7)))
+    assert np.all(np.isnan(expected))
+    assert got.dtype == np.float32 and np.all(np.isnan(got))
+
+
+# Bounds passed as traced arguments: under jit with scalar bounds JAX gives NaN like above. With per-row bounds
+# under vmap XLA fuses differently and JAX gives inf instead (e.g. [0, inf) -> inf); jaxort gives NaN for every
+# non-finite width, so for those rows only check that the result is not finite.
+def test_uniform_traced_nonfinite_bounds():
+    def func(random_impl, low, high):
+        return random_impl.uniform(random_impl.PRNGKey(7), (3,), minval=low, maxval=high)
+
+    for low, high in [(-3e38, 3e38), (0.0, np.inf)]:
+        got = np.asarray(jaxort.jit(lambda lo, hi: func(jaxort_random, lo, hi))(np.float32(low), np.float32(high)))
+        expected = np.asarray(jax.jit(lambda lo, hi: func(real_random, lo, hi))(np.float32(low), np.float32(high)))
+        assert np.all(np.isnan(expected)) and np.all(np.isnan(got))
+
+    minvals = np.array([0.0, 0.0, -3e38, -np.inf], np.float32)
+    maxvals = np.array([1.0, np.inf, 3e38, 5.0], np.float32)
+    got = np.asarray(jaxort.jit(jaxort.vmap(lambda lo, hi: func(jaxort_random, lo, hi)))(minvals, maxvals))
+    expected = np.asarray(jax.jit(jax.vmap(lambda lo, hi: func(real_random, lo, hi)))(minvals, maxvals))
+    np.testing.assert_allclose(got[0], expected[0], rtol=0, atol=np.finfo(np.float32).eps)
+    assert np.all(np.isnan(got[1:])) and not np.any(np.isfinite(expected[1:]))
