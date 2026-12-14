@@ -71,8 +71,6 @@ def test_eager(name):
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_jit(name):
     func, exact = CASES[name]
-    if name == "multivariate_normal":
-        pytest.skip("cov must be concrete (recording is supported)")
     got = jaxort.jit(lambda key: func(jaxort_random, key))(jaxort_random.PRNGKey(7))
     assert_tree_close(got, jax.jit(lambda key: func(real_random, key))(real_random.PRNGKey(7)), tol=2e-5, exact=exact)
 
@@ -178,3 +176,23 @@ def test_uniform_traced_nonfinite_bounds():
     assert np.all(np.isnan(got[1:]))
     for row in range(1, len(minvals)):
         _assert_jax_fused_or_as_written(expected[row], _uniform_as_written(real_random.PRNGKey(7), (3,), minvals[row], maxvals[row]))
+
+
+# The covariance (and mean) may be traced, batched, and differentiated (the reparameterization trick).
+def test_multivariate_normal_traced_covariance():
+    key = real_random.PRNGKey(11)
+    batch = np.stack([COVARIANCE, 2 * COVARIANCE])
+
+    def draw(random_impl):
+        return lambda mean, cov: random_impl.multivariate_normal(key, mean, cov, (4, 2))
+
+    assert_tree_close(jaxort.jit(draw(jaxort_random))(MEAN, batch), jax.jit(draw(real_random))(MEAN, batch), tol=2e-5)
+
+    def loss(random_impl, numpy_impl):
+        return lambda mean, cov: numpy_impl.sum(draw(random_impl)(mean, cov) ** 2)
+
+    got = jaxort.grad(loss(jaxort_random, jaxort.numpy), (0, 1))(MEAN, batch)
+    assert_tree_close(got, jax.grad(loss(real_random, jax.numpy), (0, 1))(MEAN, batch), tol=2e-5)
+    # Not positive definite: NaN samples, as in JAX.
+    indefinite = np.array([[1.0, 2.0], [2.0, 1.0]], np.float32)
+    assert_tree_close(jaxort_random.multivariate_normal(key, MEAN, indefinite), real_random.multivariate_normal(key, MEAN, indefinite))

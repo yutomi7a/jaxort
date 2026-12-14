@@ -14,6 +14,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from . import _linalg
 from . import _trace as core
 from ._trace import F32, I32, U32, Traced
 
@@ -332,22 +333,26 @@ def cauchy(key, shape=(), dtype=None):
 
 
 def multivariate_normal(key, mean, cov, shape=None, dtype=None, method="cholesky"):
-    """Multivariate normal. cov must be a concrete (not traced) value (the Cholesky factorization is done in NumPy)."""
+    """Multivariate normal: mean + L z, where L is the Cholesky factor of cov (as jnp.linalg.cholesky, so
+    cov may be traced and differentiated) and z is standard normal."""
     _check_float(dtype)
-    if isinstance(cov, Traced):
-        raise NotImplementedError("multivariate_normal does not yet support a traced cov")
     if method != "cholesky":
         raise NotImplementedError("multivariate_normal only supports method='cholesky'")
-    cov = np.asarray(cov, dtype=np.float32)
-    mean_shape = core.shape(mean)
+    mean_shape, cov_shape = core.shape(mean), core.shape(cov)
+    if len(mean_shape) < 1:
+        raise ValueError(f"multivariate_normal requires mean.ndim >= 1, got mean.ndim == {len(mean_shape)}")
+    if len(cov_shape) < 2:
+        raise ValueError(f"multivariate_normal requires cov.ndim >= 2, got cov.ndim == {len(cov_shape)}")
     dim = mean_shape[-1]
+    if tuple(cov_shape[-2:]) != (dim, dim):
+        raise ValueError(f"multivariate_normal requires cov.shape == (..., n, n) for n={dim}, but got cov.shape == {cov_shape}.")
     if shape is None:
-        shape = np.broadcast_shapes(tuple(mean_shape[:-1]), cov.shape[:-2])
-    # mean + L z, where cov = L L^T and z is standard normal.
-    cholesky_factor = np.linalg.cholesky(cov).astype(np.float32)
+        shape = np.broadcast_shapes(tuple(mean_shape[:-1]), tuple(cov_shape[:-2]))
+    cholesky_factor = _linalg.cholesky(cov)
     standard_samples = normal(key, tuple(shape) + (dim,))
-    # einsum('...ij,...j->...i', cholesky_factor, standard_samples)
-    return _out(mean + core.sum(cholesky_factor * core.expand_dims(standard_samples, -2), axis=-1))
+    # einsum('...ij,...j->...i', cholesky_factor, standard_samples), as one float32 MatMul like JAX's.
+    product = core._batched_matmul(cholesky_factor, core.expand_dims(standard_samples, -1))
+    return _out(mean + core.squeeze(product, -1))
 
 
 # ---------------------------------------------------------------- discrete distributions
