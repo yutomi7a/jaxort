@@ -63,6 +63,7 @@ _ALIASES = {
     "jax.scipy.stats.dirichlet": scipy.stats.dirichlet,
     "jax.scipy.stats.expon": scipy.stats.expon,
     "jax.scipy.stats.gamma": scipy.stats.gamma,
+    "jax.scipy.stats.multivariate_normal": scipy.stats.multivariate_normal,
     "jax.scipy.stats.norm": scipy.stats.norm,
     "jax.scipy.stats.poisson": scipy.stats.poisson,
     "jax.scipy.stats.t": scipy.stats.t,

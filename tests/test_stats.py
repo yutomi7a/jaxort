@@ -167,8 +167,61 @@ def test_under_vmap():
 def test_install_aliases():
     jaxort.install()
     try:
-        for name in ("bernoulli", "beta", "dirichlet", "expon", "gamma", "poisson", "t", "uniform"):
+        for name in ("bernoulli", "beta", "dirichlet", "expon", "gamma", "multivariate_normal", "poisson", "t", "uniform"):
             module = importlib.import_module(f"jax.scipy.stats.{name}")
             assert module is getattr(jaxort.scipy.stats, name)
     finally:
         jaxort.uninstall()
+
+
+# ---------------------------------------------------------------- multivariate_normal
+
+def covariance(size, batch=(), seed=3):
+    rng = np.random.default_rng(seed)
+    factor = rng.normal(size=batch + (size, size))
+    return (factor @ np.swapaxes(factor, -1, -2) + size * np.eye(size)).astype(np.float32)
+
+
+MVN_CASES = {
+    "one_point": (np.array([0.5, -1.0, 2.0], np.float32), np.array([0.1, 0.2, -0.3], np.float32), covariance(3)),
+    "points": (np.random.default_rng(4).normal(size=(5, 3)).astype(np.float32), np.zeros(3, np.float32), covariance(3)),
+    "batch_of_covariances": (np.random.default_rng(5).normal(size=(2, 3)).astype(np.float32), np.ones(3, np.float32), covariance(3, (2,))),
+    "1d": (np.array([0.3], np.float32), np.array([0.0], np.float32), np.array([[2.0]], np.float32)),
+    "scalar_mean": (np.array([0.3, -1.0], np.float32), np.float32(0.5), np.float32(2.0)),
+    "scalar_cov": (np.array([[0.3, -1.0], [2.0, 0.0]], np.float32), np.array([0.5, 0.0], np.float32), np.float32(1.5)),
+    "not_positive_definite": (np.zeros(2, np.float32), np.zeros(2, np.float32), np.array([[1.0, 2.0], [2.0, 1.0]], np.float32)),
+    "inf_point": (np.array([np.inf, 0.0], np.float32), np.zeros(2, np.float32), covariance(2)),
+    "nan_point": (np.array([np.nan, 0.0], np.float32), np.zeros(2, np.float32), covariance(2)),
+    "tiny_covariance": (np.array([1e-20, -1e-20], np.float32), np.zeros(2, np.float32), covariance(2) * 1e-30),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MVN_CASES))
+def test_multivariate_normal(name):
+    args = MVN_CASES[name]
+    for function in ("logpdf", "pdf"):
+        expected = call("jax", "multivariate_normal", function, args)
+        jitted = jaxort.jit(lambda *inner: call("jaxort", "multivariate_normal", function, inner))(*args)
+        assert_tree_close(jitted, expected, tol=1e-5)
+        assert_tree_close(call("jaxort", "multivariate_normal", function, args), expected, tol=1e-5)
+
+
+@pytest.mark.parametrize("name", ["one_point", "points", "batch_of_covariances", "1d", "scalar_cov"])
+def test_multivariate_normal_gradients(name):
+    args = MVN_CASES[name]
+
+    def loss(root):
+        return lambda *inner: call(root, "multivariate_normal", "logpdf", inner).sum()
+
+    assert_tree_close(jaxort.grad(loss("jaxort"), (0, 1, 2))(*args), jax.grad(loss("jax"), (0, 1, 2))(*args), tol=1e-5)
+
+
+def test_multivariate_normal_hessian_and_traced_covariance_only():
+    x, mean, cov = MVN_CASES["one_point"]
+
+    def loss(root):
+        return lambda scale: call(root, "multivariate_normal", "logpdf", (x, mean, cov * scale))
+
+    assert_tree_close(jaxort.hessian(loss("jaxort"))(np.float32(1.3)), jax.hessian(loss("jax"))(np.float32(1.3)), tol=1e-5)
+    with pytest.raises(NotImplementedError):
+        jaxort.scipy.stats.multivariate_normal.logpdf(x, mean, cov, allow_singular=True)
