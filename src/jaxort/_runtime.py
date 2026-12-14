@@ -6,8 +6,10 @@
 A model with the same bytes is loaded only once and its session is reused (memo models call `jax.vmap` many times,
 which produces the same graph over and over).
 """
+import collections
 import hashlib
 import sys
+import weakref
 
 import numpy as np
 
@@ -95,20 +97,37 @@ class PythonBackend:
         import onnxruntime
 
         self.ort = onnxruntime
-        self.sessions = {}
+        # Each session owns an intra-op thread pool (about 3 threads on an 8-core Mac), so keeping every session
+        # alive ran into the OS thread limit (4096 per process on macOS) after ~1360 models. Sessions are now held
+        # by whoever uses them: the key returned by load is the session itself, kept by the jit cache entry.
+        # `sessions` (model hash -> session, weak) lets identical models share a live session, and `recent` keeps
+        # the last RECENT_SESSIONS loaded strongly, so code that re-traces the same model on every call (eager
+        # vmap, loops outside jit) reuses the session instead of creating a new one each time.
+        # onnxruntime's global thread pool would also bound the threads, but once it exists every session
+        # created with default options in the process fails, including the user's own.
+        self.sessions = weakref.WeakValueDictionary()
+        self.recent = collections.OrderedDict()
 
-    # Create the session only the first time these bytes are seen.
+    RECENT_SESSIONS = 256
+
+    # Create the session only if no live session has these bytes.
     def load(self, data):
         key = _key(data)
-        if key not in self.sessions:
+        session = self.sessions.get(key)
+        if session is None:
             options = self.ort.SessionOptions()
             options.log_severity_level = 3
-            self.sessions[key] = self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+            session = self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+            self.sessions[key] = session
             STATS["sessions"] += 1
-        return key
+        self.recent[key] = session
+        self.recent.move_to_end(key)
+        while len(self.recent) > self.RECENT_SESSIONS:
+            self.recent.popitem(last=False)
+        return session
 
     def run(self, key, feeds):
-        return self.sessions[key].run(None, feeds)
+        return key.run(None, feeds)
 
 
 class WebBackend:
