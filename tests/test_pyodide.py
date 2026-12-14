@@ -74,3 +74,47 @@ def test_runner_flushes_large_output(wheel, tmp_path):
     lines = result.stdout.splitlines()
     assert lines[0] == "A" * 200_000 and lines[1:-1] == [f"line {index:05d}" for index in range(20_000)] and lines[-1] == "END"
     assert "E" * 100_000 in result.stderr
+
+
+# onnxruntime-web used to keep every session (and its model in WebAssembly memory) for the life of the page:
+# 1500 dropped models left 1501 sessions. Sessions no longer used are now released, as on onnxruntime.
+SESSIONS_SCRIPT = """
+import gc, json
+import numpy as np
+import jaxort
+from js import globalThis
+
+backend = jaxort.get_backend()
+backend.RECENT_SESSIONS = 8
+def js_sessions():
+    return len(globalThis.Object.keys(globalThis.__jaxort.sessions))
+
+held = jaxort.jit(lambda value: value * 7.5 - 1)
+results = [float(held(np.float32(2.0)))]
+for index in range(100):
+    results.append(float(jaxort.jit(lambda value, index=index: value * index + 1)(np.float32(2.0))))
+gc.collect()
+live = js_sessions()
+before = jaxort.STATS["sessions"]
+results += [float(held(np.float32(4.0))), float(jaxort.jit(lambda value: value * 7.5 - 1)(np.float32(0.0)))]
+shared = jaxort.STATS["sessions"] - before
+for _ in range(5):
+    results.append(jaxort.vmap(lambda value: value * 3 + 0.25)(np.array([1.0, 2.0], np.float32)).tolist())
+    gc.collect()
+print(json.dumps({"live": live, "shared": shared, "vmap": jaxort.STATS["sessions"] - before - shared, "results": results}))
+"""
+
+
+def test_web_sessions_released(wheel, tmp_path):
+    script = tmp_path / "sessions_check.py"
+    script.write_text(SESSIONS_SCRIPT)
+    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
+                            capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stderr[-3000:]
+    report = _last_json(result.stdout)
+    assert report["live"] <= 8 + 1  # the recent sessions and the held one
+    assert report["shared"] == 0  # the held function still runs, and an identical model reuses its session
+    assert report["vmap"] <= 1  # eager vmap re-traces each call but reuses the recent session
+    assert report["results"][:101] == [14.0] + [2.0 * index + 1 for index in range(100)]
+    assert report["results"][101:103] == [29.0, -1.0]
+    assert report["results"][103:] == [[3.25, 6.25]] * 5

@@ -38,7 +38,7 @@ _FROM_ORT = {v: k for k, v in _ORT_TYPE.items()}
 
 # JavaScript installed once as globalThis.__jaxort. It
 # - init: imports onnxruntime-web (single-threaded WASM)
-# - has / load: caches one InferenceSession per model hash
+# - load / release: create and free one InferenceSession per model hash (Python decides when; see WebBackend)
 # - run: converts [name, type, dims, bytes] feeds to tensors and returns the outputs as bytes
 _JS_HELPERS = """
 (() => {
@@ -56,12 +56,17 @@ _JS_HELPERS = """
     float32: Float32Array, int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array, bool: Uint8Array,
     uint8: Uint8Array, int8: Int8Array, float64: Float64Array,
   };
-  helpers.has = (key) => key in helpers.sessions;
   helpers.load = async (key, bytes) => {
     if (!helpers.sessions[key]) {
       helpers.sessions[key] = await helpers.ort.InferenceSession.create(bytes.slice(), { logSeverityLevel: 3 });
     }
     return true;
+  };
+  // Forget the session at once and free its WebAssembly memory in the background.
+  helpers.release = (key) => {
+    const session = helpers.sessions[key];
+    delete helpers.sessions[key];
+    if (session) session.release().catch(() => {});
   };
   // feeds: [[name, type, dims, bytes(Uint8Array)]]. Result: [[type, dims, bytes]] (in output order)
   helpers.run = async (key, feeds) => {
@@ -88,49 +93,75 @@ def _key(data):
     return hashlib.sha1(data).hexdigest()
 
 
-class PythonBackend:
-    """Runs on onnxruntime (the Python package)."""
+class _SessionCache:
+    """Model loading shared by the backends: one session per model, released when no longer used.
+
+    Every session holds memory, and on onnxruntime also an intra-op thread pool (about 3 threads on an 8-core
+    Mac): keeping every session alive ran into the OS thread limit (4096 per process on macOS) after ~1360
+    models, and onnxruntime-web kept every model in its WebAssembly memory. The key returned by load is a
+    handle that keeps its session alive, held by whoever uses it (the jit cache entry). `sessions` (model
+    hash -> handle, weak) lets identical models share a live session, and `recent` keeps the last
+    RECENT_SESSIONS loaded strongly, so code that re-traces the same model on every call (eager vmap, loops
+    outside jit) reuses the session instead of creating a new one each time.
+    """
+
+    RECENT_SESSIONS = 256
+
+    def __init__(self):
+        self.sessions = weakref.WeakValueDictionary()
+        self.recent = collections.OrderedDict()
+
+    def _create(self, model_hash, data):
+        """Load the model and return a handle that keeps its session alive (implemented by each backend)."""
+        raise NotImplementedError
+
+    # Create the session only if no live session has these bytes.
+    def load(self, data):
+        model_hash = _key(data)
+        handle = self.sessions.get(model_hash)
+        if handle is None:
+            handle = self._create(model_hash, data)
+            self.sessions[model_hash] = handle
+            STATS["sessions"] += 1
+        self.recent[model_hash] = handle
+        self.recent.move_to_end(model_hash)
+        while len(self.recent) > self.RECENT_SESSIONS:
+            self.recent.popitem(last=False)
+        return handle
+
+
+class PythonBackend(_SessionCache):
+    """Runs on onnxruntime (the Python package). The handle is the InferenceSession itself."""
 
     name = "onnxruntime"
 
     def __init__(self):
         import onnxruntime
 
+        super().__init__()
         self.ort = onnxruntime
-        # Each session owns an intra-op thread pool (about 3 threads on an 8-core Mac), so keeping every session
-        # alive ran into the OS thread limit (4096 per process on macOS) after ~1360 models. Sessions are now held
-        # by whoever uses them: the key returned by load is the session itself, kept by the jit cache entry.
-        # `sessions` (model hash -> session, weak) lets identical models share a live session, and `recent` keeps
-        # the last RECENT_SESSIONS loaded strongly, so code that re-traces the same model on every call (eager
-        # vmap, loops outside jit) reuses the session instead of creating a new one each time.
         # onnxruntime's global thread pool would also bound the threads, but once it exists every session
         # created with default options in the process fails, including the user's own.
-        self.sessions = weakref.WeakValueDictionary()
-        self.recent = collections.OrderedDict()
 
-    RECENT_SESSIONS = 256
-
-    # Create the session only if no live session has these bytes.
-    def load(self, data):
-        key = _key(data)
-        session = self.sessions.get(key)
-        if session is None:
-            options = self.ort.SessionOptions()
-            options.log_severity_level = 3
-            session = self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
-            self.sessions[key] = session
-            STATS["sessions"] += 1
-        self.recent[key] = session
-        self.recent.move_to_end(key)
-        while len(self.recent) > self.RECENT_SESSIONS:
-            self.recent.popitem(last=False)
-        return session
+    def _create(self, model_hash, data):
+        options = self.ort.SessionOptions()
+        options.log_severity_level = 3
+        return self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
 
     def run(self, key, feeds):
         return key.run(None, feeds)
 
 
-class WebBackend:
+class _WebSession:
+    """Handle of a session that lives in JavaScript; the session is released when the handle is collected."""
+
+    __slots__ = ("model_hash", "__weakref__")
+
+    def __init__(self, model_hash):
+        self.model_hash = model_hash
+
+
+class WebBackend(_SessionCache):
     """Browser: runs on onnxruntime-web and waits for the result with Pyodide's run_sync."""
 
     name = "onnxruntime-web"
@@ -138,6 +169,7 @@ class WebBackend:
     def __init__(self, ort_url=ORT_URL):
         from pyodide.code import run_js
 
+        super().__init__()
         self.helpers = run_js(_JS_HELPERS)
         self.ort_url = ort_url
         self.ready = False
@@ -153,17 +185,16 @@ class WebBackend:
 
         return run_sync(promise)
 
-    def load(self, data):
+    def _create(self, model_hash, data):
         from pyodide.ffi import to_js
 
         if not self.ready:
             self._sync(self.helpers.init(self.ort_url))
             self.ready = True
-        key = _key(data)
-        if not self.helpers.has(key):
-            self._sync(self.helpers.load(key, to_js(data)))
-            STATS["sessions"] += 1
-        return key
+        self._sync(self.helpers.load(model_hash, to_js(data)))
+        handle = _WebSession(model_hash)
+        weakref.finalize(handle, self.helpers.release, model_hash)
+        return handle
 
     def run(self, key, feeds):
         from pyodide.ffi import to_js
@@ -173,7 +204,7 @@ class WebBackend:
         for name, array in feeds.items():
             array = np.ascontiguousarray(array)
             js_feeds.append(to_js([name, _ORT_TYPE[array.dtype], list(array.shape), array.tobytes()]))
-        outputs = self._sync(self.helpers.run(key, to_js(js_feeds)))
+        outputs = self._sync(self.helpers.run(key.model_hash, to_js(js_feeds)))
         results = []
         # .copy() because frombuffer gives a read-only view.
         for item in outputs:

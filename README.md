@@ -50,8 +50,9 @@ is loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-bro
   awaited with `pyodide.ffi.run_sync`, so calls stay ordinary synchronous functions.
 - **Sessions**: identical model bytes share one onnxruntime session. A session lives as long as a jitted function uses
   it, and the 256 most recently loaded sessions are also kept, so code that re-traces the same model on every call
-  (eager `vmap`, loops outside `jit`) does not rebuild it. Each session owns a thread pool, so unused ones are released
-  rather than kept for the life of the process.
+  (eager `vmap`, loops outside `jit`) does not rebuild it. Unused sessions are released rather than kept for the life
+  of the process: on onnxruntime each one owns a thread pool, and on onnxruntime-web its model stays in WebAssembly
+  memory until released.
 
 ## What is supported
 
