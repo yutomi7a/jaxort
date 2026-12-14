@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy
 
 # The test checks this line to be sure which backend ran.
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
 
 floats = numpy.array([[0.5, -1.5, 2.0], [3.0, 0.25, -2.0]], numpy.float32)
 other = numpy.array([[1.5, 2.0, -0.5], [3.0, -4.0, 0.75]], numpy.float32)
@@ -20,7 +20,7 @@ divisors = numpy.array([[2, -3, 4], [-5, -2, 7]], numpy.int32)
 keys = numpy.array([[1, 2, 1024], [3, 4, 5]], numpy.uint32)
 
 # name -> (function, input)
-cases = {}
+cases: dict[str, tuple] = {}
 # `name=name` binds the current name; a plain closure would see only the last one.
 for name in ("add", "subtract", "multiply", "divide", "floor_divide", "mod", "pow", "equal", "not_equal", "less",
              "less_equal", "greater", "greater_equal", "logical_and", "logical_or", "logical_xor"):

@@ -1,4 +1,6 @@
 """Check that jaxort.lax control flow (recorded as ONNX Loop / where) gives the same results as real JAX."""
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 from _compare import assert_tree_close
@@ -15,7 +17,7 @@ SEQUENCE = np.linspace(0, 1, 5).astype(np.float32)
 KEY = np.asarray(real_random.PRNGKey(0))
 
 # name: (function taking np, lax, random and returning a function, arguments)
-CASES = {
+CASES: dict[str, tuple[Callable, tuple]] = {
     # scan: single carry, pytree carry and outputs, reverse, no xs, vector carry.
     "scan_cumsum": (lambda xnp, lax_impl, random_impl: lambda values: lax_impl.scan(lambda carry, value: (carry + value, carry * value), 0.0, values), (SEQUENCE,)),
     "scan_pytree": (lambda xnp, lax_impl, random_impl: lambda factor, values: lax_impl.scan(

@@ -84,6 +84,14 @@ class Graph:
         return output
 
 
+# A ConstArray method that runs the ndarray method `name` and narrows the result to JAX's dtypes.
+def _narrowed(name):
+    def method(self, *args, **kwargs):
+        return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))
+    method.__name__ = name
+    return method
+
+
 class ConstArray(np.ndarray):
     """Eager constant. Differences from ndarray: indexing with a traced index records a Gather, and operators and
     reductions return the dtypes JAX returns instead of NumPy's (no int64 / float64)."""
@@ -101,8 +109,9 @@ class ConstArray(np.ndarray):
     def __rfloordiv__(self, other): return floor_divide(other, self)
     def __mod__(self, other): return mod(self, other)
     def __rmod__(self, other): return mod(other, self)
-    def __pow__(self, other): return power(self, other)
-    def __rpow__(self, other): return power(other, self)
+    # `mod` matches ndarray's signature; three-argument pow is not supported.
+    def __pow__(self, other, mod=None): return power(self, other) if mod is None else NotImplemented
+    def __rpow__(self, other, mod=None): return power(other, self) if mod is None else NotImplemented
     def __matmul__(self, other): return matmul(self, other)
     def __rmatmul__(self, other): return matmul(other, self)
     def __eq__(self, other): return equal(self, other)
@@ -124,12 +133,6 @@ class ConstArray(np.ndarray):
     def __invert__(self): return invert(self)
 
     # Reductions keep NumPy's computation and only narrow the result.
-    def _narrowed(name):
-        def method(self, *args, **kwargs):
-            return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))
-        method.__name__ = name
-        return method
-
     sum, prod, mean, var = _narrowed("sum"), _narrowed("prod"), _narrowed("mean"), _narrowed("var")
     std, max, min = _narrowed("std"), _narrowed("max"), _narrowed("min")
     cumsum, dot = _narrowed("cumsum"), _narrowed("dot")
@@ -1774,7 +1777,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
         (session, _, _), _ = prepare(args)
         return None if session is None else session.data
 
-    wrapped.export_onnx = export_onnx  # type: ignore[attr-defined]
+    setattr(wrapped, "export_onnx", export_onnx)  # functools.wraps returns a type without this attribute
     return wrapped
 
 

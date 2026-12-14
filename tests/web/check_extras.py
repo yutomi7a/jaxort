@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy
 
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
 random, lax = jax.random, jax.lax
 key = random.PRNGKey(0)
 
