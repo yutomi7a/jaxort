@@ -48,3 +48,35 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Naming
 - Use descriptive names (`value`, `dtype`, `treedef`, `batch_ref`), not shorthand (`x`, `dt`, `td`, `ref`).
 - Exception: public functions keep JAX's parameter names (`x`, `a`, `xs`, `key`, `f`, `p`, ...) so keyword calls work.
+
+## Workflow for changes
+- One issue per commit. Each commit carries its own tests and leaves the full test suite green.
+- Commit identity: author and committer are both `yutomi7a <39802664+yutomi7a@users.noreply.github.com>`.
+  Do not rely on the machine's git config; commit with
+  `git -c user.name=yutomi7a -c user.email=39802664+yutomi7a@users.noreply.github.com commit`.
+  Never use a personal email address anywhere in history.
+- Commit messages are in English: a short imperative subject, then a body saying what was wrong
+  (with a concrete number or example) and how it is fixed. End with a `Co-Authored-By: Claude` trailer.
+- Code comments, docstrings, error messages and docs are English only.
+- Do not push. Stop after committing and report the diff summary and test results.
+- Never force-push or rewrite published history.
+
+## Testing changes
+- Full suite: `uv run --extra test pytest -q --ignore=tests/test_pyodide.py`.
+- Browser stack (Pyodide + onnxruntime-web, Node.js 22): after `(cd tests/web && pnpm install)`,
+  `uv run --extra test pytest -q tests/test_pyodide.py`. For one-off checks:
+  `uv build --wheel -o /tmp/whl . && node --experimental-wasm-jspi tests/web/run_pyodide.mjs /tmp/whl/jaxort-*.whl SCRIPT.py`.
+- New tests compare against real JAX (values, gradients, and second derivatives where relevant), or against
+  float64 NumPy for accuracy. Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan.
+- Check that each new test fails on the code before the fix.
+
+## Numerical conventions
+- Match JAX's conventions, including at non-differentiable points (e.g. `abs'(0) = 1`, `relu'(0) = 0`,
+  ties in `maximum` split the gradient in half).
+- `where` does not stop NaN gradients: a masked branch with an infinite derivative gives 0 * inf = NaN.
+  Make the inputs of each branch safe (mask the argument first) or take the value from a
+  `stop_gradient` path and the gradient from a plain formula.
+- Prefer formulations that stay accurate in float32 (e.g. compensated `log1p` / `expm1`). Report
+  accuracy in ulp or relative error against a float64 reference.
+- Results may differ slightly between onnxruntime (CPU) and onnxruntime-web; check both when a
+  change depends on kernel behaviour.
