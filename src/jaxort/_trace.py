@@ -379,17 +379,14 @@ def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
 
 def _bitwise(kind, lhs, rhs):
     """& | ^. Logical ops for booleans, bitwise ops for integers (same as JAX)."""
-    lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
-    rhs_dtype = rhs.dtype if isinstance(rhs, Traced) else _canonical_dtype(np.asarray(rhs).dtype)
-    if lhs_dtype == BOOL and rhs_dtype == BOOL:
+    if _dtype_of(lhs) == BOOL and _dtype_of(rhs) == BOOL:
         return _binary(kind, lhs, rhs, force=BOOL)
     return _binary("Bitwise" + kind, lhs, rhs)
 
 
 def _shift(lhs, rhs, direction):
     """<< and >>. ONNX BitShift only supports unsigned integers, so these work only on uint32 (PRNG keys)."""
-    lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
-    if lhs_dtype != U32:
+    if _dtype_of(lhs) != U32:
         raise NotImplementedError("<< and >> on traced values only support uint32")
     return _binary("BitShift", lhs, rhs, force=U32, direction=direction)
 
@@ -770,8 +767,7 @@ def stack(xs, axis=0):
     if batch_ref is None:
         return _as_constant(np.stack([np.asarray(item) for item in xs], axis))
     xs = broadcast_arrays(*xs)
-    dtype = builtins.max((item.dtype if isinstance(item, Traced) else _canonical_dtype(np.asarray(item).dtype) for item in xs),
-                       key=lambda candidate: _DTYPE_RANK[candidate])
+    dtype = builtins.max((_dtype_of(item) for item in xs), key=lambda candidate: _DTYPE_RANK[candidate])
     xs = [_cast(item if isinstance(item, Traced) else _batch_const(item, batch_ref), dtype) for item in xs]
     new_ndim = xs[0].ndim + 1
     dim = axis % new_ndim
@@ -961,8 +957,7 @@ def concatenate(xs, axis=0):
     batch_ref = _first_traced(*xs)
     if batch_ref is None:
         return _as_constant(np.concatenate([np.asarray(item) for item in xs], axis))
-    dtype = builtins.max((item.dtype if isinstance(item, Traced) else _canonical_dtype(np.asarray(item).dtype) for item in xs),
-                      key=lambda candidate: _DTYPE_RANK[candidate])
+    dtype = builtins.max((_dtype_of(item) for item in xs), key=lambda candidate: _DTYPE_RANK[candidate])
     xs = [_cast(item if isinstance(item, Traced) else _batch_const(item, batch_ref), dtype) for item in xs]
     dim = axis % xs[0].ndim
     shape = list(xs[0].shape)
