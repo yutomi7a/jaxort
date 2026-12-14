@@ -7,15 +7,46 @@ The recorded graph is serialized to an ONNX model (`_onnx.py`) and run with onnx
 Every recorded value has a leading batch axis B, so the same model computes both a single call (B=1) and
 a call mapped with `jax.vmap` (B=N).
 """
+from __future__ import annotations
+
 import builtins
 import functools
 import operator
-from typing import cast
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any, NoReturn, Protocol, cast
 
 import numpy as np
 
 from . import _onnx, _runtime
-from ._tree import tree_flatten, tree_leaves, tree_map
+from ._tree import PyTreeDef, tree_flatten, tree_leaves, tree_map
+
+# Types used in the annotations. A jnp function returns an Array: a Traced value while tracing (when it
+# depends on the arguments), otherwise an eager ConstArray. Like JAX's, it accepts arrays (traced or NumPy) and
+# scalars (ArrayLike); constructors such as jnp.array also take nested lists. ConstantLike is what is turned
+# into a NumPy array.
+type Array = Traced | ConstArray
+type ArrayLike = Traced | np.ndarray | np.generic | bool | int | float
+type ConstantLike = np.ndarray | np.generic | bool | int | float | list[Any] | tuple[Any, ...]
+type DTypeLike = np.dtype | type | str
+type Axis = int | Sequence[int] | None
+type ShapeLike = int | Sequence[int]
+type Shape = tuple[int, ...]
+
+
+class _NamedFunction(Protocol):
+    """A NumPy function or ufunc (anything callable with a __name__)."""
+
+    @property
+    def __name__(self) -> str: ...
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+# Loop body: (iteration counter, carries) -> (new carries, per-iteration outputs).
+type LoopBody = Callable[[Traced, list[Traced]], tuple[Sequence[ArrayLike], Sequence[ArrayLike]]]
+# What jit records for one argument signature: the session (None if every output is constant),
+# the constant outputs (None where the session computes the output) and the output structure.
+type _Recording = tuple[_runtime.Session | None, list[ConstArray | None], PyTreeDef]
 
 # The graph currently being recorded; None outside tracing (ops on Traced only run while tracing).
 _graph = cast("Graph", None)
@@ -27,7 +58,7 @@ F32, I32, I64, BOOL, U32 = (np.dtype(name) for name in ("float32", "int32", "int
 
 # Map any NumPy dtype onto the few dtypes jaxort records, as JAX does with x64 disabled
 # (float64 -> float32, int64 -> int32). Only wide unsigned types stay unsigned.
-def _canonical_dtype(dtype):
+def _canonical_dtype(dtype: DTypeLike) -> np.dtype:
     dtype = np.dtype(dtype)
     if dtype.kind == "f":
         return F32
@@ -44,7 +75,7 @@ class Graph:
     """A graph being recorded. A Loop body (a graph with a parent) shares the name counter, constants and shape table with the outer graph."""
 
     # nodes: list of (op_type, input names, output names, attrs), in execution order.
-    def __init__(self, parent=None):
+    def __init__(self, parent: Graph | None = None) -> None:
         self.nodes, self.parent = [], parent
         # The outermost graph creates the shared tables; a Loop body aliases them, so that names stay
         # unique and constants and shapes recorded outside are visible inside the body.
@@ -64,13 +95,13 @@ class Graph:
         self.batch_ref = None  # a traced value used to get the size of the batch axis B (used by _batch_const)
 
     # Return a new unique value name (the counter lives on the root graph).
-    def fresh(self, prefix="v"):
+    def fresh(self, prefix: str = "v") -> str:
         self.root.name_count += 1
         return f"{prefix}{self.root.name_count}"
 
     # Register a NumPy array as an initializer (a constant of the model) and return its name.
     # Constants do not carry the batch axis B.
-    def const(self, np_array, dtype=None):
+    def const(self, np_array: ConstantLike, dtype: DTypeLike | None = None) -> str:
         np_array = np.asarray(np_array)
         if dtype is not None:
             np_array = np_array.astype(dtype)
@@ -81,15 +112,15 @@ class Graph:
         return name
 
     # Append a single-output node and return the name of its output.
-    def op(self, op_type, inputs, **attrs):
+    def op(self, op_type: str, inputs: Iterable[str], **attrs: Any) -> str:
         output = self.fresh()
         self.nodes.append((op_type, list(inputs), [output], attrs))
         return output
 
 
 # A ConstArray method that runs the ndarray method `name` and narrows the result to JAX's dtypes.
-def _narrowed(name):
-    def method(self, *args, **kwargs):
+def _narrowed(name: str) -> Callable[..., ConstArray]:
+    def method(self: np.ndarray, *args: Any, **kwargs: Any) -> ConstArray:
         return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))
     method.__name__ = name
     return method
@@ -100,40 +131,44 @@ class ConstArray(np.ndarray):
     reductions return the dtypes JAX returns instead of NumPy's (no int64 / float64)."""
 
     # Operators go through the jnp functions defined further down, which handle constants and traced values alike.
-    def __add__(self, other): return add(self, other)
-    def __radd__(self, other): return add(other, self)
-    def __sub__(self, other): return subtract(self, other)
-    def __rsub__(self, other): return subtract(other, self)
-    def __mul__(self, other): return multiply(self, other)
-    def __rmul__(self, other): return multiply(other, self)
-    def __truediv__(self, other): return divide(self, other)
-    def __rtruediv__(self, other): return divide(other, self)
-    def __floordiv__(self, other): return floor_divide(self, other)
-    def __rfloordiv__(self, other): return floor_divide(other, self)
-    def __mod__(self, other): return mod(self, other)
-    def __rmod__(self, other): return mod(other, self)
+    def __add__(self, other: ArrayLike) -> Array: return add(self, other)
+    def __radd__(self, other: ArrayLike) -> Array: return add(other, self)
+    def __sub__(self, other: ArrayLike) -> Array: return subtract(self, other)
+    def __rsub__(self, other: ArrayLike) -> Array: return subtract(other, self)
+    def __mul__(self, other: ArrayLike) -> Array: return multiply(self, other)
+    def __rmul__(self, other: ArrayLike) -> Array: return multiply(other, self)
+    def __truediv__(self, other: ArrayLike) -> Array: return divide(self, other)
+    def __rtruediv__(self, other: ArrayLike) -> Array: return divide(other, self)
+    def __floordiv__(self, other: ArrayLike) -> Array: return floor_divide(self, other)
+    def __rfloordiv__(self, other: ArrayLike) -> Array: return floor_divide(other, self)
+    def __mod__(self, other: ArrayLike) -> Array: return mod(self, other)
+    def __rmod__(self, other: ArrayLike) -> Array: return mod(other, self)
     # `mod` matches ndarray's signature; three-argument pow is not supported.
-    def __pow__(self, other, mod=None): return power(self, other) if mod is None else NotImplemented
-    def __rpow__(self, other, mod=None): return power(other, self) if mod is None else NotImplemented
-    def __matmul__(self, other): return matmul(self, other)
-    def __rmatmul__(self, other): return matmul(other, self)
-    def __eq__(self, other): return equal(self, other)
-    def __ne__(self, other): return not_equal(self, other)
-    def __lt__(self, other): return less(self, other)
-    def __le__(self, other): return less_equal(self, other)
-    def __gt__(self, other): return greater(self, other)
-    def __ge__(self, other): return greater_equal(self, other)
-    def __and__(self, other): return bitwise_and(self, other)
+    def __pow__(self, other: ArrayLike, mod: None = None) -> Array: return power(self, other) if mod is None else NotImplemented
+    def __rpow__(self, other: ArrayLike, mod: None = None) -> Array: return power(other, self) if mod is None else NotImplemented
+    def __matmul__(self, other: ArrayLike) -> Array: return matmul(self, other)
+    def __rmatmul__(self, other: ArrayLike) -> Array: return matmul(other, self)
+    def __eq__(self, other: ArrayLike) -> Array: return equal(self, other)
+    def __ne__(self, other: ArrayLike) -> Array: return not_equal(self, other)
+    def __lt__(self, other: ArrayLike) -> Array: return less(self, other)
+    def __le__(self, other: ArrayLike) -> Array: return less_equal(self, other)
+    def __gt__(self, other: ArrayLike) -> Array: return greater(self, other)
+    def __ge__(self, other: ArrayLike) -> Array: return greater_equal(self, other)
+    def __and__(self, other: ArrayLike) -> Array: return bitwise_and(self, other)
     __rand__ = __and__
-    def __or__(self, other): return bitwise_or(self, other)
+    def __or__(self, other: ArrayLike) -> Array: return bitwise_or(self, other)
     __ror__ = __or__
-    def __xor__(self, other): return bitwise_xor(self, other)
+    def __xor__(self, other: ArrayLike) -> Array: return bitwise_xor(self, other)
     __rxor__ = __xor__
-    def __lshift__(self, other): return left_shift(self, other)
-    def __rshift__(self, other): return right_shift(self, other)
-    def __neg__(self): return negative(self)
-    def __abs__(self): return abs(self)
-    def __invert__(self): return invert(self)
+    def __lshift__(self, other: ArrayLike) -> Array: return left_shift(self, other)
+    def __rshift__(self, other: ArrayLike) -> Array: return right_shift(self, other)
+    def __neg__(self) -> Array: return negative(self)
+    def __abs__(self) -> Array: return abs(self)
+    def __invert__(self) -> Array: return invert(self)
+
+    # ndarray.astype already returns a ConstArray; this only tells the type checker so.
+    def astype(self, dtype: DTypeLike, *args: Any, **kwargs: Any) -> ConstArray:
+        return cast(ConstArray, super().astype(dtype, *args, **kwargs))
 
     # Reductions keep NumPy's computation and only narrow the result.
     sum, prod, mean, var = _narrowed("sum"), _narrowed("prod"), _narrowed("mean"), _narrowed("var")
@@ -141,7 +176,7 @@ class ConstArray(np.ndarray):
     cumsum, dot = _narrowed("cumsum"), _narrowed("dot")
 
     # `key` may be a scalar index or a tuple of indices; look for a traced one in either form.
-    def __getitem__(self, key):
+    def __getitem__(self, key: Any) -> Array:
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_const(np.asarray(self), keys)
@@ -150,26 +185,28 @@ class ConstArray(np.ndarray):
         return result if isinstance(result, np.ndarray) else np.asarray(result).view(ConstArray)
 
     # JAX's functional update syntax, `x.at[key].set(values)` (memo's print_table uses it).
-    at = property(lambda self: _At(self))
+    @property
+    def at(self) -> _At:
+        return _At(self)
 
 
 class _At:
     """`x.at`: indexing it picks the elements to update."""
 
-    def __init__(self, array):
+    def __init__(self, array: ConstArray) -> None:
         self.array = array
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: Any) -> _AtIndex:
         return _AtIndex(self.array, key)
 
 
 class _AtIndex:
     """`x.at[key]`. Only `set` on constant arrays is supported."""
 
-    def __init__(self, array, key):
+    def __init__(self, array: ConstArray, key: Any) -> None:
         self.array, self.key = array, key
 
-    def set(self, values):
+    def set(self, values: ConstantLike) -> ConstArray:
         """Return a copy of the array with the elements at `key` replaced. Unlike JAX, which drops
         out-of-bounds updates, an index out of bounds raises IndexError."""
         keys = self.key if isinstance(self.key, tuple) else (self.key,)
@@ -180,7 +217,7 @@ class _AtIndex:
         return result.view(ConstArray)
 
 
-def _as_constant(value):
+def _as_constant(value: ConstantLike) -> ConstArray:
     """Eager value → ConstArray with JAX-like default dtypes."""
     np_array = np.asarray(value)
     # Narrow float64 / int64 / small int types. Booleans and the already supported dtypes are kept.
@@ -194,70 +231,76 @@ class Traced:
     __array_ufunc__ = None  # make NumPy defer to our reflected operators
 
     # `shape` is the logical shape (what user code sees). The recorded tensor is (B, *shape).
-    def __init__(self, name, shape, dtype):
+    def __init__(self, name: str, shape: Iterable[int], dtype: DTypeLike) -> None:
         self.name, self.shape, self.dtype = name, tuple(int(size) for size in shape), np.dtype(dtype)
         if _graph is not None:
             _graph.value_specs[name] = (self.shape, self.dtype)
 
     # ndim and size, like all shapes here, exclude the batch axis.
-    ndim = property(lambda self: len(self.shape))
-    size = property(lambda self: int(np.prod(self.shape)))
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    @property
+    def size(self) -> int:
+        return int(np.prod(self.shape))
 
     # __len__ also lets Python iterate over a traced array element by element.
-    def __len__(self):
+    def __len__(self) -> int:
         return self.shape[0]
 
     # The value is unknown at trace time, so `if x:` or `while x:` cannot be recorded.
-    def __bool__(self):
+    def __bool__(self) -> NoReturn:
         raise TypeError("traced value used in Python control flow (not allowed in memo/JAX either)")
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Traced({self.name}, {self.shape}, {self.dtype})"
 
     # The array methods below mirror the jax.Array methods and delegate to the jnp functions.
-    def astype(self, dtype):
+    def astype(self, dtype: DTypeLike) -> Traced:
         return _cast(self, _canonical_dtype(dtype))
 
-    def sum(self, axis=None, keepdims=False):
+    def sum(self, axis: Axis = None, keepdims: bool = False) -> Traced:
         return _reduce("ReduceSum", self, axis, keepdims)
 
-    def max(self, axis=None, keepdims=False):
+    def max(self, axis: Axis = None, keepdims: bool = False) -> Traced:
         return _reduce("ReduceMax", self, axis, keepdims)
 
-    def min(self, axis=None, keepdims=False):
+    def min(self, axis: Axis = None, keepdims: bool = False) -> Traced:
         return _reduce("ReduceMin", self, axis, keepdims)
 
-    def mean(self, axis=None, keepdims=False):
+    def mean(self, axis: Axis = None, keepdims: bool = False) -> Array:
         return mean(self, axis, keepdims)
 
-    def ravel(self):
+    def ravel(self) -> Array:
         return reshape(self, (-1,))
 
     flatten = ravel
-    T = property(lambda self: permute_dims(self))
+    @property
+    def T(self) -> Array:
+        return permute_dims(self)
 
     @property
-    def at(self):
+    def at(self) -> NoReturn:
         raise NotImplementedError(".at[...] on a traced value is not supported yet")
 
-    def squeeze(self, axis=None):
+    def squeeze(self, axis: Axis = None) -> Array:
         return squeeze(self, axis)
 
-    def transpose(self, *axes):
-        if len(axes) == 1 and isinstance(axes[0], (tuple, list)):
-            axes = axes[0]
-        return permute_dims(self, axes or None)
+    # Both accept the sizes as separate arguments or as one sequence, as ndarray methods do.
+    def transpose(self, *axes: int | Sequence[int]) -> Array:
+        order = axes[0] if len(axes) == 1 and isinstance(axes[0], (tuple, list)) else axes
+        return permute_dims(self, cast("Sequence[int]", order) or None)
 
-    def reshape(self, *shape):
-        if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
-            shape = shape[0]
-        return reshape(self, shape)
+    def reshape(self, *shape: int | Sequence[int]) -> Array:
+        sizes = shape[0] if len(shape) == 1 and isinstance(shape[0], (tuple, list)) else shape
+        return reshape(self, cast("Sequence[int]", sizes))
 
     # Case 1: some index is traced, so the selected elements are only known at run time.
     # Case 2 (below): all indices are static. Apply `key` to an array of flat positions with NumPy
     # (which handles slices, ellipsis, newaxis and integer arrays for free), then Gather those
     # positions from the flattened value.
-    def __getitem__(self, key):
+    def __getitem__(self, key: Any) -> Traced:
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_traced(self, keys)
@@ -269,56 +312,56 @@ class Traced:
     # Python operators. The r-variants cover `constant <op> traced`.
     # `/` always computes in float32.
     # arithmetic
-    def __add__(self, other): return _binary("Add", self, other)
-    def __radd__(self, other): return _binary("Add", other, self)
-    def __sub__(self, other): return _binary("Sub", self, other)
-    def __rsub__(self, other): return _binary("Sub", other, self)
-    def __mul__(self, other): return _binary("Mul", self, other)
-    def __rmul__(self, other): return _binary("Mul", other, self)
-    def __truediv__(self, other): return _divide(self, other)
-    def __rtruediv__(self, other): return _divide(other, self)
-    def __pow__(self, other): return power(self, other)
-    def __rpow__(self, other): return power(other, self)
-    def __floordiv__(self, other): return _floordiv(self, other)
-    def __rfloordiv__(self, other): return _floordiv(other, self)
-    def __mod__(self, other): return _mod(self, other)
-    def __rmod__(self, other): return _mod(other, self)
-    def __eq__(self, other): return _binary("Equal", self, other, output_dtype=BOOL)
-    def __ne__(self, other): return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))
-    def __lt__(self, other): return _binary("Less", self, other, output_dtype=BOOL)
-    def __le__(self, other): return _binary("LessOrEqual", self, other, output_dtype=BOOL)
-    def __gt__(self, other): return _binary("Greater", self, other, output_dtype=BOOL)
-    def __ge__(self, other): return _binary("GreaterOrEqual", self, other, output_dtype=BOOL)
+    def __add__(self, other: ArrayLike) -> Traced: return _binary("Add", self, other)
+    def __radd__(self, other: ArrayLike) -> Traced: return _binary("Add", other, self)
+    def __sub__(self, other: ArrayLike) -> Traced: return _binary("Sub", self, other)
+    def __rsub__(self, other: ArrayLike) -> Traced: return _binary("Sub", other, self)
+    def __mul__(self, other: ArrayLike) -> Traced: return _binary("Mul", self, other)
+    def __rmul__(self, other: ArrayLike) -> Traced: return _binary("Mul", other, self)
+    def __truediv__(self, other: ArrayLike) -> Array: return _divide(self, other)
+    def __rtruediv__(self, other: ArrayLike) -> Array: return _divide(other, self)
+    def __pow__(self, other: ArrayLike) -> Array: return power(self, other)
+    def __rpow__(self, other: ArrayLike) -> Array: return power(other, self)
+    def __floordiv__(self, other: ArrayLike) -> Array: return _floordiv(self, other)
+    def __rfloordiv__(self, other: ArrayLike) -> Array: return _floordiv(other, self)
+    def __mod__(self, other: ArrayLike) -> Array: return _mod(self, other)
+    def __rmod__(self, other: ArrayLike) -> Array: return _mod(other, self)
+    def __eq__(self, other: ArrayLike) -> Traced: return _binary("Equal", self, other, output_dtype=BOOL)
+    def __ne__(self, other: ArrayLike) -> Traced: return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))
+    def __lt__(self, other: ArrayLike) -> Traced: return _binary("Less", self, other, output_dtype=BOOL)
+    def __le__(self, other: ArrayLike) -> Traced: return _binary("LessOrEqual", self, other, output_dtype=BOOL)
+    def __gt__(self, other: ArrayLike) -> Traced: return _binary("Greater", self, other, output_dtype=BOOL)
+    def __ge__(self, other: ArrayLike) -> Traced: return _binary("GreaterOrEqual", self, other, output_dtype=BOOL)
     # &, |, ^ are commutative, so the reflected methods are the same functions.
-    def __and__(self, other): return _bitwise("And", self, other)
+    def __and__(self, other: ArrayLike) -> Traced: return _bitwise("And", self, other)
     __rand__ = __and__
-    def __or__(self, other): return _bitwise("Or", self, other)
+    def __or__(self, other: ArrayLike) -> Traced: return _bitwise("Or", self, other)
     __ror__ = __or__
-    def __xor__(self, other): return _bitwise("Xor", self, other)
+    def __xor__(self, other: ArrayLike) -> Traced: return _bitwise("Xor", self, other)
     __rxor__ = __xor__
-    def __lshift__(self, other): return _shift(self, other, "LEFT")
-    def __rshift__(self, other): return _shift(self, other, "RIGHT")
-    def __matmul__(self, other): return matmul(self, other)
-    def __rmatmul__(self, other): return matmul(other, self)
+    def __lshift__(self, other: ArrayLike) -> Traced: return _shift(self, other, "LEFT")
+    def __rshift__(self, other: ArrayLike) -> Traced: return _shift(self, other, "RIGHT")
+    def __matmul__(self, other: ArrayLike) -> Array: return matmul(self, other)
+    def __rmatmul__(self, other: ArrayLike) -> Array: return matmul(other, self)
 
-    def __invert__(self):
+    def __invert__(self) -> Traced:
         if self.dtype == BOOL:
             return _unary("Not", self)
         return _unary("BitwiseNot", self)
-    def __neg__(self): return _unary("Neg", self)
-    def __abs__(self): return _unary("Abs", self)
+    def __neg__(self) -> Traced: return _unary("Neg", self)
+    def __abs__(self) -> Traced: return _unary("Abs", self)
     # Defining __eq__ removes the default hash; restore identity hashing so values can be dict keys.
     __hash__ = object.__hash__
 
 
 # Record a Cast node, unless the value already has the requested dtype.
-def _cast(value, dtype):
+def _cast(value: Traced, dtype: np.dtype) -> Traced:
     if value.dtype == dtype:
         return value
     return Traced(_graph.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)
 
 
-def _pad(value, rank):
+def _pad(value: Traced, rank: int) -> Traced:
     """Insert logical axes at the front (after the batch axis) to reach `rank`."""
     num_new_axes = rank - value.ndim
     if num_new_axes <= 0:
@@ -334,16 +377,16 @@ _DTYPE_RANK = {BOOL: 0, U32: 1, I32: 2, I64: 3, F32: 4, np.dtype("float64"): 5}
 _KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}
 
 
-def _dtype_of(value):
+def _dtype_of(value: ArrayLike) -> np.dtype:
     return value.dtype if isinstance(value, Traced) else _canonical_dtype(np.asarray(value).dtype)
 
 
 # Only plain Python scalars are "weak" in JAX; NumPy scalars and arrays keep their dtype.
-def _is_weak(value):
+def _is_weak(value: object) -> bool:
     return isinstance(value, (bool, int, float)) and not isinstance(value, np.generic)
 
 
-def _promote(lhs, rhs):
+def _promote(lhs: ArrayLike, rhs: ArrayLike) -> np.dtype:
     """dtype of a binary operation, following JAX. uint32 with int32 gives int32: as in JAX, large uint32 values wrap."""
     lhs_dtype, rhs_dtype = _dtype_of(lhs), _dtype_of(rhs)
     # A weak scalar takes the other operand's dtype, unless its kind (bool < int < float) ranks higher.
@@ -357,8 +400,8 @@ def _promote(lhs, rhs):
 # Record an elementwise binary op with broadcasting and dtype promotion.
 # force: compute in this dtype regardless of the operands (e.g. float32 for division).
 # output_dtype: dtype of the result if it differs from the compute dtype (bool for comparisons).
-def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
-    lhs_traced, rhs_traced = isinstance(lhs, Traced), isinstance(rhs, Traced)
+def _binary(op_type: str, lhs: ArrayLike, rhs: ArrayLike, force: np.dtype | None = None, output_dtype: np.dtype | None = None,
+            **attrs: Any) -> Traced:
     result_dtype = dtype = _promote(lhs, rhs) if force is None else force
     # ONNX has no arithmetic on booleans. As in JAX, + is "or", * is "and" and - is an error.
     if force is None and dtype == BOOL:
@@ -368,22 +411,23 @@ def _binary(op_type, lhs, rhs, force=None, output_dtype=None, **attrs):
             op_type = "Or" if op_type == "Add" else "And"
         elif op_type != "Equal":  # Max, Min and the order comparisons
             dtype = I32
-    lhs_shape, rhs_shape = (lhs.shape if lhs_traced else np.shape(lhs)), (rhs.shape if rhs_traced else np.shape(rhs))
+    lhs_shape = lhs.shape if isinstance(lhs, Traced) else np.shape(lhs)
+    rhs_shape = rhs.shape if isinstance(rhs, Traced) else np.shape(rhs)
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
 
     # Traced operands are cast and padded to the output rank so that ONNX broadcasting lines up
     # behind the batch axis; constants are stored in the model and broadcast from the right.
-    def as_input(operand, is_traced):
-        if is_traced:
+    def as_input(operand: ArrayLike) -> str:
+        if isinstance(operand, Traced):
             return _pad(_cast(operand, dtype), len(shape)).name
         return _graph.const(np.asarray(operand), dtype)
 
-    lhs_name, rhs_name = as_input(lhs, lhs_traced), as_input(rhs, rhs_traced)
+    lhs_name, rhs_name = as_input(lhs), as_input(rhs)
     output = Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
     return output if output_dtype else _cast(output, result_dtype)
 
 
-def _bitwise(kind, lhs, rhs):
+def _bitwise(kind: str, lhs: ArrayLike, rhs: ArrayLike) -> Traced:
     """& | ^. Logical ops for booleans, bitwise ops for integers (same as JAX)."""
     lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
     rhs_dtype = rhs.dtype if isinstance(rhs, Traced) else _canonical_dtype(np.asarray(rhs).dtype)
@@ -392,7 +436,7 @@ def _bitwise(kind, lhs, rhs):
     return _binary("Bitwise" + kind, lhs, rhs)
 
 
-def _shift(lhs, rhs, direction):
+def _shift(lhs: ArrayLike, rhs: ArrayLike, direction: str) -> Traced:
     """<< and >>. ONNX BitShift only supports unsigned integers, so these work only on uint32 (PRNG keys)."""
     lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
     if lhs_dtype != U32:
@@ -400,13 +444,13 @@ def _shift(lhs, rhs, direction):
     return _binary("BitShift", lhs, rhs, force=U32, direction=direction)
 
 
-def _is_integer(value):
+def _is_integer(value: ArrayLike) -> bool:
     dtype = value.dtype if isinstance(value, Traced) else np.asarray(value).dtype
     return np.dtype(dtype).kind in "iub"
 
 
 # True division, in float32.
-def _divide(lhs, rhs):
+def _divide(lhs: ArrayLike, rhs: ArrayLike) -> Array:
     quotient = _binary("Div", lhs, rhs, force=F32)
     # JAX (through XLA) gives 0 for False / scalar even where 0 / scalar would be NaN.
     if _dtype_of(lhs) == BOOL and shape(rhs) == ():
@@ -415,7 +459,7 @@ def _divide(lhs, rhs):
 
 
 # Floor division with NumPy / JAX rounding (toward negative infinity).
-def _floordiv(lhs, rhs):
+def _floordiv(lhs: ArrayLike, rhs: ArrayLike) -> Array:
     if _is_integer(lhs) and _is_integer(rhs):
         return _integer_division(lhs, rhs, remainder=False)
     # JAX's float_divmod (as in CPython): divide what is left after taking out the remainder, so that
@@ -429,7 +473,7 @@ def _floordiv(lhs, rhs):
 
 # Remainder with the sign of the divisor, as in Python. For floats, ONNX Mod gives the remainder with
 # the sign of the dividend (like C's fmod); add the divisor where the signs differ.
-def _mod(lhs, rhs):
+def _mod(lhs: ArrayLike, rhs: ArrayLike) -> Array:
     if _is_integer(lhs) and _is_integer(rhs):
         return _integer_division(lhs, rhs, remainder=True)
     remainder = _binary("Mod", lhs, rhs, force=F32, fmod=1)
@@ -439,7 +483,7 @@ def _mod(lhs, rhs):
 
 # What JAX returns for integer division by zero: x % 0 is 0; x // 0 is -2 (-1 for x == 0), or the
 # largest value for uint32.
-def _zero_divisor_result(lhs, result_dtype, remainder):
+def _zero_divisor_result(lhs: ArrayLike, result_dtype: np.dtype, remainder: bool) -> ArrayLike:
     if remainder:
         return 0
     return np.uint32(0xFFFFFFFF) if result_dtype == U32 else where(equal(lhs, 0), -1, -2)
@@ -447,7 +491,7 @@ def _zero_divisor_result(lhs, result_dtype, remainder):
 
 # Integer // and % of traced values. onnxruntime fails on a zero divisor, so divide by 1 there and
 # then write JAX's result.
-def _integer_division(lhs, rhs, remainder):
+def _integer_division(lhs: ArrayLike, rhs: ArrayLike, remainder: bool) -> Traced:
     result_dtype = _promote(lhs, rhs)
     dtype = I32 if result_dtype == BOOL else result_dtype
     lhs, rhs = array(lhs).astype(dtype), array(rhs).astype(dtype)
@@ -463,11 +507,11 @@ def _integer_division(lhs, rhs, remainder):
         output = _binary("Sub", quotient, _cast(_binary("And", inexact, signs_differ, force=BOOL), dtype))
     if may_be_zero:
         output = where(by_zero, _zero_divisor_result(lhs, dtype, remainder), output)
-    return _cast(output, dtype)
+    return _cast(cast(Traced, output), dtype)
 
 
 # jax.lax.div and lax.rem. Unlike // and %, integers truncate toward zero, as in C.
-def _lax_division(lhs, rhs, remainder):
+def _lax_division(lhs: ArrayLike, rhs: ArrayLike, remainder: bool) -> Array:
     dtype = _promote(lhs, rhs)
     if dtype == BOOL:
         raise TypeError("lax.div and lax.rem do not accept booleans")
@@ -475,14 +519,16 @@ def _lax_division(lhs, rhs, remainder):
     lhs, rhs = array(lhs).astype(dtype), array(rhs).astype(dtype)
     if dtype.kind == "f":
         if not traced:
+            lhs_value, rhs_value = cast(np.ndarray, lhs), cast(np.ndarray, rhs)
             with np.errstate(divide="ignore", invalid="ignore"):
-                return _as_constant(np.fmod(lhs, rhs) if remainder else np.divide(lhs, rhs))
+                return _as_constant(np.fmod(lhs_value, rhs_value) if remainder else np.divide(lhs_value, rhs_value))
         return _binary("Mod", lhs, rhs, fmod=1) if remainder else _binary("Div", lhs, rhs)
     # JAX returns x for x rem 0, and -1 (the largest value for uint32) for x div 0.
     by_zero = equal(rhs, 0)
     divisor = where(by_zero, 1, rhs)
     if not traced:
-        result = np.fmod(lhs, divisor) if remainder else np.subtract(lhs, np.fmod(lhs, divisor)) // np.asarray(divisor)
+        lhs_value, divisor_value = cast(np.ndarray, lhs), cast(np.ndarray, divisor)
+        result = np.fmod(lhs_value, divisor_value) if remainder else np.subtract(lhs_value, np.fmod(lhs_value, divisor_value)) // np.asarray(divisor_value)
         result = _as_constant(result)
     else:
         result = _binary("Mod", lhs, divisor, fmod=1) if remainder else _binary("Div", lhs, divisor)
@@ -491,11 +537,11 @@ def _lax_division(lhs, rhs, remainder):
 
 
 # Integer ** of constants or traced values, following JAX: products that wrap around on overflow.
-def _integer_power(base, exponent, dtype, scalar_exponent):
+def _integer_power(base: ArrayLike, exponent: ArrayLike, dtype: np.dtype, scalar_exponent: bool) -> Array:
     base = array(base).astype(dtype)
     with np.errstate(over="ignore"):
         if scalar_exponent:  # lax.integer_pow: square and multiply over all bits of the known exponent
-            count = int(exponent)
+            count = operator.index(cast("int", exponent))
             if count < 0:
                 raise TypeError("integers cannot be raised to negative powers")
             result = None
@@ -516,7 +562,7 @@ def _integer_power(base, exponent, dtype, scalar_exponent):
 
 
 # Elementwise op that keeps shape and dtype. float_only casts integer / bool inputs to float32.
-def _unary(op_type, value, float_only=False):
+def _unary(op_type: str, value: Traced, float_only: bool = False) -> Traced:
     if float_only:
         value = _cast(value, F32)
     elif op_type in ("Floor", "Ceil") and value.dtype.kind != "f":
@@ -534,11 +580,15 @@ def _unary(op_type, value, float_only=False):
 
 
 # Turn `axis` (None, int or sequence, possibly negative) into a list of logical axes.
-def _normalize_axes(value, axis):
+def _normalize_axes(value: Traced, axis: Axis) -> list[int]:
     if axis is None:
         return list(range(value.ndim))
-    axis = axis if isinstance(axis, (tuple, list)) else (axis,)
-    return [int(dim) % value.ndim for dim in axis]
+    return [int(dim) % value.ndim for dim in _int_list(axis)]
+
+
+def _int_list(value: int | Sequence[int]) -> list[int]:
+    """An axis argument (one int or a sequence of them) as a list."""
+    return list(value) if isinstance(value, (tuple, list)) else [cast("int", value)]
 
 
 # onnxruntime reductions and CumSum have no kernels for bool and uint32, so compute these in a wider type.
@@ -547,17 +597,17 @@ _WIDENED = {BOOL: I32, U32: I64}
 
 # For max / min / argmax / argmin, uint32 is shifted into the int32 range instead (which keeps the order),
 # because int64 ReduceMax is wrong in some onnxruntime builds.
-def _shift_to_int32(value):
+def _shift_to_int32(value: Traced) -> Traced:
     return _cast(_binary("Sub", value, 2 ** 31, force=I64), I32)
 
 
-def _shift_to_uint32(value):
+def _shift_to_uint32(value: Traced) -> Traced:
     return _cast(_binary("Add", value, 2 ** 31, force=I64), U32)
 
 
 # Shared by sum / max / min / prod / logsumexp. As in JAX, sums and products of booleans are int32,
 # while max and min stay boolean.
-def _reduce(op_type, value, axis, keepdims):
+def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     axes = _normalize_axes(value, axis)
     result_dtype = I32 if value.dtype == BOOL and op_type not in ("ReduceMax", "ReduceMin") else value.dtype
     if not axes:
@@ -574,7 +624,7 @@ def _reduce(op_type, value, axis, keepdims):
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
 
-def _gather_const(table, key):
+def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
     """table[key] where some key entries are traced integer arrays (memo's array lookups)."""
     table = np.asarray(table)
     num_indexed = len(key)
@@ -582,7 +632,7 @@ def _gather_const(table, key):
         raise IndexError("too many indices")
     flat_index, stride = _flat_index(table.shape, key)
     data = table.reshape((stride,) + table.shape[num_indexed:])
-    flat_index = _cast(flat_index, I64)
+    flat_index = _cast(cast(Traced, flat_index), I64)  # some index is traced
     output = _graph.op("Gather", [_graph.const(data, _canonical_dtype(table.dtype)), flat_index.name], axis=0)
     return Traced(output, flat_index.shape + table.shape[num_indexed:], _canonical_dtype(table.dtype))
 
@@ -590,24 +640,25 @@ def _gather_const(table, key):
 # Combine the indices for the leading len(key) axes into one row-major flat index.
 # Returns (flat_index, stride), where stride is the product of the indexed axis sizes.
 # Negative indices count from the end of their axis.
-def _flat_index(shape, key):
-    flat_index, stride = None, 1
+def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, int]:
+    flat_index: ArrayLike | None = None
+    stride = 1
     for dim in reversed(range(len(key))):
         index, size = key[dim], shape[dim]
         if isinstance(index, slice) or index is None or index is Ellipsis:
             raise NotImplementedError("mixing slices and traced indices")
         if isinstance(index, Traced):
-            index = _cast(index, I64)
-            index = where(index < 0, index + size, index)
+            wide_index = _cast(index, I64)
+            index = where(wide_index < 0, wide_index + size, wide_index)
         else:
             index = np.asarray(index) % size
         term = index * stride
-        flat_index = term if flat_index is None else flat_index + term
+        flat_index = term if flat_index is None else cast("Array", flat_index) + term
         stride *= size
-    return flat_index, stride
+    return cast("ArrayLike", flat_index), stride
 
 
-def _gather_traced(value, key):
+def _gather_traced(value: Traced, key: Sequence[Any]) -> Traced:
     """value[key] where value is traced and key holds integer indices (some traced) for the leading axes."""
     num_indexed = len(key)
     flat_index, flat_size = _flat_index(value.shape, key)
@@ -621,7 +672,7 @@ def _gather_traced(value, key):
     return Traced(output, flat_index.shape + tuple(trailing_shape), value.dtype)
 
 
-def _batch_const(constant, batch_ref):
+def _batch_const(constant: ConstantLike, batch_ref: Traced) -> Traced:
     """Turn an eager constant into a traced value with the batch axis of `batch_ref`."""
     constant = np.asarray(constant)
     # B is only known at run time: read it from `batch_ref` and Expand the constant to (B, *shape).
@@ -634,12 +685,12 @@ def _batch_const(constant, batch_ref):
 # ---------------------------------------------------------------- jax.numpy stand-in
 
 # Helpers used by the jnp functions to decide between computing eagerly and recording.
-def _first_traced(*values):
+def _first_traced(*values: object) -> Traced | None:
     return next((value for value in values if isinstance(value, Traced)), None)
 
 
 # Like isinstance(value, Traced), but also looks inside nested lists and tuples.
-def _contains_traced(value):
+def _contains_traced(value: object) -> bool:
     if isinstance(value, Traced):
         return True
     return isinstance(value, (list, tuple)) and builtins.any(_contains_traced(element) for element in value)
@@ -647,14 +698,14 @@ def _contains_traced(value):
 
 # jnp.array: traced values pass through, nested lists holding traced values are stacked,
 # and everything else becomes a constant.
-def array(x, dtype=None, copy=None):
+def array(x: ArrayLike | Sequence[Any], dtype: DTypeLike | None = None, copy: bool | None = None) -> Array:
     if isinstance(x, Traced):
         return x.astype(dtype) if dtype is not None else x
     if isinstance(x, type):
-        x = list(x)
+        x = list(cast("Iterable[Any]", x))
     if isinstance(x, (list, tuple)) and _contains_traced(x):
         return stack([array(element) for element in x])
-    constant = _as_constant(x)
+    constant = _as_constant(cast("ConstantLike", x))
     return _as_constant(constant.astype(dtype)) if dtype is not None else constant
 
 
@@ -662,21 +713,21 @@ asarray = array
 
 
 # ones / zeros and their *_like forms are always constants, even inside a trace.
-def ones(shape, dtype=F32):
+def ones(shape: ShapeLike, dtype: DTypeLike = F32) -> ConstArray:
     return _as_constant(np.ones(shape, dtype))
 
 
-def zeros(shape, dtype=F32):
+def zeros(shape: ShapeLike, dtype: DTypeLike = F32) -> ConstArray:
     return _as_constant(np.zeros(shape, dtype))
 
 
-def zeros_like(x, dtype=None):
+def zeros_like(x: ArrayLike, dtype: DTypeLike | None = None) -> ConstArray:
     if isinstance(x, Traced):
         return _as_constant(np.zeros(x.shape, dtype or x.dtype))
     return _as_constant(np.zeros_like(x, dtype=dtype))
 
 
-def ones_like(x, dtype=None):
+def ones_like(x: ArrayLike, dtype: DTypeLike | None = None) -> ConstArray:
     if isinstance(x, Traced):
         return _as_constant(np.ones(x.shape, dtype or x.dtype))
     return _as_constant(np.ones_like(x, dtype=dtype))
@@ -686,7 +737,7 @@ broadcast_shapes = np.broadcast_shapes
 
 
 # Prepend axes up to the target rank, then Expand (the leading 1 keeps the batch axis as is).
-def broadcast_to(x, shape):
+def broadcast_to(x: ArrayLike, shape: Sequence[int]) -> Array:
     shape = tuple(int(size) for size in shape)
     if not isinstance(x, Traced):
         return _as_constant(np.broadcast_to(x, shape))
@@ -695,12 +746,12 @@ def broadcast_to(x, shape):
     return Traced(output, shape, x.dtype)
 
 
-def broadcast_arrays(*xs):
+def broadcast_arrays(*xs: ArrayLike) -> list[Array]:
     shape = np.broadcast_shapes(*[np.shape(item) if not isinstance(item, Traced) else item.shape for item in xs])
     return [broadcast_to(item, shape) for item in xs]
 
 
-def reshape(x, shape):
+def reshape(x: ArrayLike, shape: ShapeLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.reshape(x, shape))
     # Let NumPy resolve -1 and validate the new shape; the 0 in the Reshape target keeps B.
@@ -710,7 +761,7 @@ def reshape(x, shape):
 
 
 # The Transpose permutation keeps axis 0 (batch) in place and shifts the logical axes by one.
-def permute_dims(x, axes=None):
+def permute_dims(x: ArrayLike, axes: Sequence[int] | None = None) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.transpose(x, axes))
     axes = list(reversed(range(x.ndim))) if axes is None else [int(dim) % x.ndim for dim in axes]
@@ -721,7 +772,7 @@ def permute_dims(x, axes=None):
 transpose = permute_dims
 
 
-def swapaxes(x, a, b):
+def swapaxes(x: ArrayLike, a: int, b: int) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.swapaxes(x, a, b))
     perm = list(range(x.ndim))
@@ -732,27 +783,26 @@ def swapaxes(x, a, b):
 
 # Build the permutation: moved axes go to their destinations, the others fill the remaining
 # slots in their original order.
-def moveaxis(x, src, dst):
+def moveaxis(x: ArrayLike, src: int | Sequence[int], dst: int | Sequence[int]) -> Array:
     if not isinstance(x, Traced):
-        return _as_constant(np.moveaxis(x, src, dst))
+        return _as_constant(np.moveaxis(np.asarray(x), src, dst))
     all_axes = list(range(x.ndim))
-    sources = [source % x.ndim for source in (src if isinstance(src, (list, tuple)) else [src])]
-    destinations = [destination % x.ndim for destination in (dst if isinstance(dst, (list, tuple)) else [dst])]
+    sources = [source % x.ndim for source in _int_list(src)]
+    destinations = [destination % x.ndim for destination in _int_list(dst)]
     remaining = [dim for dim in all_axes if dim not in sources]
-    perm = [None] * x.ndim
+    moved: list[int | None] = [None] * x.ndim
     for source, destination in zip(sources, destinations):
-        perm[destination] = source
+        moved[destination] = source
     remaining_iter = iter(remaining)
-    perm = [entry if entry is not None else next(remaining_iter) for entry in perm]
-    return permute_dims(x, perm)
+    return permute_dims(x, [entry if entry is not None else next(remaining_iter) for entry in moved])
 
 
 # expand_dims and squeeze are Unsqueeze / Squeeze with every axis shifted past the batch axis.
-def expand_dims(x, axis):
+def expand_dims(x: ArrayLike, axis: int | Sequence[int]) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.expand_dims(x, axis))
     new_ndim = x.ndim + (len(axis) if isinstance(axis, (tuple, list)) else 1)
-    axes = sorted(dim % new_ndim for dim in (axis if isinstance(axis, (tuple, list)) else [axis]))
+    axes = sorted(dim % new_ndim for dim in _int_list(axis))
     output = _graph.op("Unsqueeze", [x.name, _graph.const([dim + 1 for dim in axes], I64)])
     shape = list(x.shape)
     for dim in axes:
@@ -760,7 +810,7 @@ def expand_dims(x, axis):
     return Traced(output, shape, x.dtype)
 
 
-def squeeze(x, axis=None):
+def squeeze(x: ArrayLike, axis: Axis = None) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.squeeze(x, axis))
     axes = [dim_index for dim_index, size in enumerate(x.shape) if size == 1] if axis is None else _normalize_axes(x, axis)
@@ -771,7 +821,7 @@ def squeeze(x, axis=None):
 
 
 # Bring all inputs to one shape and dtype with a batch axis, add the new axis, and Concat.
-def stack(xs, axis=0):
+def stack(xs: Sequence[ArrayLike], axis: int = 0) -> Array:
     batch_ref = _first_traced(*xs)
     if batch_ref is None:
         return _as_constant(np.stack([np.asarray(item) for item in xs], axis))
@@ -792,16 +842,16 @@ def stack(xs, axis=0):
 
 
 # Elementwise selection: c ? a : b, with broadcasting and the same weak-scalar rule as _binary.
-def where(c, a, b):
+def where(c: ArrayLike, a: ArrayLike, b: ArrayLike) -> Array:
     if _first_traced(c, a, b) is None:
         return _as_constant(np.where(c, a, b))
-    a_traced, b_traced = isinstance(a, Traced), isinstance(b, Traced)
     dtype = _promote(a, b)
     c_shape = c.shape if isinstance(c, Traced) else np.shape(c)
-    a_shape, b_shape = (a.shape if a_traced else np.shape(a)), (b.shape if b_traced else np.shape(b))
+    a_shape = a.shape if isinstance(a, Traced) else np.shape(a)
+    b_shape = b.shape if isinstance(b, Traced) else np.shape(b)
     shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
 
-    def as_input(operand, dtype):
+    def as_input(operand: ArrayLike, dtype: np.dtype) -> str:
         if isinstance(operand, Traced):
             return _pad(_cast(operand, dtype), len(shape)).name
         return _graph.const(np.asarray(operand), dtype)
@@ -843,7 +893,7 @@ def where(c, a, b):
     if not primals:
         return value
 
-    def vjp(cotangent):
+    def vjp(cotangent: Traced) -> list[Array]:
         from ._ad import _sum_to
 
         grads = {id(a): where(c, cotangent, 0.0), id(b): where(c, 0.0, cotangent)}
@@ -853,7 +903,7 @@ def where(c, a, b):
 
 
 # Whether an operand of where can hold -0.0: any traced value, or a constant with a -0.0 element.
-def _may_be_negative_zero(operand):
+def _may_be_negative_zero(operand: ArrayLike) -> bool:
     if isinstance(operand, Traced):
         return True
     values = np.asarray(operand)
@@ -861,24 +911,24 @@ def _may_be_negative_zero(operand):
 
 
 # Replace NaN, then +inf, then -inf, one Where at a time. Integers cannot hold them.
-def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
+def nan_to_num(x: ArrayLike, nan: float = 0.0, posinf: float | None = None, neginf: float | None = None) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.nan_to_num(np.asarray(x), nan=nan, posinf=posinf, neginf=neginf))
     if x.dtype != F32:
         return x
     float_max = float(np.finfo(np.float32).max)
     nan_mask = Traced(_graph.op("IsNaN", [x.name]), x.shape, BOOL)
-    result = where(nan_mask, nan, x)
+    result = cast(Traced, where(nan_mask, nan, x))
     posinf_mask = Traced(_graph.op("IsInf", [result.name], detect_negative=0), x.shape, BOOL)
-    result = where(posinf_mask, float_max if posinf is None else posinf, result)
+    result = cast(Traced, where(posinf_mask, float_max if posinf is None else posinf, result))
     neginf_mask = Traced(_graph.op("IsInf", [result.name], detect_positive=0), x.shape, BOOL)
     return where(neginf_mask, -float_max if neginf is None else neginf, result)
 
 
 # Build a unary jnp function: NumPy for constants, one ONNX node for traced values.
 # Ops other than Abs / Neg / Not / Floor / Ceil / Sign compute in float32.
-def _ufunc(numpy_func, onnx_op):
-    def ufunc(x, *args, **kwargs):
+def _ufunc(numpy_func: _NamedFunction, onnx_op: str) -> Callable[..., Array]:
+    def ufunc(x: ArrayLike, *args: Any, **kwargs: Any) -> Array:
         if not isinstance(x, Traced):
             return _as_constant(numpy_func(x, *args, **kwargs))
         return _unary(onnx_op, x, float_only=onnx_op not in ("Abs", "Neg", "Not", "Floor", "Ceil", "Sign"))
@@ -894,7 +944,7 @@ logical_not = _ufunc(np.logical_not, "Not")
 
 
 # ONNX Round has no `decimals`, so scale up, round, and scale back down.
-def round(x, decimals=0):
+def round(x: ArrayLike, decimals: int = 0) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.round(x, decimals))
     if x.dtype == BOOL:
@@ -914,7 +964,7 @@ def round(x, decimals=0):
 # are computed from the same rounded u, so multiplying by x / (u - 1) (or x / log(u)) cancels that rounding.
 # Gradients come from the plain formulas, whose derivatives 1 / (1 + x) and exp(x) are accurate
 # (see _with_plain_gradient).
-def _with_plain_gradient(accurate, plain):
+def _with_plain_gradient(accurate: ArrayLike, plain: Array) -> Array:
     """Value of `accurate` (built from stop_gradient(x)), gradient of `plain`.
 
     plain - stop_gradient(plain) is exactly 0 for finite values, so finite results are exactly `accurate`.
@@ -925,7 +975,7 @@ def _with_plain_gradient(accurate, plain):
     return where(isfinite(plain_value), accurate + (plain - plain_value), plain)
 
 
-def _compensated_log1p(x):
+def _compensated_log1p(x: Traced) -> Array:
     shifted = 1 + x
     rounded_x = shifted - 1
     exact = rounded_x == 0  # 1 + x rounded to 1: log1p(x) = x to float32 precision
@@ -933,7 +983,7 @@ def _compensated_log1p(x):
     return where(exact, x, log(shifted) * (x / safe_denominator))
 
 
-def _compensated_expm1(x):
+def _compensated_expm1(x: Traced) -> Array:
     exp_x = exp(x)
     rounded = exp_x - 1
     tiny = rounded == 0          # exp(x) rounded to 1: expm1(x) = x
@@ -945,14 +995,14 @@ def _compensated_expm1(x):
     return where(tiny, x, where(saturated, -1.0, corrected))
 
 
-def log1p(x):
+def log1p(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.log1p(x))
     x = x if x.dtype.kind == "f" else _cast(x, F32)
     return _with_plain_gradient(_compensated_log1p(_stop_gradient(x)), log(1 + x))
 
 
-def expm1(x):
+def expm1(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.expm1(x))
     x = x if x.dtype.kind == "f" else _cast(x, F32)
@@ -962,7 +1012,7 @@ def expm1(x):
 sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "Sign")
 
 
-def square(x):
+def square(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.square(x))
     if x.dtype == BOOL:  # as in JAX, the square of a boolean is an int32
@@ -970,11 +1020,11 @@ def square(x):
     return x * x
 
 
-def reciprocal(x):
+def reciprocal(x: ArrayLike) -> Array:
     return 1.0 / x if isinstance(x, Traced) else _as_constant(np.reciprocal(np.asarray(x, dtype=F32)))
 
 
-def power(a, b):
+def power(a: ArrayLike, b: ArrayLike) -> Array:
     dtype = _promote(a, b)
     base_dtype, exponent_dtype = _dtype_of(a), _dtype_of(b)
     # As in JAX, a constant integer scalar exponent keeps the dtype of an integer or boolean base.
@@ -991,11 +1041,11 @@ def power(a, b):
 
 # A known integer scalar exponent (Python int, NumPy integer, 0-d integer array), as jnp.power tests it
 # with operator.index; None for anything else.
-def _concrete_integer(exponent):
+def _concrete_integer(exponent: ArrayLike) -> int | None:
     if isinstance(exponent, Traced) or np.ndim(exponent) != 0:
         return None
     try:
-        return operator.index(exponent)
+        return operator.index(cast("int", exponent))
     except TypeError:
         return None
 
@@ -1005,7 +1055,7 @@ def _concrete_integer(exponent):
 # in onnxruntime and onnxruntime-web, e.g. x**2 for x = -2.0115857). The multiplications are in JAX's
 # order, so values match JAX bit for bit, and the gradient is JAX's n * x**(n - 1), not the derivative of
 # the multiplications.
-def _float_integer_pow(base, count):
+def _float_integer_pow(base: Array, count: int) -> Array:
     if not isinstance(base, Traced):
         return _integer_pow_value(base, count)
     if count == 0:
@@ -1014,7 +1064,7 @@ def _float_integer_pow(base, count):
         return base
     value = _integer_pow_value(_stop_gradient(base), count)
 
-    def vjp(cotangent):
+    def vjp(cotangent: Traced) -> list[Array]:
         slope = multiply(np.float32(2.0), base) if count == 2 else multiply(np.float32(count), _float_integer_pow(base, count - 1))
         return [multiply(cotangent, slope)]
 
@@ -1022,10 +1072,10 @@ def _float_integer_pow(base, count):
 
 
 # lax.integer_pow's value: square and multiply over the bits of |count|, then 1 / result for a negative count.
-def _integer_pow_value(base, count):
+def _integer_pow_value(base: Array, count: int) -> Array:
     if count == 0:
         return ones_like(base)
-    remaining, result = builtins.abs(count), None
+    remaining, result = builtins.abs(count), cast("Array", None)  # count != 0, so the loop sets result
     with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
         while remaining:
             if remaining & 1:
@@ -1044,23 +1094,24 @@ def _integer_pow_value(base, count):
         return divide(_batch_const(np.ones(result.shape, np.float32), result), result)
 
 
-def _with_vjp(value, primals, vjp):
+def _with_vjp(value: Array, primals: Sequence[Traced], vjp: Callable[[Traced], Sequence[ArrayLike | None]]) -> Traced:
     """`value` (computed without a gradient path, e.g. from stop_gradient copies) whose gradient is given by a rule.
 
     vjp(cotangent) returns the cotangent of each of `primals`. The rule is written with jaxort ops, so its
     result can be differentiated again (hessian).
     """
+    value = cast(Traced, value)  # computed from traced primals
     output = Traced(_graph.op("Identity", [value.name]), value.shape, value.dtype)
     _graph.custom_vjps[output.name] = ([primal.name for primal in primals], vjp)
     return output
 
 
-def min(x, axis=None, keepdims=False, **kwargs):
+def min(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
     return x.min(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.min(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
 # The element count comes from the static shape, so it is a constant in the graph.
-def mean(x, axis=None, keepdims=False, **kwargs):
+def mean(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.mean(x, axis=axis, keepdims=keepdims, **kwargs))
     count = int(np.prod([x.shape[dim] for dim in _normalize_axes(x, axis)]))
@@ -1068,7 +1119,7 @@ def mean(x, axis=None, keepdims=False, **kwargs):
 
 
 # Mean of squared deviations; ddof lowers the divisor (sample variance for ddof=1).
-def var(x, axis=None, keepdims=False, ddof=0):
+def var(x: ArrayLike, axis: Axis = None, keepdims: bool = False, ddof: int = 0) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.var(x, axis=axis, keepdims=keepdims, ddof=ddof))
     count = int(np.prod([x.shape[dim] for dim in _normalize_axes(x, axis)]))
@@ -1076,12 +1127,12 @@ def var(x, axis=None, keepdims=False, ddof=0):
     return (deviation * deviation).sum(axis, keepdims) / (count - ddof)
 
 
-def std(x, axis=None, keepdims=False, ddof=0):
+def std(x: ArrayLike, axis: Axis = None, keepdims: bool = False, ddof: int = 0) -> Array:
     return sqrt(var(x, axis, keepdims, ddof))
 
 
 # Promote to a common dtype, give constants a batch axis, and Concat along the shifted axis.
-def concatenate(xs, axis=0):
+def concatenate(xs: Sequence[ArrayLike], axis: int = 0) -> Array:
     batch_ref = _first_traced(*xs)
     if batch_ref is None:
         return _as_constant(np.concatenate([np.asarray(item) for item in xs], axis))
@@ -1094,15 +1145,16 @@ def concatenate(xs, axis=0):
     return Traced(_graph.op("Concat", [item.name for item in xs], axis=dim + 1), shape, dtype)
 
 
-def dot(a, b):
+def dot(a: ArrayLike, b: ArrayLike) -> Array:
     """Vector/matrix product (1-D and 2-D only). Written with multiply and sum, so it is differentiable as is."""
     if _first_traced(a, b) is None:
         return _as_constant(np.dot(a, b))
     dtype = _promote(a, b)
-    return _cast(_dot(a, b), dtype)
+    return _cast(cast(Traced, _dot(a, b)), dtype)
 
 
-def _dot(a, b):
+def _dot(a: ArrayLike, b: ArrayLike) -> Array:
+    a, b = cast("Array", a), cast("Array", b)  # at least one is traced, and it handles the other operand
     a_ndim, b_ndim = ndim(a), ndim(b)
     if a_ndim == 0 or b_ndim == 0:
         return a * b
@@ -1117,25 +1169,25 @@ def _dot(a, b):
     raise NotImplementedError("jnp.dot on traced values only supports 1-D and 2-D arrays")
 
 
-def matmul(a, b):
+def matmul(a: ArrayLike, b: ArrayLike) -> Array:
     if _first_traced(a, b) is None:
-        return _as_constant(np.matmul(a, b))
+        return _as_constant(np.matmul(cast("ConstantLike", a), cast("ConstantLike", b)))
     return dot(a, b)
 
 
-def _batched_matmul(a, b):
+def _batched_matmul(a: ArrayLike, b: ArrayLike) -> Array:
     """a @ b in float32 for operands with at least two axes (the leading axes broadcast), as one ONNX MatMul.
 
     dot / matmul multiply and sum, which holds every product a[i, j] * b[j, k] in memory; this does not.
     Used by the linear algebra functions (differentiable through the MatMul rule in _ad).
     """
     if _first_traced(a, b) is None:
-        return _as_constant(np.matmul(np.asarray(a, np.float32), np.asarray(b, np.float32)))
+        return _as_constant(np.matmul(np.asarray(cast("ConstantLike", a), np.float32), np.asarray(cast("ConstantLike", b), np.float32)))
     a_shape, b_shape = shape(a), shape(b)
     output_shape = np.broadcast_shapes(a_shape[:-2], b_shape[:-2]) + (a_shape[-2], b_shape[-1])
 
     # Traced operands are padded to the output rank so that ONNX broadcasting lines up behind the batch axis.
-    def as_input(operand):
+    def as_input(operand: ArrayLike) -> str:
         if isinstance(operand, Traced):
             return _pad(_cast(operand, F32), len(output_shape)).name
         return _graph.const(np.asarray(operand), F32)
@@ -1144,18 +1196,18 @@ def _batched_matmul(a, b):
 
 
 # Dot product of the flattened inputs.
-def vdot(a, b):
+def vdot(a: ArrayLike, b: ArrayLike) -> Array:
     return dot(reshape(a, (-1,)), reshape(b, (-1,)))
 
 
 # Column of `a` times row of `b`, by broadcasting.
-def outer(a, b):
+def outer(a: ArrayLike, b: ArrayLike) -> Array:
     if _first_traced(a, b) is None:
         return _as_constant(np.outer(a, b))
     return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)
 
 
-def bincount(x, weights=None, minlength=0, *, length=None):
+def bincount(x: ArrayLike, weights: ArrayLike | None = None, minlength: int = 0, *, length: int | None = None) -> Array:
     """Count (or sum `weights` of) each non-negative int. Traced input needs a static `length`, as in JAX under jit.
     Values outside [0, length) are dropped, as in JAX."""
     if not isinstance(x, Traced) and not isinstance(weights, Traced):
@@ -1168,16 +1220,16 @@ def bincount(x, weights=None, minlength=0, *, length=None):
     x = ravel(x)
     hits = equal(expand_dims(x, -1), np.arange(length, dtype=np.int32))
     if weights is None:
-        return sum(_cast(hits, I32), axis=0)
+        return sum(_cast(cast(Traced, hits), I32), axis=0)
     return sum(where(hits, expand_dims(ravel(weights), -1), 0.0), axis=0)
 
 
 # With axis=None the input is flattened first, as in NumPy.
-def cumsum(x, axis=None):
+def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.cumsum(x, axis=axis))
     if axis is None:
-        x, axis = reshape(x, (-1,)), 0
+        x, axis = cast(Traced, reshape(x, (-1,))), 0
     dim = axis % x.ndim
     result_dtype = I32 if x.dtype == BOOL else x.dtype
     x = _cast(x, _WIDENED.get(x.dtype, x.dtype))
@@ -1185,26 +1237,28 @@ def cumsum(x, axis=None):
 
 
 # Same criterion as NumPy: |a - b| <= atol + rtol * |b|.
-def isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
+def isclose(a: ArrayLike, b: ArrayLike, rtol: float = 1e-5, atol: float = 1e-8, equal_nan: bool = False) -> Array:
     if _first_traced(a, b) is None:
         return _as_constant(np.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
     # Compare as floats, as JAX does: integers could wrap around and booleans cannot be subtracted.
     dtype = _promote(a, b)
+    a, b = cast("Array", a), cast("Array", b)  # at least one is traced, and it handles the other operand
     if dtype.kind != "f":
         a, b = array(a).astype(F32), array(b).astype(F32)
     return abs(a - b) <= atol + rtol * abs(b)
 
 
-def maximum(a, b):
+def maximum(a: ArrayLike, b: ArrayLike) -> Array:
     return _as_constant(np.maximum(a, b)) if _first_traced(a, b) is None else _binary("Max", a, b)
 
 
-def minimum(a, b):
+def minimum(a: ArrayLike, b: ArrayLike) -> Array:
     return _as_constant(np.minimum(a, b)) if _first_traced(a, b) is None else _binary("Min", a, b)
 
 
 # Both spellings of the bounds are accepted (a_min / a_max and min / max).
-def clip(x, a_min=None, a_max=None, min=None, max=None):
+def clip(x: ArrayLike, a_min: ArrayLike | None = None, a_max: ArrayLike | None = None, min: ArrayLike | None = None,
+         max: ArrayLike | None = None) -> Array:
     lower = a_min if a_min is not None else min
     upper = a_max if a_max is not None else max
     if not isinstance(x, Traced):
@@ -1216,41 +1270,41 @@ def clip(x, a_min=None, a_max=None, min=None, max=None):
     return x
 
 
-def sum(x, axis=None, keepdims=False, **kwargs):
+def sum(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
     return x.sum(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.sum(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
-def max(x, axis=None, keepdims=False, **kwargs):
+def max(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
     return x.max(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.max(x, axis=axis, keepdims=keepdims, **kwargs))
 
 
 # all / any: reduce the truth values as int32 with min / max, then compare with zero.
-def all(x, axis=None, keepdims=False):
+def all(x: ArrayLike, axis: Axis = None, keepdims: bool = False) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.all(x, axis=axis, keepdims=keepdims))
     return _reduce("ReduceMin", _cast(_cast(x, BOOL), I32), axis, keepdims) > 0
 
 
-def any(x, axis=None, keepdims=False):
+def any(x: ArrayLike, axis: Axis = None, keepdims: bool = False) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.any(x, axis=axis, keepdims=keepdims))
     return _reduce("ReduceMax", _cast(_cast(x, BOOL), I32), axis, keepdims) > 0
 
 
-def argmin(x, axis=None, keepdims=False):
+def argmin(x: ArrayLike, axis: int | None = None, keepdims: bool = False) -> Array:
     return _arg_reduce("ArgMin", np.argmin, x, axis, keepdims)
 
 
-def argmax(x, axis=None, keepdims=False):
+def argmax(x: ArrayLike, axis: int | None = None, keepdims: bool = False) -> Array:
     return _arg_reduce("ArgMax", np.argmax, x, axis, keepdims)
 
 
 # ONNX returns int64 indices; cast them to int32 like JAX with x64 disabled.
-def _arg_reduce(op_type, numpy_func, value, axis, keepdims):
+def _arg_reduce(op_type: str, numpy_func: Callable[..., Any], value: ArrayLike, axis: int | None, keepdims: bool) -> Array:
     if not isinstance(value, Traced):
         return _as_constant(numpy_func(value, axis=axis, keepdims=keepdims))
     if axis is None:
-        value = reshape(value, (-1,))
+        value = cast(Traced, reshape(value, (-1,)))
         axis = 0
     dim = axis % value.ndim
     value = _shift_to_int32(value) if value.dtype == U32 else _cast(value, _WIDENED.get(value.dtype, value.dtype))
@@ -1259,7 +1313,7 @@ def _arg_reduce(op_type, numpy_func, value, axis, keepdims):
     return _cast(Traced(output, shape, I64), I32)
 
 
-def diagonal(x, offset=0, axis1=0, axis2=1):
+def diagonal(x: ArrayLike, offset: int = 0, axis1: int = 0, axis2: int = 1) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.diagonal(x, offset, axis1, axis2))
     # Take the diagonal of the flat positions with NumPy, then Gather them from the flat value.
@@ -1269,29 +1323,29 @@ def diagonal(x, offset=0, axis1=0, axis2=1):
 
 
 # Shape queries work on traced values too, because shapes are static.
-def isscalar(x):
+def isscalar(x: ArrayLike) -> bool:
     if isinstance(x, Traced):
         return x.ndim == 0
     return np.isscalar(x) or (isinstance(x, np.ndarray) and x.ndim == 0)
 
 
-def ndim(x):
+def ndim(x: ArrayLike) -> int:
     return x.ndim if isinstance(x, Traced) else np.ndim(x)
 
 
-def shape(x):
+def shape(x: ArrayLike) -> Shape:
     return x.shape if isinstance(x, Traced) else np.shape(x)
 
 
-def errstate(**kwargs):
+def errstate(**kwargs: Any) -> np.errstate:
     return np.errstate(**kwargs)
 
 
 # ---------------------------------------------------------------- function forms of operators
 
 # Wrap a pair (NumPy function, traced implementation) into the jnp function of an operator.
-def _binary_function(numpy_func, traced_func):
-    def function(x1, x2):
+def _binary_function(numpy_func: _NamedFunction, traced_func: Callable[[ArrayLike, ArrayLike], Array]) -> Callable[[ArrayLike, ArrayLike], Array]:
+    def function(x1: ArrayLike, x2: ArrayLike) -> Array:
         if _first_traced(x1, x2) is None:
             return _as_constant(numpy_func(x1, x2))
         return traced_func(x1, x2)
@@ -1300,8 +1354,10 @@ def _binary_function(numpy_func, traced_func):
 
 
 # Shorthand for "record this ONNX op through _binary".
-def _onnx_binary(op_type, **options):
-    return lambda lhs, rhs: _binary(op_type, lhs, rhs, **options)
+def _onnx_binary(op_type: str, **options: Any) -> Callable[[ArrayLike, ArrayLike], Traced]:
+    def record(lhs: ArrayLike, rhs: ArrayLike) -> Traced:
+        return _binary(op_type, lhs, rhs, **options)
+    return record
 
 
 # Each line below is one operator in function form.
@@ -1310,11 +1366,11 @@ subtract = _binary_function(np.subtract, _onnx_binary("Sub"))
 multiply = _binary_function(np.multiply, _onnx_binary("Mul"))
 
 
-def divide(x1, x2):
+def divide(x1: ArrayLike, x2: ArrayLike) -> Array:
     if _first_traced(x1, x2) is not None:
         return _divide(x1, x2)
     result = _as_constant(np.divide(x1, x2))
-    if _dtype_of(x1) == BOOL and np.ndim(x2) == 0:  # as in _divide
+    if _dtype_of(x1) == BOOL and ndim(x2) == 0:  # as in _divide
         return where(x1, result, 0.0)
     return result
 
@@ -1323,8 +1379,9 @@ true_divide = divide
 
 
 # // and % of constants: NumPy, except that integer division by zero gives JAX's results.
-def _division_function(numpy_func, traced_func, remainder):
-    def function(x1, x2):
+def _division_function(numpy_func: _NamedFunction, traced_func: Callable[[ArrayLike, ArrayLike], Array],
+                       remainder: bool) -> Callable[[ArrayLike, ArrayLike], Array]:
+    def function(x1: ArrayLike, x2: ArrayLike) -> Array:
         if _first_traced(x1, x2) is not None:
             return traced_func(x1, x2)
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -1357,40 +1414,40 @@ right_shift = _binary_function(np.right_shift, functools.partial(_shift, directi
 absolute = abs
 
 
-def invert(x):
+def invert(x: ArrayLike) -> Array:
     return ~x if isinstance(x, Traced) else _as_constant(np.invert(x))
 
 
 bitwise_not = bitwise_invert = invert
 
 
-def positive(x):
+def positive(x: ArrayLike) -> Array:
     return x if isinstance(x, Traced) else _as_constant(np.positive(x))
 
 
 # ---------------------------------------------------------------- common array operations
 
 # IsNaN / IsInf are only defined on floating-point tensors, hence the cast.
-def isnan(x):
+def isnan(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.isnan(x))
     return Traced(_graph.op("IsNaN", [_cast(x, F32).name]), x.shape, BOOL)
 
 
-def isinf(x):
+def isinf(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.isinf(x))
     return Traced(_graph.op("IsInf", [_cast(x, F32).name]), x.shape, BOOL)
 
 
-def isfinite(x):
+def isfinite(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.isfinite(x))
     return ~(isnan(x) | isinf(x))
 
 
 # `out` exists for signature compatibility and is ignored.
-def prod(a, axis=None, dtype=None, out=None, keepdims=False):
+def prod(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False) -> Array:
     if not isinstance(a, Traced):
         return _as_constant(np.prod(a, axis=axis, dtype=dtype, keepdims=keepdims))
     if dtype is not None:
@@ -1400,19 +1457,20 @@ def prod(a, axis=None, dtype=None, out=None, keepdims=False):
 
 
 # A traced fill value is broadcast at run time; otherwise the array is a plain constant.
-def full(shape, fill_value, dtype=None):
+def full(shape: ShapeLike, fill_value: ArrayLike, dtype: DTypeLike | None = None) -> Array:
     shape = tuple(shape) if np.iterable(shape) else (shape,)
     if not _contains_traced(fill_value):
         return array(np.full(shape, fill_value, dtype))
     return broadcast_to(array(fill_value, dtype), shape)
 
 
-def full_like(a, fill_value, dtype=None, shape=None):
+def full_like(a: ArrayLike, fill_value: ArrayLike, dtype: DTypeLike | None = None, shape: ShapeLike | None = None) -> Array:
     template = a if isinstance(a, Traced) else _as_constant(a)
     return full(template.shape if shape is None else shape, fill_value, dtype or template.dtype)
 
 
-def linspace(start, stop, num=50, endpoint=True, retstep=False, dtype=None, axis=0):
+def linspace(start: ArrayLike, stop: ArrayLike, num: int = 50, endpoint: bool = True, retstep: bool = False,
+             dtype: DTypeLike | None = None, axis: int = 0) -> Array | tuple[Array, Array]:
     if not (_contains_traced(start) or _contains_traced(stop)):
         result = np.linspace(start, stop, num, endpoint=endpoint, retstep=retstep, dtype=dtype, axis=axis)
         return (_as_constant(result[0]), _as_constant(result[1])) if retstep else _as_constant(result)
@@ -1436,7 +1494,7 @@ def linspace(start, stop, num=50, endpoint=True, retstep=False, dtype=None, axis
 
 
 # Flatten in row-major order.
-def ravel(a, order="C"):
+def ravel(a: ArrayLike, order: str = "C") -> Array:
     if not isinstance(a, Traced):
         return _as_constant(np.ravel(a, order))
     if order != "C":
@@ -1444,7 +1502,7 @@ def ravel(a, order="C"):
     return reshape(a, (-1,))
 
 
-def _take_constant(value, indices, axis):
+def _take_constant(value: Traced, indices: ConstantLike, axis: int) -> Traced:
     """Gather along a logical axis of a traced value with constant, in-range indices."""
     indices = np.asarray(indices)
     dim = axis % value.ndim
@@ -1452,20 +1510,20 @@ def _take_constant(value, indices, axis):
     return Traced(output, value.shape[:dim] + indices.shape + value.shape[dim + 1:], value.dtype)
 
 
-def _take_traced(value, indices, axis):
+def _take_traced(value: Traced, indices: Traced, axis: int) -> Array:
     """Like _take_constant, but the indices are traced (they differ between batch elements, hence GatherElements)."""
     dim = axis % value.ndim
     prefix, size, suffix = value.shape[:dim], value.shape[dim], value.shape[dim + 1:]
     num_indices, num_before, num_after = (int(np.prod(dims)) for dims in (indices.shape, prefix, suffix))
-    data = reshape(value, (num_before, size, num_after))
-    repeated = broadcast_to(reshape(indices, (1, num_indices, 1)), (num_before, num_indices, num_after))
+    data = cast(Traced, reshape(value, (num_before, size, num_after)))
+    repeated = cast(Traced, broadcast_to(reshape(indices, (1, num_indices, 1)), (num_before, num_indices, num_after)))
     output = _graph.op("GatherElements", [data.name, _cast(repeated, I64).name], axis=2)
     gathered = Traced(output, (num_before, num_indices, num_after), value.dtype)
     return reshape(gathered, prefix + indices.shape + suffix)
 
 
 # Value that JAX writes into out-of-bounds positions of `take` for each dtype.
-def _default_fill(dtype):
+def _default_fill(dtype: np.dtype) -> float | bool | int:
     if dtype.kind == "f":
         return np.nan
     if dtype.kind == "b":
@@ -1473,7 +1531,8 @@ def _default_fill(dtype):
     return np.iinfo(dtype).min if dtype.kind == "i" else np.iinfo(dtype).max
 
 
-def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indices_are_sorted=False, fill_value=None):
+def take(a: ArrayLike, indices: ArrayLike, axis: int | None = None, out: None = None, mode: str | None = None,
+         unique_indices: bool = False, indices_are_sorted: bool = False, fill_value: ArrayLike | None = None) -> Array:
     """As in JAX, the default mode fills out-of-bounds positions (NaN for floats) instead of raising."""
     mode = mode or "fill"
     if mode not in ("fill", "clip", "wrap"):
@@ -1495,7 +1554,7 @@ def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indic
             invalid = logical_or(less(indices, 0), greater_equal(indices, size))
         indices = clip(indices, 0, size - 1)
     if isinstance(indices, Traced):
-        value = a if isinstance(a, Traced) else _batch_const(a, batch_ref)
+        value = a if isinstance(a, Traced) else _batch_const(a, cast(Traced, batch_ref))
         result = _take_traced(value, indices, dim)
     elif isinstance(a, Traced):
         result = _take_constant(a, indices, dim)
@@ -1510,40 +1569,41 @@ def take(a, indices, axis=None, out=None, mode=None, unique_indices=False, indic
 
 
 # Reversing an axis is a Gather with descending indices.
-def flip(m, axis=None):
+def flip(m: ArrayLike, axis: Axis = None) -> Array:
     if not isinstance(m, Traced):
         return _as_constant(np.flip(m, axis))
+    flipped = m
     for dim in _normalize_axes(m, axis):
-        m = _take_constant(m, np.arange(m.shape[dim])[::-1], dim)
-    return m
+        flipped = _take_constant(flipped, np.arange(flipped.shape[dim])[::-1], dim)
+    return flipped
 
 
 # A traced shift needs per-batch indices; a static one uses constant indices.
-def roll(a, shift, axis=None):
+def roll(a: ArrayLike, shift: ArrayLike | Sequence[ArrayLike], axis: Axis = None) -> Array:
     if _first_traced(a) is None and not _contains_traced(shift):
         return _as_constant(np.roll(a, shift, axis))
     original_shape = shape(a)
-    value = a if isinstance(a, Traced) else _batch_const(array(a), _first_traced(shift))
+    value = a if isinstance(a, Traced) else _batch_const(np.asarray(array(a)), cast(Traced, _first_traced(shift)))
     if axis is None:
-        value, axis = ravel(value), 0
-    shifts = shift if isinstance(shift, (tuple, list)) else [shift]
-    axes = axis if isinstance(axis, (tuple, list)) else [axis]
+        value, axis = cast(Traced, ravel(value)), 0
+    shifts = list(shift) if isinstance(shift, (tuple, list)) else [shift]
+    axes = _int_list(axis)
     count = builtins.max(len(shifts), len(axes))
     # Pair every shift with an axis, repeating whichever of the two has length one.
-    shifts, axes = list(shifts) * (count // len(shifts)), list(axes) * (count // len(axes))
+    shifts, axes = shifts * (count // len(shifts)), axes * (count // len(axes))
     for amount, dim in zip(shifts, axes):
         size = value.shape[dim]
         if size == 0:
             continue
         if isinstance(amount, Traced):
-            value = _take_traced(value, mod(subtract(np.arange(size), amount), size), dim)
+            value = cast(Traced, _take_traced(value, cast(Traced, mod(subtract(np.arange(size), amount), size)), dim))
         else:
-            value = _take_constant(value, np.roll(np.arange(size), amount), dim)
+            value = _take_constant(value, np.roll(np.arange(size), cast("int", amount)), dim)
     return reshape(value, original_shape)
 
 
 # Implemented as a Gather of repeated indices, so `repeats` must be known at trace time.
-def repeat(a, repeats, axis=None, *, total_repeat_length=None):
+def repeat(a: ArrayLike, repeats: int | Sequence[int], axis: int | None = None, *, total_repeat_length: int | None = None) -> Array:
     if _contains_traced(repeats):
         raise NotImplementedError("jnp.repeat: traced repeats are not supported yet")
     a = array(a)
@@ -1559,13 +1619,13 @@ def repeat(a, repeats, axis=None, *, total_repeat_length=None):
 
 
 # Give A and reps the same rank, then repeat one axis at a time with a Gather.
-def tile(A, reps):
+def tile(A: ArrayLike, reps: ShapeLike) -> Array:
     if not isinstance(A, Traced):
         return _as_constant(np.tile(A, reps))
     reps = tuple(reps) if np.iterable(reps) else (reps,)
     new_ndim = builtins.max(A.ndim, len(reps))
     reps = (1,) * (new_ndim - len(reps)) + reps
-    result = reshape(A, (1,) * (new_ndim - A.ndim) + A.shape)
+    result = cast(Traced, reshape(A, (1,) * (new_ndim - A.ndim) + A.shape))
     for dim, count in enumerate(reps):
         if count != 1:
             result = _take_constant(result, np.tile(np.arange(result.shape[dim]), count), dim)
@@ -1573,7 +1633,7 @@ def tile(A, reps):
 
 
 # Split the indices with NumPy, then Gather each part.
-def split(ary, indices_or_sections, axis=0):
+def split(ary: ArrayLike, indices_or_sections: int | Sequence[int], axis: int = 0) -> list[Array]:
     if not isinstance(ary, Traced):
         return [_as_constant(part) for part in np.split(np.asarray(ary), indices_or_sections, axis)]
     parts = np.split(np.arange(ary.shape[axis]), indices_or_sections)
@@ -1584,7 +1644,7 @@ def split(ary, indices_or_sections, axis=0):
 _PAD_INDEX_MODES = ("edge", "reflect", "symmetric", "wrap")
 
 
-def pad(array, pad_width, mode="constant", **kwargs):
+def pad(array: ArrayLike, pad_width: Any, mode: str = "constant", **kwargs: Any) -> Array:
     if not isinstance(array, Traced):
         return _as_constant(np.pad(np.asarray(array), pad_width, mode, **kwargs))
     allowed = {"constant_values"} if mode == "constant" else set()
@@ -1606,14 +1666,14 @@ def pad(array, pad_width, mode="constant", **kwargs):
                 np.full(result.shape[:dim] + (int(width),) + result.shape[dim + 1:], fill).astype(result.dtype)
                 for width, fill in zip((before, after), fills[dim])
             ]
-            result = concatenate([parts[0], result, parts[1]], axis=dim)
+            result = cast(Traced, concatenate([parts[0], result, parts[1]], axis=dim))
         else:
             result = _take_constant(result, np.pad(np.arange(result.shape[dim]), (before, after), mode), dim)
     return result
 
 
 # 2-D input extracts a diagonal; 1-D input builds a matrix with the vector on diagonal k.
-def diag(v, k=0):
+def diag(v: ArrayLike, k: int = 0) -> Array:
     if not isinstance(v, Traced):
         return _as_constant(np.diag(v, k))
     if v.ndim == 2:
@@ -1623,11 +1683,11 @@ def diag(v, k=0):
     length = v.shape[0]
     indices = np.diag(np.arange(1, length + 1), k) - 1
     indices[indices < 0] = length  # off-diagonal positions read the appended zero
-    return _take_constant(concatenate([v, np.zeros(1, v.dtype)]), indices, 0)
+    return _take_constant(cast(Traced, concatenate([v, np.zeros(1, v.dtype)])), indices, 0)
 
 
 # Keep the part selected by a constant boolean mask and zero out the rest.
-def _triangle(m, numpy_func, k):
+def _triangle(m: ArrayLike, numpy_func: _NamedFunction, k: int) -> Array:
     if ndim(m) < 2:
         raise ValueError(f"jnp.{numpy_func.__name__} requires an array that is at least 2-D")
     if not isinstance(m, Traced):
@@ -1636,17 +1696,17 @@ def _triangle(m, numpy_func, k):
     return where(mask, m, np.zeros((), m.dtype))
 
 
-def tril(m, k=0):
+def tril(m: ArrayLike, k: int = 0) -> Array:
     return _triangle(m, np.tril, k)
 
 
-def triu(m, k=0):
+def triu(m: ArrayLike, k: int = 0) -> Array:
     return _triangle(m, np.triu, k)
 
 
 # n-th discrete difference: concatenate prepend / append (if given), then subtract
 # neighbouring slices n times. For booleans the difference is "not equal".
-def diff(a, n=1, axis=-1, prepend=None, append=None):
+def diff(a: ArrayLike, n: int = 1, axis: int = -1, prepend: ArrayLike | None = None, append: ArrayLike | None = None) -> Array:
     if n < 0:
         raise ValueError("jnp.diff: order must be non-negative")
     if n == 0:
@@ -1682,14 +1742,14 @@ pi, e, inf, nan = np.pi, np.e, np.inf, np.nan
 
 # Backs `jnp.__getattr__`: names not defined here come from NumPy. Callables are wrapped so
 # that they reject traced values and return ConstArray results.
-def _numpy_fallback(name):
+def _numpy_fallback(name: str) -> Any:
     if name.startswith("__"):
         raise AttributeError(name)
     numpy_attr = getattr(np, name)
     if not callable(numpy_attr) or isinstance(numpy_attr, type):
         return numpy_attr
 
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
         if _first_traced(*args, *kwargs.values()) is not None:
             raise NotImplementedError(f"jnp.{name} on a traced value is not supported yet")
         result = numpy_attr(*args, **kwargs)
@@ -1705,21 +1765,21 @@ class Batched(np.ndarray):
 
 # Description of an argument (shape and dtype only), as in jax.ShapeDtypeStruct.
 class ShapeDtypeStruct:
-    def __init__(self, shape, dtype):
+    def __init__(self, shape: Iterable[int], dtype: DTypeLike) -> None:
         self.shape, self.dtype = tuple(shape), np.dtype(dtype)
 
 
 # Trace f into a throwaway graph to learn the output shapes and dtypes without computing anything.
-def eval_shape(f, *args, **kwargs):
+def eval_shape(f: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     global _graph
     saved_graph, _graph = _graph, Graph()
     try:
-        def as_traced(arg):
+        def as_traced(arg: Any) -> Any:
             if isinstance(arg, ShapeDtypeStruct):
                 return Traced(_graph.fresh("x"), arg.shape, _canonical_dtype(arg.dtype))
             return arg
 
-        def describe(value):
+        def describe(value: ArrayLike) -> ShapeDtypeStruct:
             value = value if isinstance(value, Traced) else _as_constant(value)
             return ShapeDtypeStruct(value.shape, value.dtype)
 
@@ -1729,11 +1789,12 @@ def eval_shape(f, *args, **kwargs):
         _graph = saved_graph
 
 
-def _flatten(tree):
+def _flatten(tree: Any) -> list[Any]:
     return tree_flatten(tree)[0]
 
 
-def _run_graph(graph, inputs, output_values, feeds):
+def _run_graph(graph: Graph, inputs: Sequence[tuple[str, np.dtype, list[int]]], output_values: Sequence[Any],
+               feeds: Mapping[str, np.ndarray] | None) -> tuple[_runtime.Session | None, list[ConstArray | None]]:
     """Build an ONNX model from `graph` and load it. inputs: [(name, dtype, shape without the batch axis)]."""
     # Each output is either a graph output or a constant (independent of the arguments), which
     # is returned without running the model.
@@ -1760,7 +1821,8 @@ def _run_graph(graph, inputs, output_values, feeds):
 
 # Run the model and merge its outputs with the constant ones, in the original order.
 # Constants are repeated along the batch axis to match.
-def _results(session, constant_outputs, feeds, batch_size):
+def _results(session: _runtime.Session | None, constant_outputs: Sequence[ConstArray | None], feeds: Mapping[str, np.ndarray],
+             batch_size: int) -> list[np.ndarray]:
     computed = iter(session.run(feeds)) if session is not None else iter(())
     return [
         next(computed) if constant is None else np.broadcast_to(constant[None], (batch_size,) + constant.shape)
@@ -1769,7 +1831,7 @@ def _results(session, constant_outputs, feeds, batch_size):
 
 
 # in_axes may be one value for all arguments or one per argument.
-def _per_arg(spec, num_args, what):
+def _per_arg(spec: Any, num_args: int, what: str) -> list[Any]:
     if isinstance(spec, (list, tuple)):
         if len(spec) != num_args:
             raise ValueError(f"length {len(spec)} of {what} does not match the number of arguments {num_args}")
@@ -1777,12 +1839,12 @@ def _per_arg(spec, num_args, what):
     return [spec] * num_args
 
 
-def vmap(f, in_axes=0, out_axes=0, **kwargs):
+def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, out_axes: int = 0, **kwargs: Any) -> Callable[..., Any]:
     """Fold the mapped axis (0) into the batch axis and compute f in one go. Arguments and return values may be pytrees."""
     if out_axes != 0:
         raise NotImplementedError("vmap only supports out_axes=0")
 
-    def vmapped(*args):
+    def vmapped(*args: Any) -> Any:
         global _graph
         axes = _per_arg(in_axes, len(args), "in_axes")
         if builtins.any(axis not in (0, None) for axis in axes):
@@ -1802,7 +1864,7 @@ def vmap(f, in_axes=0, out_axes=0, **kwargs):
             raise ValueError(f"vmap: mapped axis sizes differ: {sorted(sizes)}")
         batch_size = sizes.pop()
 
-        def rebuild(values):
+        def rebuild(values: Iterable[Any]) -> list[Any]:
             values_iter, trees = iter(values), []
             for treedef in treedefs:
                 trees.append(treedef.unflatten([next(values_iter) for _ in range(treedef.num_leaves)]))
@@ -1868,13 +1930,14 @@ def vmap(f, in_axes=0, out_axes=0, **kwargs):
     return vmapped
 
 
-def _strip(value):
+def _strip(value: np.ndarray) -> ConstArray:
     """Remove the batch axis (of size 1)."""
     value = np.asarray(value)[0]
     return value.view(ConstArray) if value.ndim > 0 else _as_constant(value)
 
 
-def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
+def jit(f: Callable[..., Any] | None = None, *, static_argnums: int | Sequence[int] = (), static_argnames: str | Sequence[str] = (),
+        **kwargs: Any) -> Any:
     """Record f once per argument signature (pytree structure, shape and dtype of each leaf, values of static arguments) and compute it with ONNX.
 
     Array arguments also become ONNX inputs (changing their values does not trigger re-recording). Arguments in static_argnums
@@ -1885,7 +1948,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
     static = (static_argnums,) if isinstance(static_argnums, int) else tuple(static_argnums)
     cache = {}
 
-    def prepare(args):
+    def prepare(args: tuple[Any, ...]) -> tuple[_Recording, dict[str, np.ndarray]]:
         num_args = len(args)
         static_indices = tuple(sorted(index % num_args for index in static if -num_args <= index < num_args))
         # Static arguments are passed to f as they are; all others become ONNX inputs x0, x1, ...
@@ -1904,7 +1967,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
         return cache[cache_key], feeds
 
     @functools.wraps(f)
-    def wrapped(*args, **kwargs):
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
         # Already inside a trace (the caller records these ops), keyword arguments, or nothing to
         # trace: just call f directly.
         if _graph is not None or kwargs or not args or _first_traced(*tree_leaves(args)) is not None:
@@ -1912,7 +1975,7 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
         (session, constant_outputs, output_treedef), feeds = prepare(args)
         return output_treedef.unflatten([_strip(value) for value in _results(session, constant_outputs, feeds, 1)])
 
-    def export_onnx(*args):
+    def export_onnx(*args: Any) -> bytes | None:
         """Return the bytes of the ONNX model recorded for this argument signature (the pytree leaves of the arguments become inputs x0, x1, ...,
         each with a leading batch axis B). Returns None when every output is a constant independent of the arguments."""
         (session, _, _), _ = prepare(args)
@@ -1924,7 +1987,8 @@ def jit(f=None, *, static_argnums=(), static_argnames=(), **kwargs):
 
 # Record one call of func into a fresh graph, then build and load its model.
 # The graph being recorded is saved and restored, so tracing can nest.
-def _trace(func, args, static, treedef, specs):
+def _trace(func: Callable[..., Any], args: Sequence[Any], static: Sequence[int], treedef: PyTreeDef,
+           specs: Sequence[tuple[Shape, np.dtype]]) -> _Recording:
     global _graph
     saved_graph, _graph = _graph, Graph()
     try:
@@ -1944,11 +2008,11 @@ def _trace(func, args, static, treedef, specs):
 # ---------------------------------------------------------------- jax.nn / jax.scipy.special
 
 # Implementations behind jax.nn and jax.scipy.special.
-def _sigmoid(x):
+def _sigmoid(x: ArrayLike) -> Array:
     return _unary("Sigmoid", x, float_only=True) if isinstance(x, Traced) else _as_constant(1 / (1 + np.exp(-np.asarray(x))))
 
 
-def _erf(x):
+def _erf(x: ArrayLike) -> Array:
     if isinstance(x, Traced):
         return _unary("Erf", x, float_only=True)
     import math
@@ -1957,7 +2021,8 @@ def _erf(x):
 
 # x * log(y) and x * log1p(y), as in JAX: 0 where x == 0 unless y is NaN, and the derivatives of the plain
 # products (log(y) for x, x / y for y), also at x == 0, where differentiating the `where` would give 0.
-def _x_times_log(x, y, log_function, derivative_denominator):
+def _x_times_log(x: ArrayLike, y: ArrayLike, log_function: Callable[[ArrayLike], Array],
+                 derivative_denominator: Callable[[Array], Array]) -> Array:
     if _first_traced(x, y) is None:
         x, y = np.asarray(x, np.float32), np.asarray(y, np.float32)
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -1970,22 +2035,22 @@ def _x_times_log(x, y, log_function, derivative_denominator):
     value = where(logical_or(x_value != 0, isnan(y_value)), x_value * log_function(y_value), 0.0)
     primals = [operand for operand in (x, y) if isinstance(operand, Traced)]
 
-    def vjp(cotangent):
+    def vjp(cotangent: Traced) -> list[Array]:
         grads = {id(x): cotangent * log_function(y), id(y): cotangent * x / derivative_denominator(y)}
         return [_sum_to(grads[id(primal)], primal.shape) for primal in primals]
 
     return _with_vjp(value, primals, vjp)
 
 
-def _xlogy(x, y):
+def _xlogy(x: ArrayLike, y: ArrayLike) -> Array:
     return _x_times_log(x, y, log, lambda y: y)
 
 
-def _xlog1py(x, y):
+def _xlog1py(x: ArrayLike, y: ArrayLike) -> Array:
     return _x_times_log(x, y, log1p, lambda y: 1 + y)
 
 
-def _logsumexp(a, axis=None, keepdims=False):
+def _logsumexp(a: ArrayLike, axis: Axis = None, keepdims: bool = False) -> Array:
     if not isinstance(a, Traced):
         import scipy.special as sp
         return _as_constant(sp.logsumexp(a, axis=axis, keepdims=keepdims))
@@ -1998,11 +2063,11 @@ _LANCZOS_COEFFICIENTS = (676.5203681218851, -1259.1392167224028, 771.32342877765
                          12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7)
 
 
-def _lgamma_float64(x):
+def _lgamma_float64(x: ArrayLike) -> np.ndarray:
     """log |gamma(x)| of constants, in float64."""
     import math
 
-    def lgamma(value):
+    def lgamma(value: float) -> float:
         if math.isnan(value):
             return math.nan
         if value <= 0 and value == math.floor(value):  # math.lgamma raises at the poles
@@ -2012,7 +2077,7 @@ def _lgamma_float64(x):
     return np.vectorize(lgamma, otypes=[np.float64])(np.asarray(x, np.float64))
 
 
-def _gammaln(x):
+def _gammaln(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(_lgamma_float64(x))
     x = _cast(x, F32)
@@ -2034,13 +2099,13 @@ def _gammaln(x):
 
 # Remainder of Stirling's series, gammaln(x) - ((x - 1/2) log x - x + log(2 pi) / 2), for x >= 8
 # (the first omitted term is below 1e-10 there).
-def _stirling_remainder(x):
+def _stirling_remainder(x: Array) -> Array:
     inverse = 1.0 / x
     inverse_squared = inverse * inverse
     return inverse * (float(1 / 12) + inverse_squared * (float(-1 / 360) + inverse_squared * float(1 / 1260)))
 
 
-def _betaln(a, b):
+def _betaln(a: ArrayLike, b: ArrayLike) -> Array:
     """log |B(a, b)| = gammaln(a) + gammaln(b) - gammaln(a + b).
 
     That difference cancels badly once the arguments are large (betaln(1e6, 1) is -13.8, the gammaln values
@@ -2069,7 +2134,7 @@ def _betaln(a, b):
 
 
 # n! = gamma(n + 1), and 0 for negative n (same as JAX).
-def _factorial(n, exact=False):
+def _factorial(n: ArrayLike, exact: bool = False) -> Array:
     if exact:
         raise NotImplementedError("factorial with exact=True")
     n = array(n).astype(F32)
@@ -2080,12 +2145,13 @@ def _factorial(n, exact=False):
 # ---------------------------------------------------------------- lax control flow (ONNX Loop)
 
 
-def _to_traced(value, batch_ref):
+def _to_traced(value: ArrayLike, batch_ref: Traced) -> Traced:
     """Keep a traced value as is; turn a concrete value into a traced value with a batch axis."""
     return value if isinstance(value, Traced) else _batch_const(_as_constant(value), batch_ref)
 
 
-def _loop(n_iter, carries, body, while_cond=None):
+def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
+          while_cond: Callable[[Sequence[Traced]], ArrayLike] | None = None) -> tuple[list[Traced], list[Traced]]:
     """Record an ONNX Loop.
 
     n_iter: number of iterations (int). If None, loop while while_cond(carries) is true (for any batch element).
@@ -2112,7 +2178,7 @@ def _loop(n_iter, carries, body, while_cond=None):
         if len(new_carries) != len(body_carries):
             raise TypeError("the number of loop carries changed")
         # A carry must keep its shape and dtype from one iteration to the next.
-        next_carries = []
+        next_carries: list[Traced] = []
         for carry, new_carry in zip(body_carries, new_carries):
             new_carry = _to_traced(new_carry, batch_ref)
             if new_carry.shape != carry.shape:
@@ -2122,9 +2188,8 @@ def _loop(n_iter, carries, body, while_cond=None):
         # any element is still active. A counted loop passes its condition through unchanged.
         if while_cond is not None:
             active = while_cond(body_carries)
-            next_carries = [where(active, new_carry, carry) for new_carry, carry in zip(next_carries, body_carries)]
-            next_active = while_cond(next_carries)
-            cond_out = _any_scalar(next_active)
+            next_carries = [cast(Traced, where(active, new_carry, carry)) for new_carry, carry in zip(next_carries, body_carries)]
+            cond_out = _any_scalar(cast(Traced, while_cond(next_carries)))
         else:
             cond_out = _graph.op("Identity", [cond_name])
         # Identity nodes give every body output its own name.
@@ -2134,7 +2199,8 @@ def _loop(n_iter, carries, body, while_cond=None):
         _graph = parent
     # Turn the recorded body into an ONNX subgraph. A Loop body takes (iteration, condition,
     # carries...) and returns (condition, carries..., per-iteration outputs...).
-    value_info = lambda name, value: (name, _ONNX_TYPE[value.dtype], ["B", *value.shape])
+    def value_info(name: str, value: Traced) -> _onnx.ValueInfo:
+        return (name, _ONNX_TYPE[value.dtype], ["B", *value.shape])
     subgraph = _onnx.SubGraph(
         body_graph.nodes,
         [(iter_name, _onnx.INT64, []), (cond_name, _onnx.BOOL, [])] + [value_info(carry.name, carry) for carry in body_carries],
@@ -2143,7 +2209,7 @@ def _loop(n_iter, carries, body, while_cond=None):
     # A while loop sets only the initial condition; a counted loop sets only the trip count.
     # Unused Loop inputs are passed as empty names.
     if while_cond is not None:
-        trip_count_input, cond_input = "", _any_scalar(while_cond(carries))
+        trip_count_input, cond_input = "", _any_scalar(cast(Traced, while_cond(carries)))
     else:
         trip_count_input, cond_input = _graph.const(np.array(n_iter, np.int64)), ""
     # Append the Loop node itself: final carries first, then the stacked per-iteration outputs.
@@ -2153,7 +2219,7 @@ def _loop(n_iter, carries, body, while_cond=None):
     stacked = []
     for result_name, step_output in zip(results[len(next_carries):], step_outputs):
         perm = [1, 0] + list(range(2, step_output.ndim + 2))  # Loop stacks as (iterations, B, ...); reorder to (B, iterations, ...)
-        reordered = Traced(_graph.op("Transpose", [result_name], perm=perm), (n_iter,) + step_output.shape, step_output.dtype)
+        reordered = Traced(_graph.op("Transpose", [result_name], perm=perm), (cast("int", n_iter),) + step_output.shape, step_output.dtype)
         _graph.stacked[reordered.name] = result_name
         stacked.append(reordered)
     # reverse-mode differentiation (_ad._loop_vjp) re-records and uses the body
@@ -2163,7 +2229,7 @@ def _loop(n_iter, carries, body, while_cond=None):
     return final, stacked
 
 
-def _any_scalar(mask):
+def _any_scalar(mask: Traced) -> str:
     """Reduce "any element is true" over all elements, including the batch axis, to an ONNX boolean scalar."""
     mask = _cast(mask, BOOL) if mask.dtype != BOOL else mask
     reduced = _graph.op("ReduceMax", [_graph.op("Cast", [mask.name], to=_ONNX_TYPE[I32])], keepdims=0)
@@ -2171,9 +2237,9 @@ def _any_scalar(mask):
 
 
 # An Identity node whose output the autodiff pass is told to treat as constant.
-def _stop_gradient(value):
+def _stop_gradient[V: ArrayLike](value: V) -> V:
     if not isinstance(value, Traced):
         return value
     output = Traced(_graph.op("Identity", [value.name]), value.shape, value.dtype)
     _graph.no_grad.add(output.name)
-    return output
+    return cast("V", output)

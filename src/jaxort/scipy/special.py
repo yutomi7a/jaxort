@@ -1,4 +1,8 @@
 """Stand-in for `jax.scipy.special`. Functions not defined here fall back to SciPy (not usable on traced values)."""
+from __future__ import annotations
+
+from typing import Any
+
 # These work on traced values; the implementations are shared with jax.nn and lax.
 from .._trace import _as_constant, _first_traced
 from .._trace import _betaln as betaln
@@ -15,14 +19,14 @@ __all__ = ["betaln", "erf", "expit", "factorial", "gammaln", "logsumexp", "xlog1
 
 # Any other name comes from SciPy, wrapped so that it rejects traced values. SciPy is
 # imported only when needed, because it is an optional dependency.
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     if name.startswith("__"):
         raise AttributeError(name)
     import scipy.special as sp
 
     scipy_func = getattr(sp, name)
 
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
         if _first_traced(*args, *kwargs.values()) is not None:
             raise NotImplementedError(f"jax.scipy.special.{name} is not yet supported on traced values")
         return _as_constant(scipy_func(*args, **kwargs))

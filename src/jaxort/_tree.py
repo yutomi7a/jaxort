@@ -3,6 +3,10 @@
 Used as the stand-in for `jax.tree_util` / `jax.tree`, and for passing arguments and return values of jit, vmap, grad and lax.
 Dicts are traversed in sorted key order (same as JAX).
 """
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 
@@ -13,17 +17,17 @@ class PyTreeDef:
     # children: one PyTreeDef per element.
     __slots__ = ("aux", "children", "kind")
 
-    def __init__(self, kind, aux: Any = None, children=()):
+    def __init__(self, kind: str, aux: Any = None, children: Iterable[PyTreeDef] = ()) -> None:
         self.kind, self.aux, self.children = kind, aux, tuple(children)
 
     @property
-    def num_leaves(self):
+    def num_leaves(self) -> int:
         if self.kind == "leaf":
             return 1
         return sum(child.num_leaves for child in self.children)
 
     # Rebuild the tree from exactly num_leaves leaves.
-    def unflatten(self, leaves):
+    def unflatten(self, leaves: Iterable[Any]) -> Any:
         leaf_iter = iter(leaves)
         tree = _build(self, leaf_iter)
         leftover = list(leaf_iter)
@@ -32,16 +36,16 @@ class PyTreeDef:
         return tree
 
     # Nested tuple used for equality and hashing.
-    def _key(self):
+    def _key(self) -> tuple:
         return (self.kind, self.aux, tuple(child._key() for child in self.children))
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         return isinstance(other, PyTreeDef) and self._key() == other._key()
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash(self._key())
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         if self.kind == "leaf":
             return "*"
         if self.kind == "none":
@@ -58,13 +62,13 @@ class PyTreeDef:
 _LEAF = PyTreeDef("leaf")
 
 
-def _is_namedtuple(value):
+def _is_namedtuple(value: Any) -> bool:
     return isinstance(value, tuple) and hasattr(type(value), "_fields")
 
 
 # Depth-first traversal that appends leaves to `leaves` and returns the structure.
 # None is a node without leaves, not a leaf (as in JAX).
-def _flatten(node, leaves, is_leaf):
+def _flatten(node: Any, leaves: list[Any], is_leaf: Callable[[Any], bool] | None) -> PyTreeDef:
     if is_leaf is not None and is_leaf(node):
         leaves.append(node)
         return _LEAF
@@ -84,7 +88,7 @@ def _flatten(node, leaves, is_leaf):
 
 
 # Inverse of _flatten: consume leaves in the same depth-first order.
-def _build(treedef, leaf_iter):
+def _build(treedef: PyTreeDef, leaf_iter: Iterator[Any]) -> Any:
     if treedef.kind == "leaf":
         return next(leaf_iter)
     if treedef.kind == "none":
@@ -100,44 +104,42 @@ def _build(treedef, leaf_iter):
 
 
 # Public functions with the signatures of jax.tree_util.
-def tree_flatten(tree, is_leaf=None):
-    leaves = []
+def tree_flatten(tree: Any, is_leaf: Callable[[Any], bool] | None = None) -> tuple[list[Any], PyTreeDef]:
+    leaves: list[Any] = []
     treedef = _flatten(tree, leaves, is_leaf)
     return leaves, treedef
 
 
-def tree_unflatten(treedef, leaves):
+def tree_unflatten(treedef: PyTreeDef, leaves: Iterable[Any]) -> Any:
     return treedef.unflatten(leaves)
 
 
-def tree_leaves(tree, is_leaf=None):
+def tree_leaves(tree: Any, is_leaf: Callable[[Any], bool] | None = None) -> list[Any]:
     return tree_flatten(tree, is_leaf)[0]
 
 
-def tree_structure(tree, is_leaf=None):
+def tree_structure(tree: Any, is_leaf: Callable[[Any], bool] | None = None) -> PyTreeDef:
     return tree_flatten(tree, is_leaf)[1]
 
 
 # Apply f leaf by leaf; extra trees must have the same structure as the first.
-def tree_map(f, tree, *rest, is_leaf=None):
+def tree_map(f: Callable[..., Any], tree: Any, *rest: Any, is_leaf: Callable[[Any], bool] | None = None) -> Any:
     leaves, treedef = tree_flatten(tree, is_leaf)
     others = [_flatten_like(treedef, other) for other in rest]
     return treedef.unflatten([f(*args) for args in zip(leaves, *others)])
 
 
 # Leaves of `tree`, after checking that its structure is `treedef`.
-def _flatten_like(treedef, tree):
+def _flatten_like(treedef: PyTreeDef, tree: Any) -> list[Any]:
     leaves, other_treedef = tree_flatten(tree)
     if other_treedef != treedef:
         raise ValueError(f"pytree structures differ: {treedef} and {other_treedef}")
     return leaves
 
 
-def tree_all(tree):
+def tree_all(tree: Any) -> bool:
     return all(tree_leaves(tree))
 
 
-def tree_reduce(f, tree, *initializer):
-    import functools
-
+def tree_reduce(f: Callable[[Any, Any], Any], tree: Any, *initializer: Any) -> Any:
     return functools.reduce(f, tree_leaves(tree), *initializer)

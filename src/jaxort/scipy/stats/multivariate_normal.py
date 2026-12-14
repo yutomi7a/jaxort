@@ -1,15 +1,18 @@
 """Stand-in for `jax.scipy.stats.multivariate_normal`. Works on traced values (including the covariance)
 and is differentiable."""
+from __future__ import annotations
+
 import numpy as np
 
 from ... import _linalg
 from ... import _trace as core
+from ..._trace import Array, ArrayLike
 from ._common import inexact
 
 _LOG_2PI = float(np.log(2 * np.pi))
 
 
-def logpdf(x, mean, cov, allow_singular=None):
+def logpdf(x: ArrayLike, mean: ArrayLike, cov: ArrayLike, allow_singular: bool | None = None) -> Array:
     """log density of N(mean, cov) at x (..., n), through the Cholesky factor of cov (..., n, n).
 
     As in JAX, a scalar mean is the one-dimensional case and a scalar cov is cov * identity.
@@ -33,5 +36,5 @@ def logpdf(x, mean, cov, allow_singular=None):
     return -0.5 * core.sum(whitened * whitened, axis=-1) - size / 2 * _LOG_2PI - core.sum(log_diagonal, axis=-1)
 
 
-def pdf(x, mean, cov):
+def pdf(x: ArrayLike, mean: ArrayLike, cov: ArrayLike) -> Array:
     return core.exp(logpdf(x, mean, cov))

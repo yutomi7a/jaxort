@@ -30,3 +30,12 @@ allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx
 [tool.ty.src]
 # Written in the memo DSL, whose annotations and names are not valid Python typing.
 exclude = ["tests/web/rsa_model.py"]
+
+[[tool.ty.overrides]]
+include = ["src/jaxort/_trace.py"]
+# - ConstArray's operators return JAX's dtypes (and traced values for traced operands) instead of ndarray's, and
+#   Traced's comparisons return arrays, as in NumPy and JAX: these overrides differ from their base classes on purpose.
+# - On their constant path the jnp functions pass their arguments to the NumPy function of the same name unchanged.
+#   NumPy's overloads accept narrower types than jnp does (only tuples as axes; no traced values, which a preceding
+#   `_first_traced(...) is None` check rules out but cannot narrow).
+rules = { incompatible-method-override = "ignore", no-matching-overload = "ignore" }

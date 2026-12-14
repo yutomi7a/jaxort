@@ -1,13 +1,17 @@
 """Stand-in for `jax.scipy.linalg`. Works on traced values and is differentiable. Functions not defined
 here fall back to SciPy (not usable on traced values)."""
+from __future__ import annotations
+
 import warnings
+from typing import Any, cast
 
 from .. import _linalg
 from .. import _trace as core
 from .._linalg import _apply, _check_square, _inexact, _transpose
+from .._trace import Array, ArrayLike, Traced
 
 
-def cholesky(a, lower=False, overwrite_a=False, check_finite=True):
+def cholesky(a: ArrayLike, lower: bool = False, overwrite_a: bool = False, check_finite: bool = True) -> Array:
     """Cholesky factor, upper by default (as in SciPy). Reads only that triangle of `a`; NaN if `a` is not positive definite."""
     a = _inexact(a)
     _check_square(a, "cholesky")
@@ -16,11 +20,11 @@ def cholesky(a, lower=False, overwrite_a=False, check_finite=True):
     return _transpose(_apply(_linalg._cholesky, _transpose(a)))
 
 
-def cho_factor(a, lower=False, overwrite_a=False, check_finite=True):
+def cho_factor(a: ArrayLike, lower: bool = False, overwrite_a: bool = False, check_finite: bool = True) -> tuple[Array, bool]:
     return cholesky(a, lower=lower), lower
 
 
-def _treat_as_vector(a, b, name):
+def _treat_as_vector(a: ArrayLike, b: ArrayLike, name: str) -> bool:
     """JAX's rule for a vector right-hand side, including its deprecated batched-vector form."""
     if core.ndim(b) == 1:
         return True
@@ -32,7 +36,7 @@ def _treat_as_vector(a, b, name):
     return False
 
 
-def _triangular(a, b, vector, lower, transpose, unit_diagonal=False):
+def _triangular(a: ArrayLike, b: ArrayLike, vector: bool, lower: bool, transpose: bool, unit_diagonal: bool = False) -> Array:
     solve = _linalg._triangular_solve
     if vector:
         b = core.expand_dims(b, -1)
@@ -40,7 +44,8 @@ def _triangular(a, b, vector, lower, transpose, unit_diagonal=False):
     return _apply(solve, a, b, lower=lower, transpose=transpose, unit_diagonal=unit_diagonal)
 
 
-def solve_triangular(a, b, trans=0, lower=False, unit_diagonal=False, overwrite_b=False, debug=None, check_finite=True):
+def solve_triangular(a: ArrayLike, b: ArrayLike, trans: int | str = 0, lower: bool = False, unit_diagonal: bool = False,
+                     overwrite_b: bool = False, debug: None = None, check_finite: bool = True) -> Array:
     """x with op(a) x = b, reading only the lower or upper triangle of `a` (trans: 0 / 'N', 1 / 'T' or 2 / 'C')."""
     if trans in (0, "N"):
         transpose = False
@@ -53,7 +58,7 @@ def solve_triangular(a, b, trans=0, lower=False, unit_diagonal=False, overwrite_
     return _triangular(a, b, _treat_as_vector(a, b, "solve_triangular"), lower, transpose, unit_diagonal)
 
 
-def cho_solve(c_and_lower, b, overwrite_b=False, check_finite=True):
+def cho_solve(c_and_lower: tuple[ArrayLike, bool], b: ArrayLike, overwrite_b: bool = False, check_finite: bool = True) -> Array:
     """x with a x = b, from `(c, lower)` as returned by cho_factor."""
     factor, lower = c_and_lower
     factor, b = _inexact(factor), _inexact(b)
@@ -64,17 +69,17 @@ def cho_solve(c_and_lower, b, overwrite_b=False, check_finite=True):
     return _triangular(factor, half, vector, lower, transpose=lower)
 
 
-def _positive_definite_solve(a, b, lower):
+def _positive_definite_solve(a: Traced, b: Traced, lower: bool) -> Traced:
     """x with a x = b through the Cholesky factor of a (assume_a='pos'). As in JAX (custom_linear_solve with
     symmetric=True), the gradient for b reuses the factor and the gradient for a is -b_grad x^T."""
     from .._ad import _sum_to
 
-    factors = (_linalg._cholesky(a) if lower else _transpose(_linalg._cholesky(_transpose(a))), lower)
+    factors = (_linalg._cholesky(a) if lower else _transpose(_linalg._cholesky(cast(Traced, _transpose(a)))), lower)
     factors = (core._stop_gradient(factors[0]), lower)
     value = cho_solve(factors, core._stop_gradient(b))
     primals = [operand for operand in (a, b) if isinstance(operand, core.Traced)]
 
-    def vjp(cotangent):
+    def vjp(cotangent: Traced) -> list[Array]:
         b_grad = cho_solve(factors, cotangent)
         grads = []
         if isinstance(a, core.Traced):
@@ -87,7 +92,8 @@ def _positive_definite_solve(a, b, lower):
     return solution
 
 
-def solve(a, b, lower=False, overwrite_a=False, overwrite_b=False, debug=False, check_finite=True, assume_a="gen"):
+def solve(a: ArrayLike, b: ArrayLike, lower: bool = False, overwrite_a: bool = False, overwrite_b: bool = False, debug: bool = False,
+          check_finite: bool = True, assume_a: str = "gen") -> Array:
     """x with a x = b. assume_a='pos' solves through the Cholesky factor (of the `lower` or upper triangle)."""
     valid_assume_a = ["gen", "sym", "her", "pos"]
     if assume_a not in valid_assume_a:
@@ -101,23 +107,23 @@ def solve(a, b, lower=False, overwrite_a=False, overwrite_b=False, debug=False, 
     return _apply(_positive_definite_solve, a, b, lower=lower)
 
 
-def inv(a, overwrite_a=False, check_finite=True):
+def inv(a: ArrayLike, overwrite_a: bool = False, check_finite: bool = True) -> Array:
     return _linalg.inv(a)
 
 
-def det(a, overwrite_a=False, check_finite=True):
+def det(a: ArrayLike, overwrite_a: bool = False, check_finite: bool = True) -> Array:
     return _linalg.det(a)
 
 
 # Any other name comes from SciPy, wrapped so that it rejects traced values.
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     if name.startswith("__"):
         raise AttributeError(name)
     import scipy.linalg as sp
 
     scipy_func = getattr(sp, name)
 
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
         if core._first_traced(*args, *kwargs.values()) is not None:
             raise NotImplementedError(f"jax.scipy.linalg.{name} is not yet supported on traced values")
         return core._as_constant(scipy_func(*args, **kwargs))

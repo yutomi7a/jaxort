@@ -58,6 +58,13 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - Use descriptive names (`value`, `dtype`, `treedef`, `batch_ref`), not shorthand (`x`, `dt`, `td`, `ref`).
 - Exception: public functions keep JAX's parameter names (`x`, `a`, `xs`, `key`, `f`, `p`, ...) so keyword calls work.
 
+## Types
+- Every function annotates its parameters and return value. The shared aliases live in `_trace.py`: `Array`
+  (`Traced | ConstArray`, what jnp functions return), `ArrayLike` (what they accept, as in JAX: arrays and scalars, not
+  lists), `ConstantLike`, `DTypeLike`, `Axis`, `ShapeLike`, `Shape`.
+- `uv run --extra test --with ty ty check` must pass. Where the code knows a value is traced but ty cannot (e.g. after
+  `_first_traced(...) is None`), use `typing.cast` with a short comment rather than changing behaviour.
+
 ## Workflow for changes
 - One issue per commit. Each commit carries its own tests and leaves the full test suite green.
 - Commit identity: author and committer are both `yutomi7a <39802664+yutomi7a@users.noreply.github.com>`.

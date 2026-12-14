@@ -180,7 +180,7 @@ def test_uniform_traced_nonfinite_bounds():
 
 # The covariance (and mean) may be traced, batched, and differentiated (the reparameterization trick).
 def test_multivariate_normal_traced_covariance():
-    key = real_random.PRNGKey(11)
+    key = np.asarray(real_random.PRNGKey(11))
     batch = np.stack([COVARIANCE, 2 * COVARIANCE])
 
     def draw(random_impl):

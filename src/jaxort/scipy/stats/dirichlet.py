@@ -1,11 +1,14 @@
 """Stand-in for `jax.scipy.stats.dirichlet`. Works on traced values and is differentiable."""
+from __future__ import annotations
+
 import numpy as np
 
 from ... import _trace as core
+from ..._trace import Array, ArrayLike
 from ._common import inexact
 
 
-def logpdf(x, alpha):
+def logpdf(x: ArrayLike, alpha: ArrayLike) -> Array:
     """sum((alpha - 1) log x) - log B(alpha), along the first axis of x; -inf off the simplex.
 
     x may leave out its last component (then 1 - sum of the others), as in JAX.
@@ -26,5 +29,5 @@ def logpdf(x, alpha):
     return core.where(on_simplex, log_probs, -np.inf)
 
 
-def pdf(x, alpha):
+def pdf(x: ArrayLike, alpha: ArrayLike) -> Array:
     return core.exp(logpdf(x, alpha))

@@ -8,15 +8,18 @@ so `uniform` matches JAX exactly and `normal` etc. match up to ~2e-5 rounding di
 
 A key is a uint32 array of shape (2,). `key(seed)` returns the same thing as `PRNGKey(seed)`.
 """
+from __future__ import annotations
+
 import builtins
 import math
 from collections.abc import Sequence
+from typing import cast
 
 import numpy as np
 
 from . import _linalg
 from . import _trace as core
-from ._trace import F32, I32, U32, Traced
+from ._trace import F32, I32, U32, Array, ArrayLike, DTypeLike, Traced
 
 __all__ = [
     "PRNGKey",
@@ -127,7 +130,7 @@ def _stack_last(first: U32Array, second: U32Array) -> U32Array:
     return core._as_constant(np.stack([np.asarray(first), np.asarray(second)], axis=-1).astype(np.uint32))
 
 
-def _out(value):
+def _out(value: ArrayLike) -> Array:
     return value if isinstance(value, Traced) else core._as_constant(value)
 
 
@@ -162,7 +165,7 @@ def key_data(keys: Key) -> Key:
     return keys
 
 
-def wrap_key_data(data, impl: str | None = None) -> Key:
+def wrap_key_data(data: ArrayLike, impl: str | None = None) -> Key:
     return data if isinstance(data, Traced) else core._as_constant(np.asarray(data, dtype=np.uint32))
 
 
@@ -193,7 +196,7 @@ def _bits32(key: Key, shape: tuple[int, ...]) -> U32Array:
     return bits0 ^ bits1
 
 
-def bits(key: Key, shape: ShapeLike = (), dtype=None) -> U32Array:
+def bits(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> U32Array:
     """Uniform random 32-bit unsigned integers (uint32)."""
     if dtype is not None and np.dtype(dtype) != np.uint32:
         raise NotImplementedError("bits only supports uint32")
@@ -204,18 +207,18 @@ def bits(key: Key, shape: ShapeLike = (), dtype=None) -> U32Array:
 
 
 # Convert to float32 (records a Cast for traced values).
-def _f32(value):
+def _f32(value: ArrayLike) -> Traced | np.ndarray:
     if isinstance(value, Traced):
         return core._cast(value, F32)
     return np.asarray(value, dtype=np.float32)
 
 
-def _check_float(dtype) -> None:
+def _check_float(dtype: DTypeLike | None) -> None:
     if dtype is not None and np.dtype(dtype).kind != "f":
         raise TypeError("the dtype of this distribution must be floating point")
 
 
-def uniform(key: Key, shape: ShapeLike = (), dtype=None, minval=0.0, maxval=1.0):
+def uniform(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, minval: ArrayLike = 0.0, maxval: ArrayLike = 1.0) -> Array:
     """Uniform on [minval, maxval). Like JAX, the top 23 random bits fill the float32 mantissa."""
     _check_float(dtype)
     out_shape = _shape(shape)
@@ -235,13 +238,13 @@ def uniform(key: Key, shape: ShapeLike = (), dtype=None, minval=0.0, maxval=1.0)
     return core.broadcast_to(samples, out_shape) if core.shape(samples) != out_shape else _out(samples)
 
 
-def _fma(factor, multiplier, addend):
+def _fma(factor: ArrayLike, multiplier: ArrayLike, addend: ArrayLike) -> Traced | np.ndarray:
     """a * b + c rounded once (XLA fuses it into a multiply-add, so we match that)."""
     float64 = np.dtype("float64")
     if any(isinstance(value, Traced) for value in (factor, multiplier, addend)):
         # Emulate the fused multiply-add: compute in float64 and round to float32 once.
-        factor, multiplier, addend = (core._cast(value, float64) if isinstance(value, Traced) else np.asarray(value, float64) for value in (factor, multiplier, addend))
-        return core._cast(factor * multiplier + addend, F32)
+        wide = [core._cast(value, float64) if isinstance(value, Traced) else np.asarray(value, float64) for value in (factor, multiplier, addend)]
+        return core._cast(cast(Traced, wide[0] * wide[1] + wide[2]), F32)
     return (np.asarray(factor, float64) * np.asarray(multiplier, float64) + np.asarray(addend, float64)).astype(np.float32)
 
 
@@ -252,7 +255,7 @@ _ERFINV_GE5 = (-0.000200214257, 0.000100950558, 0.00134934322, -0.00367342844, 0
                -0.0076224613, 0.00943887047, 1.00167406, 2.83297682)
 
 
-def _erfinv(value):
+def _erfinv(value: Array) -> Array:
     """Inverse error function (same single-precision approximation as XLA; M. Giles' formula)."""
     float32 = np.float32
     log_term = -core.log1p(-value * value)
@@ -265,7 +268,7 @@ def _erfinv(value):
     return core.where(core.abs(value) == float32(1.0), value * float32(np.inf), poly * value)
 
 
-def normal(key, shape=(), dtype=None):
+def normal(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     """Standard normal. As in JAX, transforms a uniform sample on (-1, 1) with sqrt(2)*erfinv."""
     _check_float(dtype)
     # The next float above -1, so that erfinv never sees -1 exactly.
@@ -275,7 +278,7 @@ def normal(key, shape=(), dtype=None):
         return _out(np.float32(np.sqrt(2)) * _erfinv(uniform_samples))
 
 
-def truncated_normal(key, lower, upper, shape=None, dtype=None):
+def truncated_normal(key: Key, lower: ArrayLike, upper: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
     """Standard normal truncated to [lower, upper] (same formula as JAX)."""
     _check_float(dtype)
     shape = tuple(np.broadcast_shapes(core.shape(lower), core.shape(upper))) if shape is None else _shape(shape)
@@ -294,14 +297,14 @@ def truncated_normal(key, lower, upper, shape=None, dtype=None):
 
 
 # Inverse CDF of a uniform sample.
-def exponential(key, shape=(), dtype=None):
+def exponential(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     _check_float(dtype)
     uniform_samples = uniform(key, shape)
     return _out(-core.log1p(-uniform_samples))
 
 
 # -log(-log(u)) with u in [tiny, 1) so that the logs stay finite.
-def gumbel(key, shape=(), dtype=None, mode=None):
+def gumbel(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, mode: str | None = None) -> Array:
     _check_float(dtype)
     if mode not in (None, "low"):
         raise NotImplementedError("gumbel only supports mode='low'")
@@ -311,28 +314,29 @@ def gumbel(key, shape=(), dtype=None, mode=None):
 
 
 # Inverse CDF: sign(u) * log1p(-|u|) for u uniform on (-1, 1).
-def laplace(key, shape=(), dtype=None):
+def laplace(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, -1.0 + np.finfo(np.float32).epsneg, 1.0)
     return _out(core.sign(uniform_samples) * core.log1p(-core.abs(uniform_samples)))
 
 
 # Inverse CDF: logit of a uniform sample.
-def logistic(key, shape=(), dtype=None):
+def logistic(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, np.finfo(np.float32).tiny, 1.0)
     return _out(core.log(uniform_samples) - core.log1p(-uniform_samples))
 
 
 # Inverse CDF: tan(pi * (u - 0.5)).
-def cauchy(key, shape=(), dtype=None):
+def cauchy(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, np.finfo(np.float32).eps, 1.0)
     angle = np.float32(np.pi) * (uniform_samples - np.float32(0.5))
     return _out(core.sin(angle) / core.cos(angle))
 
 
-def multivariate_normal(key, mean, cov, shape=None, dtype=None, method="cholesky"):
+def multivariate_normal(key: Key, mean: ArrayLike, cov: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None,
+                        method: str = "cholesky") -> Array:
     """Multivariate normal: mean + L z, where L is the Cholesky factor of cov (as jnp.linalg.cholesky, so
     cov may be traced and differentiated) and z is standard normal."""
     _check_float(dtype)
@@ -349,7 +353,7 @@ def multivariate_normal(key, mean, cov, shape=None, dtype=None, method="cholesky
     if shape is None:
         shape = np.broadcast_shapes(tuple(mean_shape[:-1]), tuple(cov_shape[:-2]))
     cholesky_factor = _linalg.cholesky(cov)
-    standard_samples = normal(key, tuple(shape) + (dim,))
+    standard_samples = normal(key, _shape(shape) + (dim,))
     # einsum('...ij,...j->...i', cholesky_factor, standard_samples), as one float32 MatMul like JAX's.
     product = core._batched_matmul(cholesky_factor, core.expand_dims(standard_samples, -1))
     return _out(mean + core.squeeze(product, -1))
@@ -359,19 +363,20 @@ def multivariate_normal(key, mean, cov, shape=None, dtype=None, method="cholesky
 
 
 # True with probability p.
-def bernoulli(key, p=0.5, shape=None):
+def bernoulli(key: Key, p: ArrayLike = 0.5, shape: ShapeLike | None = None) -> Array:
     shape = _shape(shape) if shape is not None else tuple(core.shape(p))
     return _out(uniform(key, shape) < _f32(p))
 
 
 # +1 or -1 with equal probability.
-def rademacher(key, shape=(), dtype=None):
+def rademacher(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     coin_flips = core.array(bernoulli(key, 0.5, shape), dtype=np.int32)
     signs = 2 * coin_flips - 1
     return _out(signs.astype(dtype) if dtype is not None else signs)
 
 
-def categorical(key, logits, axis=-1, shape=None, replace=True, mode=None):
+def categorical(key: Key, logits: ArrayLike, axis: int = -1, shape: ShapeLike | None = None, replace: bool = True,
+                mode: str | None = None) -> Array:
     """Categorical distribution (add Gumbel noise and take argmax, same as JAX)."""
     if not replace:
         raise NotImplementedError("categorical does not yet support replace=False")
@@ -389,7 +394,7 @@ def categorical(key, logits, axis=-1, shape=None, replace=True, mode=None):
     return _out(core.argmax(noise + core.broadcast_to(_f32(logits), noise_shape), axis=category_axis))
 
 
-def randint(key, shape, minval, maxval, dtype=None):
+def randint(key: Key, shape: ShapeLike, minval: ArrayLike, maxval: ArrayLike, dtype: DTypeLike | None = None) -> Array:
     """Integers in [minval, maxval) (as in JAX, takes the remainder of 64 random bits)."""
     if dtype is not None and np.dtype(dtype).kind not in "iu":
         raise TypeError("the dtype of randint must be an integer type")
@@ -418,13 +423,13 @@ def randint(key, shape, minval, maxval, dtype=None):
     return _out(samples)
 
 
-def choice(key, a, shape=(), replace=True, p=None, axis=0):
+def choice(key: Key, a: ArrayLike, shape: ShapeLike = (), replace: bool = True, p: ArrayLike | None = None, axis: int = 0) -> Array:
     """Choose from a (range(a) if a is an int). replace=False is supported only without weights (p=None)."""
     shape = _shape(shape)
     population = a if isinstance(a, Traced) else np.asarray(a)
     population_ndim = core.ndim(population)
     if population_ndim == 0:
-        population_size = int(population)
+        population_size = int(cast(np.ndarray, population))  # a concrete int: the population is range(a)
     else:
         population_size = core.shape(population)[axis]
     if not replace:
@@ -475,7 +480,7 @@ def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
     return core._cast(Traced(indices, (size,), core.I64), core.I32)
 
 
-def permutation(key: Key, x, axis: int = 0, independent: bool = False):
+def permutation(key: Key, x: ArrayLike, axis: int = 0, independent: bool = False) -> Array:
     """Shuffle x along an axis (or return a shuffled arange(x) for an int x), matching JAX bit for bit.
 
     Like JAX: ceil(3 * log(n) / log(2**32 - 1)) rounds of a stable sort keyed on fresh random bits.
@@ -483,7 +488,7 @@ def permutation(key: Key, x, axis: int = 0, independent: bool = False):
     """
     if independent or axis != 0:
         raise NotImplementedError("permutation only supports axis=0 and independent=False")
-    size = int(x) if core.ndim(x) == 0 else core.shape(x)[0]
+    size = int(cast(int, x)) if core.ndim(x) == 0 else core.shape(x)[0]  # a scalar x is a concrete size
     order = np.arange(size, dtype=np.int32)
     num_rounds = int(np.ceil(3 * np.log(max(1, size)) / np.log(np.iinfo(np.uint32).max)))
     for _ in range(num_rounds):

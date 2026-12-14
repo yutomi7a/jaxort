@@ -1,4 +1,6 @@
 """Check jnp.linalg and jax.scipy.linalg against real JAX: values, gradients and second derivatives."""
+from typing import Any
+
 import numpy as np
 import pytest
 from _compare import assert_tree_close
@@ -15,7 +17,7 @@ MATRIX = RNG.normal(size=(3, 4)).astype(np.float32)
 BATCH = RNG.normal(size=(2, 3, 4)).astype(np.float32)
 SPECIAL = np.array([0.0, -0.0, 1e-30, 3e38, np.inf, -np.inf, np.nan], np.float32)
 
-NORM_CASES = {
+NORM_CASES: dict[str, tuple[np.ndarray, dict[str, Any]]] = {
     "vector_default": (VECTOR, {}),
     "vector_keepdims": (VECTOR, {"keepdims": True}),
     "vector_ord1": (VECTOR, {"ord": 1}),
