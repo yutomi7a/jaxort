@@ -42,7 +42,8 @@ def wheel(tmp_path_factory):
 
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
 # check_array_ops.py: jnp operator functions and array operations
-@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py"])
+# check_linalg.py: linear algebra (Loops with MatMul) and the scipy.stats distributions, with gradients
+@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py"])
 def test_pyodide_matches_cpython(wheel, script):
     # Run the script in Pyodide; stderr names the backend, which shows that onnxruntime-web ran.
     web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
