@@ -310,7 +310,7 @@ def _cast(value, dtype):
     return Traced(_graph.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)
 
 
-def _pad(value, rank):
+def _add_leading_axes(value, rank):
     """Insert logical axes at the front (after the batch axis) to reach `rank`."""
     num_new_axes = rank - value.ndim
     if num_new_axes <= 0:
@@ -351,7 +351,7 @@ def _promote(lhs, rhs):
 # ONNX broadcasting lines up behind the batch axis; constants are stored in the model and broadcast from the right.
 def _as_input(operand, dtype, rank):
     if isinstance(operand, Traced):
-        return _pad(_cast(operand, dtype), rank).name
+        return _add_leading_axes(_cast(operand, dtype), rank).name
     return _graph.const(np.asarray(operand), dtype)
 
 
@@ -687,7 +687,7 @@ def broadcast_to(x, shape):
     shape = tuple(int(size) for size in shape)
     if not isinstance(x, Traced):
         return _as_constant(np.broadcast_to(x, shape))
-    padded = _pad(x, len(shape))
+    padded = _add_leading_axes(x, len(shape))
     output = _graph.op("Expand", [padded.name, _graph.const([1] + list(shape), I64)])
     return Traced(output, shape, x.dtype)
 
