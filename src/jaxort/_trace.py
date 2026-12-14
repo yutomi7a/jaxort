@@ -1998,16 +1998,23 @@ _LANCZOS_COEFFICIENTS = (676.5203681218851, -1259.1392167224028, 771.32342877765
                          12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7)
 
 
+def _lgamma_float64(x):
+    """log |gamma(x)| of constants, in float64."""
+    import math
+
+    def lgamma(value):
+        if math.isnan(value):
+            return math.nan
+        if value <= 0 and value == math.floor(value):  # math.lgamma raises at the poles
+            return math.inf
+        return math.lgamma(value)
+
+    return np.vectorize(lgamma, otypes=[np.float64])(np.asarray(x, np.float64))
+
+
 def _gammaln(x):
     if not isinstance(x, Traced):
-        import math
-
-        def lgamma(value):
-            if value <= 0 and value == math.floor(value):  # math.lgamma raises at the poles
-                return math.inf
-            return math.lgamma(value)
-
-        return _as_constant(np.vectorize(lgamma, otypes=[np.float64])(np.asarray(x)))
+        return _as_constant(_lgamma_float64(x))
     x = _cast(x, F32)
     # Below 0.5, use the reflection formula: lgamma(x) = log(pi / |sin(pi x)|) - lgamma(1 - x).
     reflect = x < 0.5
@@ -2023,6 +2030,42 @@ def _gammaln(x):
     sine = abs(sin(where(reflect, x - round(x), 0.5) * float(np.pi)))
     result = where(reflect, float(np.log(np.pi)) - log(sine) - result, result)
     return where(isinf(x), inf, result)  # the formula gives inf - inf = nan there
+
+
+# Remainder of Stirling's series, gammaln(x) - ((x - 1/2) log x - x + log(2 pi) / 2), for x >= 8
+# (the first omitted term is below 1e-10 there).
+def _stirling_remainder(x):
+    inverse = 1.0 / x
+    inverse_squared = inverse * inverse
+    return inverse * (float(1 / 12) + inverse_squared * (float(-1 / 360) + inverse_squared * float(1 / 1260)))
+
+
+def _betaln(a, b):
+    """log |B(a, b)| = gammaln(a) + gammaln(b) - gammaln(a + b).
+
+    That difference cancels badly once the arguments are large (betaln(1e6, 1) is -13.8, the gammaln values
+    1.3e7), so as in JAX, with p = min(a, b) and q = max(a, b) >= 8, gammaln(q) - gammaln(p + q) is written with
+    Stirling's series as -p log q + p - (p + q - 1/2) log1p(p / q) + remainders; for p >= 8 gammaln(p) is too,
+    and the terms combine into p log(p / q) - (p + q - 1/2) log1p(p / q) without the cancelling p's.
+    Below 8 (and for arguments <= 0) the three gammaln values are used.
+    """
+    if _first_traced(a, b) is None:
+        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+        with np.errstate(invalid="ignore"):
+            return _as_constant(_lgamma_float64(a) + _lgamma_float64(b) - _lgamma_float64(a + b))
+    a, b = array(a).astype(F32), array(b).astype(F32)
+    smaller, larger = minimum(a, b), maximum(a, b)
+    direct = logical_or(larger < 8, smaller <= 0)
+    # Each branch only sees arguments it is valid for, so the unused ones stay finite (and so do the gradients).
+    a_direct, b_direct = where(direct, a, 1.0), where(direct, b, 1.0)
+    direct_value = _gammaln(a_direct) + _gammaln(b_direct) - _gammaln(a_direct + b_direct)
+    p, q = where(direct, 1.0, smaller), where(direct, 8.0, larger)
+    log1p_ratio = log1p(p / q)
+    remainders = _stirling_remainder(q) - _stirling_remainder(p + q)
+    medium_value = _gammaln(p) - p * log(q) + p - (p + q - 0.5) * log1p_ratio + remainders
+    large_value = (float(0.5 * np.log(2 * np.pi)) - 0.5 * log(p) + p * log(p / q) - (p + q - 0.5) * log1p_ratio
+                   + _stirling_remainder(p) + remainders)
+    return where(direct, direct_value, where(p < 8, medium_value, large_value))
 
 
 # n! = gamma(n + 1), and 0 for negative n (same as JAX).
