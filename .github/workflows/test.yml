@@ -17,10 +17,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # Install the exact versions in uv.lock (--locked fails if it is out of date with pyproject.toml), so
+      # that the tests compare against the same JAX as locally, not whatever version is newest.
       - name: Install
         run: |
-          uv venv
-          uv pip install -e ".[test]" marimo plotly
+          uv sync --locked --extra test
           (cd tests/web && pnpm install --frozen-lockfile)
       - name: Test
         run: uv run --no-sync pytest -v
