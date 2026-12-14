@@ -85,4 +85,8 @@ for name, (func, value) in cases.items():
         record(f"{name}:grad", jax.grad(lambda x, func=func: loss(func, x))(value))
 record("take:hessian", jax.hessian(lambda x: jnp.sum(jnp.take(x, numpy.array([0, 0, 2])) ** 3))(floats[0]))
 record("prod:hessian", jax.hessian(jnp.prod)(floats[0]))
+# float32 sums are computed in float64, so that the error does not grow with the element count.
+many = numpy.full(10**6, 0.1, numpy.float32)
+record("large_sum:jit", jax.jit(lambda x: (jnp.sum(x), jnp.mean(x), jnp.sum(x.reshape(2, -1), axis=1)))(many))
+record("large_sum:grad", jax.grad(lambda scale: jnp.sum(scale * many))(numpy.float32(1.0)))
 print(json.dumps(results))

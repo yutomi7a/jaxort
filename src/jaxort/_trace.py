@@ -558,7 +558,9 @@ def _reduce(op_type, value, axis, keepdims):
         return _cast(value, result_dtype)
     shifted = value.dtype == U32 and op_type in ("ReduceMax", "ReduceMin")
     # onnxruntime's int32 ReduceSum saturates on overflow, but JAX wraps around: sum in int64 and cast back.
-    wide = I64 if op_type == "ReduceSum" and value.dtype == I32 else _WIDENED.get(value.dtype, value.dtype)
+    # Its float32 ReduceSum adds almost sequentially, so the error grows with the element count: sum in float64.
+    wide = {I32: I64, F32: np.dtype("float64")}.get(value.dtype) if op_type == "ReduceSum" else None
+    wide = wide or _WIDENED.get(value.dtype, value.dtype)
     value = _shift_to_int32(value) if shifted else _cast(value, wide)
     output = _graph.op(op_type, [value.name, _graph.const([dim + 1 for dim in axes], I64)], keepdims=int(keepdims))
     shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)

@@ -24,7 +24,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~2e-5.
 - `lax.scan` / `fori_loop` / `while_loop` / `map` → ONNX Loop; outside jit the loop is jitted internally.
 - `cond` / `switch` with a traced predicate evaluate all branches and select with `where`; with a concrete predicate only one branch runs.
-- Traced dtypes: float32, int32, int64, uint32, bool (float64 only internally in random), like JAX with x64 disabled.
+- Traced dtypes: float32, int32, int64, uint32, bool (float64 only internally in random and float32 sums), like JAX with x64 disabled.
 - `jnp` names not implemented fall back to NumPy and raise NotImplementedError on traced values.
 
 ## Not supported yet (roadmap)
