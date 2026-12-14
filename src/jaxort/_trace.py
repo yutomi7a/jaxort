@@ -9,6 +9,7 @@ a call mapped with `jax.vmap` (B=N).
 """
 import builtins
 import functools
+import operator
 from typing import cast
 
 import numpy as np
@@ -54,10 +55,12 @@ class Graph:
             self.no_grad = set()  # outputs of stop_gradient
             self.loops = {}     # name of a Loop's first output -> information for differentiation (see _loop)
             self.stacked = {}   # name of per-iteration Loop outputs reordered to (B, iterations, ...) -> name of the Loop output
+            self.custom_vjps = {}  # output of _with_vjp -> (names of the values it differentiates to, vjp rule)
         else:
             self.root, self.initializers = parent.root, parent.initializers
             self.value_specs, self.constants, self.no_grad = parent.value_specs, parent.constants, parent.no_grad
             self.loops, self.stacked = parent.loops, parent.stacked
+            self.custom_vjps = parent.custom_vjps
         self.batch_ref = None  # a traced value used to get the size of the batch axis B (used by _batch_const)
 
     # Return a new unique value name (the counter lives on the root graph).
@@ -930,8 +933,77 @@ def power(a, b):
     if scalar_exponent:
         dtype = base_dtype
     if dtype.kind == "f":
+        count = _concrete_integer(b)
+        if count is not None:
+            return _float_integer_pow(_cast(a, F32) if isinstance(a, Traced) else array(a).astype(F32), count)
         return _as_constant(np.power(a, b)) if _first_traced(a, b) is None else _binary("Pow", a, b, force=F32)
     return _integer_power(a, b, I32 if dtype == BOOL else dtype, scalar_exponent)
+
+
+# A known integer scalar exponent (Python int, NumPy integer, 0-d integer array), as jnp.power tests it
+# with operator.index; None for anything else.
+def _concrete_integer(exponent):
+    if isinstance(exponent, Traced) or np.ndim(exponent) != 0:
+        return None
+    try:
+        return operator.index(exponent)
+    except TypeError:
+        return None
+
+
+# Like lax.integer_pow on a float32 base: multiplications instead of ONNX Pow, which onnxruntime computes
+# with the C library's powf for one-element inputs (off by 1 ulp for some inputs, and on different inputs
+# in onnxruntime and onnxruntime-web, e.g. x**2 for x = -2.0115857). The multiplications are in JAX's
+# order, so values match JAX bit for bit, and the gradient is JAX's n * x**(n - 1), not the derivative of
+# the multiplications.
+def _float_integer_pow(base, count):
+    if not isinstance(base, Traced):
+        return _integer_pow_value(base, count)
+    if count == 0:
+        return ones_like(base)
+    if count == 1:
+        return base
+    value = _integer_pow_value(_stop_gradient(base), count)
+
+    def vjp(cotangent):
+        slope = multiply(np.float32(2.0), base) if count == 2 else multiply(np.float32(count), _float_integer_pow(base, count - 1))
+        return [multiply(cotangent, slope)]
+
+    return _with_vjp(value, [base], vjp)
+
+
+# lax.integer_pow's value: square and multiply over the bits of |count|, then 1 / result for a negative count.
+def _integer_pow_value(base, count):
+    if count == 0:
+        return ones_like(base)
+    remaining, result = builtins.abs(count), None
+    with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
+        while remaining:
+            if remaining & 1:
+                result = base if result is None else multiply(result, base)
+            remaining >>= 1
+            if remaining:
+                base = multiply(base, base)
+        if count > 0:
+            return result
+        if not isinstance(result, Traced):
+            return divide(np.float32(1.0), result)
+        # 1 / result with the 1 expanded to the batch at run time (like JAX's full_like): onnxruntime's
+        # DivMulFusion rewrites c * Div(1, y) with a constant 1 into Div(c, y), which rounds once instead of
+        # twice (the gradient -3 * x**-4 of x**-3 changed by 1 ulp). Its Reciprocal kernel is not exact for
+        # vectors (1 / 1e-45 gave -inf).
+        return divide(_batch_const(np.ones(result.shape, np.float32), result), result)
+
+
+def _with_vjp(value, primals, vjp):
+    """`value` (computed without a gradient path, e.g. from stop_gradient copies) whose gradient is given by a rule.
+
+    vjp(cotangent) returns the cotangent of each of `primals`. The rule is written with jaxort ops, so its
+    result can be differentiated again (hessian).
+    """
+    output = Traced(_graph.op("Identity", [value.name]), value.shape, value.dtype)
+    _graph.custom_vjps[output.name] = ([primal.name for primal in primals], vjp)
+    return output
 
 
 def min(x, axis=None, keepdims=False, **kwargs):

@@ -353,6 +353,8 @@ def _backward_seeds(start, seeds, leaves, end=None):
     for op, inputs, outputs, attrs in nodes:
         if op in _NONDIFF:
             continue
+        if outputs and outputs[0] in graph.custom_vjps:  # depends on the values its rule differentiates to
+            inputs = graph.custom_vjps[outputs[0]][0]
         if any(name_in in active for name_in in inputs) or (op == "Loop" and _subgraph_refs(attrs) & active):
             for name_out in outputs:
                 # floating-point values of known shape, and values of unknown shape (Loop outputs etc.)
@@ -390,6 +392,9 @@ def _backward_seeds(start, seeds, leaves, end=None):
                 input_grads, closure_grads = _loop_vjp(inputs, outputs, attrs, output_grads, active)
                 for name, input_grad in closure_grads.items():
                     add(name, input_grad)
+            elif outputs[0] in graph.custom_vjps:  # see core._with_vjp
+                inputs, vjp = graph.custom_vjps[outputs[0]]
+                input_grads = vjp(output_grads[0])
             else:
                 rule = _RULES.get(op)
                 if rule is None:
