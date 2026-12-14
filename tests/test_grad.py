@@ -37,6 +37,7 @@ def cases(n, jax_impl):
         "nn": (lambda value: n.sum(jax_impl.nn.sigmoid(value) + jax_impl.nn.softplus(value) + jax_impl.nn.log_softmax(value)), (VECTOR,)),
         "norm_logpdf": (lambda mean: n.sum(jax_impl.scipy.stats.norm.logpdf(VECTOR, mean, 2.0)), (np.float32(0.3),)),
         "cumsum": (lambda value: n.sum(n.cumsum(value) ** 2), (VECTOR,)),
+        "log1p_expm1": (lambda value: n.sum(n.log1p(value * 1e-3) + n.expm1(value) * n.log1p(value ** 2)), (VECTOR,)),
         "abs_pow": (lambda value: n.sum(n.abs(value) ** 1.5), (VECTOR,)),
         "stop_gradient": (lambda value: n.sum(value * jax_impl.lax.stop_gradient(value)), (VECTOR,)),
         "cond": (lambda value: jax_impl.lax.cond(value > 0, lambda other: other ** 2, lambda other: -other ** 3, value), (np.float32(-0.5),)),

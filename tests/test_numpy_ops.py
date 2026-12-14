@@ -73,3 +73,23 @@ def test_session_cache():
     for _ in range(3):
         jaxort.vmap(func)(np.array([1.0, 2.0], dtype=np.float32))
     assert jaxort.STATS["sessions"] - before <= 1
+
+
+# log1p / expm1 on traced values must not lose digits for |x| << 1 (log(1 + x) gives 1.19e-7 for x = 1e-7).
+@pytest.mark.parametrize("name", ["log1p", "expm1"])
+def test_log1p_expm1_accuracy(name):
+    values = np.array([1e-30, 1e-10, 1e-8, -1e-8, 1e-7, -1e-7, 3e-6, 1e-4, -1e-4, 1e-2, 0.3, -0.7, 5.0], np.float32)
+    got = np.asarray(jaxort.jit(getattr(jnp, name))(values), np.float64)
+    expected = getattr(np, name)(values.astype(np.float64))
+    # within 2 ulp of the float32-rounded exact value
+    np.testing.assert_array_less(np.abs(got - expected), 2 * np.spacing(np.abs(expected).astype(np.float32)))
+
+
+# Special values: domain edges, overflow, underflow, inf and nan behave like NumPy.
+@pytest.mark.parametrize("name", ["log1p", "expm1"])
+def test_log1p_expm1_special_values(name):
+    values = np.array([0.0, -1.0, -2.0, 89.0, -104.0, np.inf, -np.inf, np.nan], np.float32)
+    with np.errstate(all="ignore"):
+        expected = getattr(np, name)(values)
+        got = jaxort.jit(getattr(jnp, name))(values)
+    np.testing.assert_array_equal(got, expected)

@@ -850,12 +850,56 @@ def round(x, decimals=0):
 
 
 # Functions without a dedicated ONNX op are written in terms of other operations.
+#
+# log1p and expm1 must stay accurate for |x| << 1, where log(1 + x) and exp(x) - 1 lose most digits:
+# u = 1 + x (or exp(x)) is rounded to float32, so the small part of x is lost before log / subtraction.
+# The values use the classic compensation (Goldberg 1991 for log1p, Kahan for expm1): log(u) and u - 1
+# are computed from the same rounded u, so multiplying by x / (u - 1) (or x / log(u)) cancels that rounding.
+# Gradients come from the plain formulas, whose derivatives 1 / (1 + x) and exp(x) are accurate
+# (see _with_plain_gradient).
+def _with_plain_gradient(accurate, plain):
+    """Value of `accurate` (built from stop_gradient(x)), gradient of `plain`.
+
+    plain - stop_gradient(plain) is exactly 0 for finite values, so finite results are exactly `accurate`.
+    Where `plain` is not finite (inf, nan: outside the domain or overflow), the plain value is returned.
+    Both `where` branches pass their gradient to the same `plain` node, so no 0 * inf gradient appears.
+    """
+    plain_value = _stop_gradient(plain)
+    return where(isfinite(plain_value), accurate + (plain - plain_value), plain)
+
+
+def _compensated_log1p(x):
+    shifted = 1 + x
+    rounded_x = shifted - 1
+    exact = rounded_x == 0  # 1 + x rounded to 1: log1p(x) = x to float32 precision
+    safe_denominator = where(exact, 1.0, rounded_x)
+    return where(exact, x, log(shifted) * (x / safe_denominator))
+
+
+def _compensated_expm1(x):
+    exp_x = exp(x)
+    rounded = exp_x - 1
+    tiny = rounded == 0          # exp(x) rounded to 1: expm1(x) = x
+    saturated = rounded == -1    # exp(x) underflowed to 0: expm1(x) = -1
+    # Above x = 1 the plain difference is already accurate (and log(exp(x)) would overflow first).
+    plain_is_fine = tiny | saturated | (x > 1)
+    safe_log = where(plain_is_fine, 1.0, log(exp_x))
+    corrected = where(plain_is_fine, rounded, rounded * (x / safe_log))
+    return where(tiny, x, where(saturated, -1.0, corrected))
+
+
 def log1p(x):
-    return log(1 + x) if isinstance(x, Traced) else _as_constant(np.log1p(x))
+    if not isinstance(x, Traced):
+        return _as_constant(np.log1p(x))
+    x = x if x.dtype.kind == "f" else _cast(x, F32)
+    return _with_plain_gradient(_compensated_log1p(_stop_gradient(x)), log(1 + x))
 
 
 def expm1(x):
-    return exp(x) - 1 if isinstance(x, Traced) else _as_constant(np.expm1(x))
+    if not isinstance(x, Traced):
+        return _as_constant(np.expm1(x))
+    x = x if x.dtype.kind == "f" else _cast(x, F32)
+    return _with_plain_gradient(_compensated_expm1(_stop_gradient(x)), exp(x) - 1)
 
 
 sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "Sign")
