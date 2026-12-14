@@ -129,8 +129,7 @@ def test_uniform_range(minval, maxval, jit):
 # fma(x, width, -width) + minval (jaxlib 0.12 on macOS arm64) it is inf - inf = NaN everywhere; computed as
 # written it is e.g. inf for [-3e38, 3e38) and minval for [3e38, -3e38). JAX must give one of the two.
 def _uniform_as_written(key, shape, minval, maxval):
-    bits = np.asarray(real_random.bits(key, shape))
-    floats = ((bits >> 9) | np.uint32(0x3F800000)).view(np.float32) - np.float32(1.0)
+    floats = np.asarray(real_random.uniform(key, shape))  # JAX's own [0, 1) samples: f * 1 + 0 is exact
     with np.errstate(all="ignore"):
         low, high = np.float32(minval), np.float32(maxval)
         return np.maximum(low, floats * (high - low) + low)
