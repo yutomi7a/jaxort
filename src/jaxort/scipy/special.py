@@ -6,9 +6,10 @@ from .._trace import _factorial as factorial
 from .._trace import _gammaln as gammaln
 from .._trace import _logsumexp as logsumexp
 from .._trace import _sigmoid as expit
+from .._trace import _xlog1py as xlog1py
 from .._trace import _xlogy as xlogy
 
-__all__ = ["erf", "expit", "factorial", "gammaln", "logsumexp", "xlogy"]
+__all__ = ["erf", "expit", "factorial", "gammaln", "logsumexp", "xlog1py", "xlogy"]
 
 
 # Any other name comes from SciPy, wrapped so that it rejects traced values. SciPy is

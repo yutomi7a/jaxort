@@ -114,3 +114,31 @@ def test_print_table(installed, tmp_path, monkeypatch, capsys):
     monkeypatch.delitem(sys.modules, "coin_model", raising=False)
     importlib.import_module("coin_model").coin(print_table=True)
     assert "0.5" in capsys.readouterr().out
+
+
+# x == 0 gives 0 unless y is NaN; the gradient is that of the plain product (log(y) for x), also at x == 0.
+XLOG_X = np.array([0.0, -0.0, 0.0, 0.0, 0.0, 2.0, -1.5, 1e-30, 3e38, 1.0, np.inf, np.nan], np.float32)
+XLOG_Y = np.array([0.0, 2.0, np.nan, np.inf, -1.0, 0.5, 3.0, 1e-30, 2.0, -1.0, 4.0, 1.0], np.float32)
+
+
+@pytest.mark.parametrize("name", ["xlogy", "xlog1py"])
+def test_xlogy_xlog1py(name):
+    function, expected_function = getattr(special, name), getattr(real_special, name)
+    expected = expected_function(XLOG_X, XLOG_Y)
+    with np.errstate(all="ignore"):
+        assert_tree_close(jaxort.jit(function)(XLOG_X, XLOG_Y), expected, tol=1e-6)
+        assert_tree_close(function(XLOG_X, XLOG_Y), expected, tol=1e-6)
+    # Gradients and second derivatives, including x == 0 (where JAX's rule gives log(y), not 0).
+    for x, y in ((0.0, 2.0), (0.0, 0.5), (1.5, 0.25), (-2.0, 3.0)):
+        x, y = np.float32(x), np.float32(y)
+        assert_tree_close(jaxort.grad(function, argnums=(0, 1))(x, y), jax.grad(expected_function, argnums=(0, 1))(x, y), tol=1e-6)
+        assert_tree_close(jaxort.hessian(function, argnums=(0, 1))(x, y), jax.hessian(expected_function, argnums=(0, 1))(x, y), tol=1e-6)
+
+
+def test_xlogy_broadcasts_with_constant_operand():
+    x = np.array([0.0, 1.0, 2.0], np.float32)
+
+    def loss(f):
+        return lambda value: (f.xlogy(value, np.float32(3.0)) + f.xlogy(np.float32(2.0), value + 1)).sum()
+
+    assert_tree_close(jaxort.grad(loss(special))(x), jax.grad(loss(real_special))(x), tol=1e-6)

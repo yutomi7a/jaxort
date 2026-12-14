@@ -1955,12 +1955,34 @@ def _erf(x):
     return _as_constant(np.vectorize(math.erf)(np.asarray(x, dtype=np.float64)))
 
 
-# x * log(y), defined as 0 where x == 0.
-def _xlogy(x, y):
+# x * log(y) and x * log1p(y), as in JAX: 0 where x == 0 unless y is NaN, and the derivatives of the plain
+# products (log(y) for x, x / y for y), also at x == 0, where differentiating the `where` would give 0.
+def _x_times_log(x, y, log_function, derivative_denominator):
     if _first_traced(x, y) is None:
-        import scipy.special as sp
-        return _as_constant(sp.xlogy(x, y))
-    return where(x == 0, 0.0, x * log(y))
+        x, y = np.asarray(x, np.float32), np.asarray(y, np.float32)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            numpy_log = np.log if log_function is log else np.log1p
+            return _as_constant(np.where((x != 0) | np.isnan(y), x * numpy_log(y), np.float32(0.0)))
+    from ._ad import _sum_to
+
+    x, y = array(x).astype(F32), array(y).astype(F32)
+    x_value, y_value = _stop_gradient(x), _stop_gradient(y)
+    value = where(logical_or(x_value != 0, isnan(y_value)), x_value * log_function(y_value), 0.0)
+    primals = [operand for operand in (x, y) if isinstance(operand, Traced)]
+
+    def vjp(cotangent):
+        grads = {id(x): cotangent * log_function(y), id(y): cotangent * x / derivative_denominator(y)}
+        return [_sum_to(grads[id(primal)], primal.shape) for primal in primals]
+
+    return _with_vjp(value, primals, vjp)
+
+
+def _xlogy(x, y):
+    return _x_times_log(x, y, log, lambda y: y)
+
+
+def _xlog1py(x, y):
+    return _x_times_log(x, y, log1p, lambda y: 1 + y)
 
 
 def _logsumexp(a, axis=None, keepdims=False):
