@@ -304,7 +304,8 @@ _RULES = {
     "Tanh": _unary(lambda operand, result, cotangent: cotangent * (1.0 - result * result)),
     "Sigmoid": _unary(lambda operand, result, cotangent: cotangent * result * (1.0 - result)),
     "Erf": _unary(lambda operand, result, cotangent: cotangent * _SQRT_PI * core.exp(-operand * operand)),
-    "Abs": _unary(lambda operand, result, cotangent: cotangent * core.sign(operand)),
+    # d|x|/dx = sign(x), taken as +1 at x = 0 (and -0), like JAX (select(x >= 0, 1, -1)).
+    "Abs": _unary(lambda operand, result, cotangent: core.where(operand >= 0, cotangent, -cotangent)),
     "Sin": _unary(lambda operand, result, cotangent: cotangent * core.cos(operand)),
     "Cos": _unary(lambda operand, result, cotangent: -cotangent * core.sin(operand)),
     "ReduceSum": _vjp_reduce_sum, "ReduceMax": _vjp_reduce_minmax, "ReduceMin": _vjp_reduce_minmax,

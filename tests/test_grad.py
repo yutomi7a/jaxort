@@ -218,3 +218,18 @@ def test_recursion():
     assert_tree_close(jaxort.grad(make_recursive(jnp))(np.float32(0.7), 5), jax.grad(make_recursive(real_jnp))(0.7, 5), tol=1e-5)
     assert_tree_close(jaxort.jit(jaxort.grad(make_recursive(jnp)), static_argnums=1)(np.float32(0.7), 5),
                       jax.grad(make_recursive(real_jnp))(0.7, 5), tol=1e-5)
+
+
+# Points where the function has a kink (or where a naive formula has one): values, first and second
+# derivatives follow JAX's conventions (abs'(0) = 1, relu'(0) = 0, softplus smooth at 0), also for inf / nan.
+KINK_POINTS = np.array([0.0, -0.0, 1e-30, -1e-30, 0.7, -0.7, 30.0, -30.0, 100.0, -100.0, np.inf, -np.inf, np.nan], np.float32)
+
+
+@pytest.mark.parametrize("name", ["abs", "relu", "softplus", "log_sigmoid"])
+def test_kinks_match_jax(name):
+    func = jnp.abs if name == "abs" else getattr(jaxort.nn, name)
+    real_func = real_jnp.abs if name == "abs" else getattr(jax.nn, name)
+    for transform, real_transform in ((jaxort.jit, jax.jit), (jaxort.grad, jax.grad), (lambda f: jaxort.grad(jaxort.grad(f)), lambda f: jax.grad(jax.grad(f)))):
+        got = np.asarray(jaxort.vmap(transform(func))(KINK_POINTS))
+        expected = np.asarray(jax.vmap(real_transform(real_func))(KINK_POINTS))
+        np.testing.assert_allclose(got, expected, rtol=1e-6, atol=1e-7, equal_nan=True)

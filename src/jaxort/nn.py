@@ -7,13 +7,27 @@ from ._trace import _sigmoid as sigmoid  # noqa: F401
 
 
 # Activation functions, built from jnp operations so that they are differentiable.
+# relu'(0) = 0, as in JAX (its custom_jvp uses x > 0), not the 1/2 that the tie of maximum(x, 0) gives.
+# NaN stays NaN (as with maximum), through a term without gradient that is exactly 0 for other inputs.
 def relu(x):
-    return core.maximum(x, 0.0)
+    if not isinstance(x, core.Traced):
+        return core.maximum(x, 0.0)
+    nan_or_zero = core._stop_gradient(core.where(core.isnan(x), x, 0.0))
+    return core.where(x > 0, x, 0.0) + nan_or_zero
 
 
 def softplus(x):
-    # compute log(1 + exp(x)) without overflow for large x
-    return core.maximum(x, 0.0) + core.log1p(core.exp(-core.abs(x)))
+    """log(1 + exp(x)), smooth at 0: x + log1p(exp(-x)) for x > 0, log1p(exp(x)) otherwise.
+
+    Each branch only sees the arguments it is used for, so neither overflows (and the masked branch
+    cannot put 0 * inf = NaN into the gradient). Derivatives: sigmoid(x) and sigmoid'(x), also at x = 0.
+    """
+    if not isinstance(x, core.Traced):
+        return core.maximum(x, 0.0) + core.log1p(core.exp(-core.abs(x)))
+    positive = x > 0
+    x_positive = core.where(positive, x, 0.0)
+    x_other = core.where(positive, 0.0, x)
+    return core.where(positive, x_positive + core.log1p(core.exp(-x_positive)), core.log1p(core.exp(x_other)))
 
 
 def log_sigmoid(x):
