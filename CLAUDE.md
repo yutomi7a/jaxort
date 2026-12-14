@@ -40,6 +40,8 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Performance (4-core Linux CPU)
 - First call (trace + export + session): 2–14 ms
 - Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
+- `where` with two traced float operands (and so a traced `cond`) takes about twice as long as one Where: onnxruntime's
+  Where turns -0.0 into +0.0, and keeping it costs three Where nodes and a Mul (see `where` in `_trace.py`)
 
 ## Tests
 - pytest: numpy ops, grad, lax, random, tree, ONNX writer, and an end-to-end test of a third-party library that imports `jax`
