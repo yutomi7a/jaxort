@@ -86,6 +86,25 @@ def test_higher_order_and_vmap():
     assert_tree_close(jaxort.jacrev(lambda value: jnp.tanh(MATRIX @ value))(VECTOR), jax.jacrev(lambda value: real_jnp.tanh(MATRIX @ value))(VECTOR), tol=1e-4)
 
 
+# grad of a function that vmaps over constants with a traced unmapped argument (per-example losses),
+# inside scan: vmap's batch-folding Reshapes must be undone with the operand's own batch size.
+def test_grad_through_vmap_with_unmapped_traced():
+    data = np.linspace(-1, 1, 12, dtype=np.float32).reshape(6, 2)
+
+    def make(jax_impl, jnp_impl):
+        def loss(w):
+            return jnp_impl.mean(jax_impl.vmap(lambda w, x: jnp_impl.sum(w * x) ** 2, in_axes=(None, 0))(w, data))
+
+        def train(w):
+            def step(w, _):
+                value, g = jax_impl.value_and_grad(loss)(w)
+                return w - 0.1 * g, value
+            return jax_impl.lax.scan(step, w, None, length=5)
+        return jax_impl.jit(train)
+    w0 = np.array([0.5, -0.3], np.float32)
+    assert_tree_close(make(jaxort, jnp)(w0), make(jax, real_jnp)(w0), tol=1e-5)
+
+
 # Auxiliary output is returned alongside the gradient and is not differentiated.
 def test_has_aux():
     got = jaxort.grad(lambda value: (jnp.sum(value ** 2), value * 2), has_aux=True)(VECTOR)

@@ -965,6 +965,23 @@ def outer(a, b):
     return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)
 
 
+def bincount(x, weights=None, minlength=0, *, length=None):
+    """Count (or sum `weights` of) each non-negative int. Traced input needs a static `length`, as in JAX under jit.
+    Values outside [0, length) are dropped, as in JAX."""
+    if not isinstance(x, Traced) and not isinstance(weights, Traced):
+        counts = np.bincount(np.asarray(x).ravel(), None if weights is None else np.asarray(weights).ravel(), minlength)
+        if length is not None:
+            counts = np.pad(counts, (0, builtins.max(0, length - counts.size)))[:length]
+        return _as_constant(counts if weights is not None else counts.astype(np.int32))
+    if length is None:
+        raise NotImplementedError("jnp.bincount on a traced value needs length=")
+    x = ravel(x)
+    hits = equal(expand_dims(x, -1), np.arange(length, dtype=np.int32))
+    if weights is None:
+        return sum(_cast(hits, I32), axis=0)
+    return sum(where(hits, expand_dims(ravel(weights), -1), 0.0), axis=0)
+
+
 # With axis=None the input is flattened first, as in NumPy.
 def cumsum(x, axis=None):
     if not isinstance(x, Traced):

@@ -15,6 +15,7 @@ from ._trace import (  # noqa: F401
     argmin,
     array,
     asarray,
+    bincount,
     bitwise_and,
     bitwise_invert,
     bitwise_not,

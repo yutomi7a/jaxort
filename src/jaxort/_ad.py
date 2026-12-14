@@ -169,9 +169,13 @@ def _vjp_logsumexp(inputs, output, attrs, cotangent):
 
 
 # Reshape / Unsqueeze / Squeeze: restore the input shape.
+# The target is [-1, *shape] rather than [0, *shape]: vmap's Reshapes change the batch size (B <-> B * n),
+# and -1 recovers the operand's batch size from the element count in both cases.
 def _vjp_reshape(inputs, output, attrs, cotangent):
     operand = _val(inputs[0])
-    return [core.reshape(cotangent, operand.shape)] + [None] * (len(inputs) - 1)
+    graph = _current_graph()
+    restored = graph.op("Reshape", [cotangent.name, graph.const([-1] + list(operand.shape), I64)])
+    return [Traced(restored, tuple(operand.shape), cotangent.dtype)] + [None] * (len(inputs) - 1)
 
 
 # The reverse of broadcasting is summing over the broadcast axes.

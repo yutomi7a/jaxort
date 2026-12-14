@@ -65,7 +65,7 @@ def leapfrog(q, p):
 
 - **`jax.random`**: computes JAX's threefry2x32 (with the `jax_threefry_partitionable=True` layout) using uint32
   additions, XORs and shifts. `PRNGKey` / `key`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
-  `categorical`, `choice` and `rademacher` match JAX bit for bit; `normal`, `gumbel`, `exponential`, `laplace`,
+  `categorical`, `choice` (also `replace=False` without `p`), `permutation` and `rademacher` match JAX bit for bit; `normal`, `gumbel`, `exponential`, `laplace`,
   `logistic`, `cauchy`, `truncated_normal` and `multivariate_normal` (with a concrete `cov`) match up to ~2e-5
   rounding differences. A key is a uint32 array of shape `(2,)`, and `jax.random.key` returns the same thing.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` are recorded as ONNX Loop; `cond`, `switch` and `select`
@@ -75,7 +75,7 @@ def leapfrog(q, p):
   `argnums`, `has_aux`, pytree (e.g. dict) arguments, second derivatives (`hessian`, `grad(grad(f))`), `jacrev`
   (`jacobian` / `jacfwd` are the same function) and `vmap(grad(f))`. Differentiation through `scan` and fixed-count
   `fori_loop` also works (per-iteration values are recomputed and gradients flow through a reverse loop).
-- Also included: `jax.tree_util` / `jax.tree`, `jax.nn` (`relu`, `softplus`, `log_softmax`, ...),
+- Also included: `jax.tree_util` / `jax.tree`, `jax.nn` (`relu`, `softplus`, `log_softmax`, `one_hot`, ...),
   `jax.scipy.special` (`gammaln`, `factorial`, ...), `jax.scipy.stats.norm` / `binom`, and `x.at[...].set` on constant arrays.
 - `jit` supports pytree arguments and return values and `static_argnums`; array arguments become ONNX inputs
   (changing their values does not trigger re-recording).

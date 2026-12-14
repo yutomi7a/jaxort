@@ -46,6 +46,11 @@ CASES = {
     "rademacher": (lambda random_impl, key: random_impl.rademacher(key, (100,)), True),
     "truncated_normal": (lambda random_impl, key: random_impl.truncated_normal(key, -1.0, 2.0, (100,)), False),
     "multivariate_normal": (lambda random_impl, key: random_impl.multivariate_normal(key, MEAN, COVARIANCE, (50,)), False),
+    "permutation": (lambda random_impl, key: random_impl.permutation(key, 50), True),
+    "permutation_large": (lambda random_impl, key: random_impl.permutation(key, 5000), True),
+    "permutation_array": (lambda random_impl, key: random_impl.permutation(key, np.arange(12, dtype=np.float32).reshape(6, 2)), True),
+    "choice_no_replace": (lambda random_impl, key: random_impl.choice(key, 10, (2, 3), replace=False), True),
+    "choice_no_replace_array": (lambda random_impl, key: random_impl.choice(key, np.arange(8, dtype=np.float32), (3,), replace=False), True),
     "split_then_normal": (lambda random_impl, key: random_impl.normal(random_impl.split(key)[1], (10,)), False),
 }
 

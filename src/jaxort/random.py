@@ -8,6 +8,7 @@ so `uniform` matches JAX exactly and `normal` etc. match up to ~2e-5 rounding di
 
 A key is a uint32 array of shape (2,). `key(seed)` returns the same thing as `PRNGKey(seed)`.
 """
+import builtins
 import math
 from collections.abc import Sequence
 
@@ -407,9 +408,7 @@ def randint(key, shape, minval, maxval, dtype=None):
 
 
 def choice(key, a, shape=(), replace=True, p=None, axis=0):
-    """Choose from a (range(a) if a is an int). replace=False is not yet supported."""
-    if not replace:
-        raise NotImplementedError("choice does not yet support replace=False")
+    """Choose from a (range(a) if a is an int). replace=False is supported only without weights (p=None)."""
     shape = _shape(shape)
     population = a if isinstance(a, Traced) else np.asarray(a)
     population_ndim = core.ndim(population)
@@ -417,6 +416,18 @@ def choice(key, a, shape=(), replace=True, p=None, axis=0):
         population_size = int(population)
     else:
         population_size = core.shape(population)[axis]
+    if not replace:
+        if p is not None:
+            raise NotImplementedError("choice does not yet support replace=False with p")
+        if axis % builtins.max(population_ndim, 1) != 0:
+            raise NotImplementedError("choice only supports axis=0")
+        draws = int(np.prod(shape))
+        if draws > population_size:
+            raise ValueError(f"Cannot take a larger sample (size {draws}) than population (size {population_size}) "
+                             "when 'replace=False'")
+        # Like JAX: the first `draws` entries of a permutation.
+        picked = permutation(key, population_size if population_ndim == 0 else population)[:draws]
+        return core.reshape(picked, shape + tuple(core.shape(population)[1:]))
     # Without weights draw uniform indices; with weights use inverse-CDF sampling.
     if p is None:
         indices = randint(key, shape, 0, population_size)
@@ -433,3 +444,41 @@ def choice(key, a, shape=(), replace=True, p=None, axis=0):
     if isinstance(population, Traced):
         return population[indices]
     return core._as_constant(population)[indices]
+
+
+def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
+    """Stable ascending argsort of a 1-D uint32 array, as int32 indices.
+
+    Traced keys use TopK on the int64 composite key * n + position, so equal keys keep their order like JAX's stable sort.
+    """
+    if not isinstance(sort_keys, Traced):
+        return np.argsort(np.asarray(sort_keys), kind="stable").astype(np.int32)
+    graph = core._graph
+    (size,) = sort_keys.shape
+    wide = graph.op("Cast", [sort_keys.name], to=7)  # int64
+    positions = graph.const(np.arange(size, dtype=np.int64)[None, :])
+    composite = graph.op("Add", [graph.op("Mul", [wide, graph.const(np.int64(size))]), positions])
+    values, indices = graph.fresh(), graph.fresh()
+    graph.nodes.append(("TopK", [composite, graph.const([size], core.I64)], [values, indices],
+                        {"axis": -1, "largest": 0, "sorted": 1}))
+    return core._cast(Traced(indices, (size,), core.I64), core.I32)
+
+
+def permutation(key: Key, x, axis: int = 0, independent: bool = False):
+    """Shuffle x along an axis (or return a shuffled arange(x) for an int x), matching JAX bit for bit.
+
+    Like JAX: ceil(3 * log(n) / log(2**32 - 1)) rounds of a stable sort keyed on fresh random bits.
+    Only the default independent=False on axis 0 is supported.
+    """
+    if independent or axis != 0:
+        raise NotImplementedError("permutation only supports axis=0 and independent=False")
+    size = int(x) if core.ndim(x) == 0 else core.shape(x)[0]
+    order = np.arange(size, dtype=np.int32)
+    num_rounds = int(np.ceil(3 * np.log(max(1, size)) / np.log(np.iinfo(np.uint32).max)))
+    for _ in range(num_rounds):
+        keys = split(key)
+        key, subkey = keys[0], keys[1]
+        order = core.take(order, _stable_argsort_u32(_bits32(subkey, (size,))), axis=0)
+    if core.ndim(x) == 0:
+        return _out(order)
+    return core.take(x if isinstance(x, Traced) else np.asarray(x), order, axis=0)

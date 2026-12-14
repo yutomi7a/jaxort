@@ -17,6 +17,8 @@ CASES = {
     "where": (lambda value: jnp.where(MATRIX > value, MATRIX, -value), lambda value: np.where(MATRIX > value, MATRIX, -value)),
     "transpose": (lambda value: jnp.transpose(MATRIX * value), lambda value: (MATRIX * value).T),
     "reshape": (lambda value: jnp.reshape(MATRIX * value, (3, 2)), lambda value: (MATRIX * value).reshape(3, 2)),
+    "bincount": (lambda value: jnp.bincount(jnp.array(MATRIX * value > 0, dtype=jnp.int32).ravel(), length=3), lambda value: np.bincount((MATRIX * value > 0).astype(np.int32).ravel(), minlength=3)[:3]),
+    "one_hot": (lambda value: jaxort.nn.one_hot(jnp.array(MATRIX * value > 0, dtype=jnp.int32), 3), lambda value: np.eye(3, dtype=np.float32)[(MATRIX * value > 0).astype(np.int32)]),
     "stack": (lambda value: jnp.stack([value, value * 2, MATRIX[0, 0]]), lambda value: np.stack([value, value * 2, MATRIX[0, 0]])),
     "index": (lambda value: (MATRIX * value)[1], lambda value: (MATRIX * value)[1]),
     "argmax": (lambda value: jnp.argmax(MATRIX * value, axis=1), lambda value: np.argmax(MATRIX * value, axis=1)),
