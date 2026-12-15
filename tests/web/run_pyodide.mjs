@@ -43,4 +43,9 @@ def _main():
         return 1
     return 0
 _main`);
-process.exit(await main.callPromising());
+const exitCode = await main.callPromising();
+// Writes to a pipe are asynchronous in Node.js, and process.exit drops what is still queued: output read
+// through a pipe (as pytest does) stopped after 64 KB. A write's callback runs once everything before it
+// has been flushed, so wait for an empty write to each stream before exiting.
+await Promise.all([process.stdout, process.stderr].map((stream) => new Promise((resolve) => stream.write("", resolve))));
+process.exit(exitCode);

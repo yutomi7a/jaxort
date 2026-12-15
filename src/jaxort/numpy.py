@@ -3,6 +3,8 @@
 Records ONNX nodes for argument-dependent (traced) values and computes everything else eagerly with NumPy.
 Functions not defined here fall back to NumPy (but cannot be used on traced values).
 """
+from typing import Any
+
 # The implementations live in _trace.py; this module only gives them their jnp names.
 from ._trace import (  # noqa: F401
     _numpy_fallback,
@@ -130,8 +132,9 @@ from ._trace import (  # noqa: F401
     zeros,
     zeros_like,
 )
+from . import _linalg as linalg  # noqa: F401
 
 
 # Module-level __getattr__ (PEP 562): called only for names not imported above.
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     return _numpy_fallback(name)

@@ -1,4 +1,6 @@
 """Check that the hand-written protobuf writer (jaxort._onnx) produces valid models that the onnx package can read."""
+from typing import Any
+
 import numpy as np
 import onnx
 import onnxruntime as ort
@@ -22,7 +24,7 @@ def test_model_matches_onnx_helper():
     from onnx import TensorProto, helper, numpy_helper
 
     constant = np.arange(6, dtype=np.float32).reshape(2, 3)
-    nodes = [
+    nodes: list[tuple[str, list[str], list[str], dict[str, Any]]] = [
         ("Add", ["x", "c"], ["y"], {}),
         ("ReduceSum", ["y", "ax"], ["z"], {"keepdims": 0}),
         ("Transpose", ["y"], ["t"], {"perm": [0, 2, 1]}),
@@ -70,6 +72,6 @@ def test_traced_model_is_valid_onnx():
     model = onnx.load_from_string(data)
     onnx.checker.check_model(model, full_check=True)
     session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
-    result = session.run(None, {"x0": np.array([1.0, 3.0], np.float32), "x1": np.array([2.0, 2.0], np.float32)})[0]
+    result = np.asarray(session.run(None, {"x0": np.array([1.0, 3.0], np.float32), "x1": np.array([2.0, 2.0], np.float32)})[0])
     expected = np.stack([np.log(3.0) * np.arange(4), np.exp(3.0) * np.arange(4)])
     np.testing.assert_allclose(result, expected, rtol=1e-6)

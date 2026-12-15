@@ -6,8 +6,14 @@
 A model with the same bytes is loaded only once and its session is reused (memo models call `jax.vmap` many times,
 which produces the same graph over and over).
 """
+from __future__ import annotations
+
+import collections
 import hashlib
 import sys
+import weakref
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -36,7 +42,7 @@ _FROM_ORT = {v: k for k, v in _ORT_TYPE.items()}
 
 # JavaScript installed once as globalThis.__jaxort. It
 # - init: imports onnxruntime-web (single-threaded WASM)
-# - has / load: caches one InferenceSession per model hash
+# - load / release: create and free one InferenceSession per model hash (Python decides when; see WebBackend)
 # - run: converts [name, type, dims, bytes] feeds to tensors and returns the outputs as bytes
 _JS_HELPERS = """
 (() => {
@@ -54,12 +60,17 @@ _JS_HELPERS = """
     float32: Float32Array, int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array, bool: Uint8Array,
     uint8: Uint8Array, int8: Int8Array, float64: Float64Array,
   };
-  helpers.has = (key) => key in helpers.sessions;
   helpers.load = async (key, bytes) => {
     if (!helpers.sessions[key]) {
       helpers.sessions[key] = await helpers.ort.InferenceSession.create(bytes.slice(), { logSeverityLevel: 3 });
     }
     return true;
+  };
+  // Forget the session at once and free its WebAssembly memory in the background.
+  helpers.release = (key) => {
+    const session = helpers.sessions[key];
+    delete helpers.sessions[key];
+    if (session) session.release().catch(() => {});
   };
   // feeds: [[name, type, dims, bytes(Uint8Array)]]. Result: [[type, dims, bytes]] (in output order)
   helpers.run = async (key, feeds) => {
@@ -82,71 +93,122 @@ _JS_HELPERS = """
 
 
 # Models are identified by the hash of their bytes (used for caching, not for security).
-def _key(data):
+def _key(data: bytes) -> str:
     return hashlib.sha1(data).hexdigest()
 
 
-class PythonBackend:
-    """Runs on onnxruntime (the Python package)."""
+class Backend(Protocol):
+    """What set_backend accepts: `load` returns a handle (key) for a model, `run` runs it on named inputs."""
+
+    def load(self, data: bytes) -> Any: ...
+
+    def run(self, key: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]: ...
+
+
+class _SessionCache:
+    """Model loading shared by the backends: one session per model, released when no longer used.
+
+    Every session holds memory, and on onnxruntime also an intra-op thread pool (about 3 threads on an 8-core
+    Mac): keeping every session alive ran into the OS thread limit (4096 per process on macOS) after ~1360
+    models, and onnxruntime-web kept every model in its WebAssembly memory. The key returned by load is a
+    handle that keeps its session alive, held by whoever uses it (the jit cache entry). `sessions` (model
+    hash -> handle, weak) lets identical models share a live session, and `recent` keeps the last
+    RECENT_SESSIONS loaded strongly, so code that re-traces the same model on every call (eager vmap, loops
+    outside jit) reuses the session instead of creating a new one each time.
+    """
+
+    RECENT_SESSIONS = 256
+
+    def __init__(self) -> None:
+        self.sessions: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+        self.recent: collections.OrderedDict[str, Any] = collections.OrderedDict()
+
+    def _create(self, model_hash: str, data: bytes) -> Any:
+        """Load the model and return a handle that keeps its session alive (implemented by each backend)."""
+        raise NotImplementedError
+
+    # Create the session only if no live session has these bytes.
+    def load(self, data: bytes) -> Any:
+        model_hash = _key(data)
+        handle = self.sessions.get(model_hash)
+        if handle is None:
+            handle = self._create(model_hash, data)
+            self.sessions[model_hash] = handle
+            STATS["sessions"] += 1
+        self.recent[model_hash] = handle
+        self.recent.move_to_end(model_hash)
+        while len(self.recent) > self.RECENT_SESSIONS:
+            self.recent.popitem(last=False)
+        return handle
+
+
+class PythonBackend(_SessionCache):
+    """Runs on onnxruntime (the Python package). The handle is the InferenceSession itself."""
 
     name = "onnxruntime"
 
-    def __init__(self):
+    def __init__(self) -> None:
         import onnxruntime
 
+        super().__init__()
         self.ort = onnxruntime
-        self.sessions = {}
+        # onnxruntime's global thread pool would also bound the threads, but once it exists every session
+        # created with default options in the process fails, including the user's own.
 
-    # Create the session only the first time these bytes are seen.
-    def load(self, data):
-        key = _key(data)
-        if key not in self.sessions:
-            options = self.ort.SessionOptions()
-            options.log_severity_level = 3
-            self.sessions[key] = self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
-            STATS["sessions"] += 1
-        return key
+    def _create(self, model_hash: str, data: bytes) -> Any:
+        options = self.ort.SessionOptions()
+        options.log_severity_level = 3
+        return self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
 
-    def run(self, key, feeds):
-        return self.sessions[key].run(None, feeds)
+    def run(self, key: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
+        return key.run(None, feeds)
 
 
-class WebBackend:
+class _WebSession:
+    """Handle of a session that lives in JavaScript; the session is released when the handle is collected."""
+
+    __slots__ = ("model_hash", "__weakref__")
+
+    def __init__(self, model_hash: str) -> None:
+        self.model_hash = model_hash
+
+
+class WebBackend(_SessionCache):
     """Browser: runs on onnxruntime-web and waits for the result with Pyodide's run_sync."""
 
     name = "onnxruntime-web"
 
-    def __init__(self, ort_url=ORT_URL):
+    def __init__(self, ort_url: str = ORT_URL) -> None:
         from pyodide.code import run_js
 
+        super().__init__()
         self.helpers = run_js(_JS_HELPERS)
         self.ort_url = ort_url
         self.ready = False
 
     # Load onnxruntime-web ahead of time (used by jaxort.init_web).
-    async def init(self):
+    async def init(self) -> None:
         await self.helpers.init(self.ort_url)
         self.ready = True
 
     # Block until a JavaScript promise resolves (requires JSPI).
-    def _sync(self, promise):
+    def _sync(self, promise: Any) -> Any:
         from pyodide.ffi import run_sync
 
         return run_sync(promise)
 
-    def load(self, data):
+    def _create(self, model_hash: str, data: bytes) -> _WebSession:
         from pyodide.ffi import to_js
 
         if not self.ready:
             self._sync(self.helpers.init(self.ort_url))
             self.ready = True
-        key = _key(data)
-        if not self.helpers.has(key):
-            self._sync(self.helpers.load(key, to_js(data)))
-            STATS["sessions"] += 1
-        return key
+        self._sync(self.helpers.load(model_hash, to_js(data)))
+        handle = _WebSession(model_hash)
+        weakref.finalize(handle, self.helpers.release, model_hash)
+        return handle
 
-    def run(self, key, feeds):
+    def run(self, key: _WebSession, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
         from pyodide.ffi import to_js
 
         # Arrays cross the Python / JavaScript boundary as raw bytes plus dtype and shape.
@@ -154,7 +216,7 @@ class WebBackend:
         for name, array in feeds.items():
             array = np.ascontiguousarray(array)
             js_feeds.append(to_js([name, _ORT_TYPE[array.dtype], list(array.shape), array.tobytes()]))
-        outputs = self._sync(self.helpers.run(key, to_js(js_feeds)))
+        outputs = self._sync(self.helpers.run(key.model_hash, to_js(js_feeds)))
         results = []
         # .copy() because frombuffer gives a read-only view.
         for item in outputs:
@@ -165,28 +227,29 @@ class WebBackend:
 
 
 # The backend in use; created on first use.
-_backend = None
+_backend: Backend | None = None
 
 
-def in_pyodide():
+def in_pyodide() -> bool:
     return sys.platform == "emscripten" or "pyodide" in sys.modules
 
 
 # Pick the backend that matches the environment.
-def get_backend():
+def get_backend() -> Backend:
     global _backend
     if _backend is None:
         _backend = WebBackend() if in_pyodide() else PythonBackend()
     return _backend
 
 
-def set_backend(backend):
+def set_backend(backend: Backend) -> None:
     """Replace the ONNX backend (an object with `load(bytes) -> key` and `run(key, feeds) -> list`)."""
     global _backend
     _backend = backend
 
 
-def build_and_load(nodes, initializers, inputs, outputs):
+def build_and_load(nodes: Sequence[_onnx.Node], initializers: Sequence[tuple[str, np.ndarray]],
+                   inputs: Sequence[_onnx.ValueInfo], outputs: Sequence[_onnx.ValueInfo]) -> Session:
     """Serialize the graph to an ONNX model, load it, and return its `Session`."""
     data = _onnx.model(nodes, initializers, inputs, outputs)
     STATS["traces"] += 1
@@ -197,11 +260,11 @@ def build_and_load(nodes, initializers, inputs, outputs):
 
 # A loaded model together with the backend that runs it.
 class Session:
-    def __init__(self, backend, data):
+    def __init__(self, backend: Backend, data: bytes) -> None:
         self.backend = backend
         self.data = data  # ONNX model bytes (kept so they can be exported, e.g. by `jaxort.export`)
         self.key = backend.load(data)
 
-    def run(self, feeds):
+    def run(self, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
         STATS["runs"] += 1
         return self.backend.run(self.key, feeds)

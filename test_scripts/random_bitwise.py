@@ -48,6 +48,6 @@ inference_session = ort.InferenceSession(model.SerializeToString()); input_name 
 all_match = True
 for seed in (0, 1, 42, 2**31 - 1):
     wrapped_key = np.asarray(jax.random.key_data(jax.random.key(seed)))
-    onnx_bits = inference_session.run(None, {input_name: wrapped_key})[0]; expected_bits = np.asarray(reference(wrapped_key)); eager_bits = np.asarray(handmade(wrapped_key))
+    onnx_bits = np.asarray(inference_session.run(None, {input_name: wrapped_key})[0]); expected_bits = np.asarray(reference(wrapped_key)); eager_bits = np.asarray(handmade(wrapped_key))
     all_match &= np.array_equal(onnx_bits, expected_bits) and np.array_equal(eager_bits, expected_bits)
 print("bit-exact vs jax.random (split+fold_in+bits) in jax2onnx/ORT:", all_match)

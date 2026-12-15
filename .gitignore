@@ -227,3 +227,6 @@ node_modules/
 
 # Built wheels (create with `uv build --wheel`)
 *.whl
+
+.DS_Store
+.rtk/

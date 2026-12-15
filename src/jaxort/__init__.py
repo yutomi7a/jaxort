@@ -7,7 +7,10 @@ when called, its computation is recorded as an ONNX graph, and the graph is run 
 For libraries that `import jax` (such as memo-lang), call `jaxort.install()` first so that
 importing `jax` loads jaxort.
 """
+from __future__ import annotations
+
 import sys
+from types import ModuleType
 
 from . import _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
 from ._ad import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
@@ -51,12 +54,23 @@ Array = numpy.ndarray
 _ALIASES = {
     "jax": sys.modules[__name__],
     "jax.numpy": numpy,
+    "jax.numpy.linalg": numpy.linalg,
     "jax.nn": nn,
     "jax.scipy": scipy,
+    "jax.scipy.linalg": scipy.linalg,
     "jax.scipy.special": scipy.special,
     "jax.scipy.stats": scipy.stats,
-    "jax.scipy.stats.norm": scipy.stats.norm,
+    "jax.scipy.stats.bernoulli": scipy.stats.bernoulli,
+    "jax.scipy.stats.beta": scipy.stats.beta,
     "jax.scipy.stats.binom": scipy.stats.binom,
+    "jax.scipy.stats.dirichlet": scipy.stats.dirichlet,
+    "jax.scipy.stats.expon": scipy.stats.expon,
+    "jax.scipy.stats.gamma": scipy.stats.gamma,
+    "jax.scipy.stats.multivariate_normal": scipy.stats.multivariate_normal,
+    "jax.scipy.stats.norm": scipy.stats.norm,
+    "jax.scipy.stats.poisson": scipy.stats.poisson,
+    "jax.scipy.stats.t": scipy.stats.t,
+    "jax.scipy.stats.uniform": scipy.stats.uniform,
     "jax.random": random,
     "jax.lax": lax,
     "jax.tree": tree,
@@ -64,15 +78,15 @@ _ALIASES = {
     "jax.typing": typing,
 }
 # The modules that install() removed, so that uninstall() can put them back.
-_saved = None
+_saved: dict[str, ModuleType] | None = None
 
 
 # memo is removed too: it holds a reference to whichever jax it was imported with.
-def _replaced(name):
+def _replaced(name: str) -> bool:
     return name in ("jax", "memo") or name.startswith(("jax.", "memo."))
 
 
-def install():
+def install() -> None:
     """Make `import jax` load jaxort.
 
     Already imported `jax` and `memo` modules are removed (memo is re-imported on top of jaxort at the next `import memo`).
@@ -86,7 +100,7 @@ def install():
     sys.modules.update(_ALIASES)
 
 
-def uninstall():
+def uninstall() -> None:
     """Restore the state from before `install()`."""
     global _saved
     for module_name in [name for name in sys.modules if _replaced(name)]:
@@ -96,7 +110,7 @@ def uninstall():
     _saved = None
 
 
-async def init_web(ort_url=ORT_URL):
+async def init_web(ort_url: str = ORT_URL) -> None:
     """In the browser, load onnxruntime-web ahead of time (otherwise it is loaded on the first computation)."""
     backend = _runtime.WebBackend(ort_url)
     await backend.init()
