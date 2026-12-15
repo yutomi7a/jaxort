@@ -109,18 +109,28 @@ def test_cholesky(a):
     assert_tree_close(jnp.linalg.cholesky(a, upper=True), real_jnp.linalg.cholesky(a, upper=True), tol=1e-5)
 
 
-# Not positive definite (indefinite, zero, NaN): JAX fills the lower triangle with NaN. Asymmetric input is
+# Not positive definite (indefinite, zero): JAX fills the lower triangle with NaN. Asymmetric input is
 # symmetrized by default; without that only the lower triangle is read. Scaled inputs check the range.
 @pytest.mark.parametrize("a", [
-    np.array([[1.0, 2.0], [2.0, 1.0]]), np.zeros((3, 3)), np.array([[4.0, np.nan], [np.nan, 4.0]]),
+    np.array([[1.0, 2.0], [2.0, 1.0]]), np.zeros((3, 3)),
     np.array([[4.0, 1.0], [-3.0, 5.0]]), np.array([[4.0, np.inf], [1.0, 5.0]]), SPD * 1e-30, SPD * 1e18,
     np.stack([SPD[:2, :2], -SPD[:2, :2]]),
-], ids=["indefinite", "zero", "nan", "asymmetric", "inf_upper", "tiny", "huge", "batch_one_fails"])
+], ids=["indefinite", "zero", "asymmetric", "inf_upper", "tiny", "huge", "batch_one_fails"])
 @pytest.mark.parametrize("symmetrize", [True, False])
 def test_cholesky_edge_cases(a, symmetrize):
     a = np.asarray(a, np.float32)
     expected = real_jnp.linalg.cholesky(a, symmetrize_input=symmetrize)
     assert_tree_close(jaxort.jit(lambda x: jnp.linalg.cholesky(x, symmetrize_input=symmetrize))(a), expected, tol=1e-5)
+
+
+# A NaN entry is not compared against JAX: its result depends on the LAPACK it was built with. JAX 0.12.1 gives
+# [[nan, 0], [nan, nan]] for this input on macOS but [[2, 0], [nan, nan]] on Linux, where potrf does not flag a
+# NaN pivot. jaxort treats NaN like any other failure and fills the whole lower triangle with NaN.
+@pytest.mark.parametrize("symmetrize", [True, False])
+def test_cholesky_nan_input(symmetrize):
+    a = np.array([[4.0, np.nan], [np.nan, 4.0]], np.float32)
+    result = np.asarray(jaxort.jit(lambda x: jnp.linalg.cholesky(x, symmetrize_input=symmetrize))(a))
+    np.testing.assert_array_equal(result, [[np.nan, 0.0], [np.nan, np.nan]])
 
 
 def test_cholesky_under_vmap():
