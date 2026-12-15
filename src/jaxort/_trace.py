@@ -305,9 +305,7 @@ class Traced:
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_traced(self, keys)
         indices = np.arange(self.size).reshape(self.shape)[key]
-        flat = Traced(_graph.op("Reshape", [self.name, _graph.const([0, -1], I64)]), (self.size,), self.dtype).name
-        output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
-        return Traced(output, indices.shape, self.dtype)
+        return _gather_positions(self, indices)
 
     # Python operators. The r-variants cover `constant <op> traced`.
     # `/` always computes in float32.
@@ -361,7 +359,11 @@ def _cast(value: Traced, dtype: np.dtype) -> Traced:
     return Traced(_graph.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)
 
 
+<<<<<<< HEAD
+def _add_leading_axes(value, rank):
+=======
 def _pad(value: Traced, rank: int) -> Traced:
+>>>>>>> refs/remotes/origin/main
     """Insert logical axes at the front (after the batch axis) to reach `rank`."""
     num_new_axes = rank - value.ndim
     if num_new_axes <= 0:
@@ -372,7 +374,8 @@ def _pad(value: Traced, rank: int) -> Traced:
 
 
 # Promotion order for mixed-dtype operations: the operand with the higher rank wins, as in JAX with
-# x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally (FMA in random).
+# x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally
+# (FMA in random and float32 sums).
 _DTYPE_RANK = {BOOL: 0, U32: 1, I32: 2, I64: 3, F32: 4, np.dtype("float64"): 5}
 _KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}
 
@@ -397,6 +400,14 @@ def _promote(lhs: ArrayLike, rhs: ArrayLike) -> np.dtype:
     return builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
 
 
+# Name of an operand of an elementwise op: traced values are cast and padded to the output rank so that
+# ONNX broadcasting lines up behind the batch axis; constants are stored in the model and broadcast from the right.
+def _as_input(operand, dtype, rank):
+    if isinstance(operand, Traced):
+        return _add_leading_axes(_cast(operand, dtype), rank).name
+    return _graph.const(np.asarray(operand), dtype)
+
+
 # Record an elementwise binary op with broadcasting and dtype promotion.
 # force: compute in this dtype regardless of the operands (e.g. float32 for division).
 # output_dtype: dtype of the result if it differs from the compute dtype (bool for comparisons).
@@ -414,6 +425,9 @@ def _binary(op_type: str, lhs: ArrayLike, rhs: ArrayLike, force: np.dtype | None
     lhs_shape = lhs.shape if isinstance(lhs, Traced) else np.shape(lhs)
     rhs_shape = rhs.shape if isinstance(rhs, Traced) else np.shape(rhs)
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
+<<<<<<< HEAD
+    lhs_name, rhs_name = _as_input(lhs, dtype, len(shape)), _as_input(rhs, dtype, len(shape))
+=======
 
     # Traced operands are cast and padded to the output rank so that ONNX broadcasting lines up
     # behind the batch axis; constants are stored in the model and broadcast from the right.
@@ -423,23 +437,21 @@ def _binary(op_type: str, lhs: ArrayLike, rhs: ArrayLike, force: np.dtype | None
         return _graph.const(np.asarray(operand), dtype)
 
     lhs_name, rhs_name = as_input(lhs), as_input(rhs)
+>>>>>>> refs/remotes/origin/main
     output = Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
     return output if output_dtype else _cast(output, result_dtype)
 
 
 def _bitwise(kind: str, lhs: ArrayLike, rhs: ArrayLike) -> Traced:
     """& | ^. Logical ops for booleans, bitwise ops for integers (same as JAX)."""
-    lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
-    rhs_dtype = rhs.dtype if isinstance(rhs, Traced) else _canonical_dtype(np.asarray(rhs).dtype)
-    if lhs_dtype == BOOL and rhs_dtype == BOOL:
+    if _dtype_of(lhs) == BOOL and _dtype_of(rhs) == BOOL:
         return _binary(kind, lhs, rhs, force=BOOL)
     return _binary("Bitwise" + kind, lhs, rhs)
 
 
 def _shift(lhs: ArrayLike, rhs: ArrayLike, direction: str) -> Traced:
     """<< and >>. ONNX BitShift only supports unsigned integers, so these work only on uint32 (PRNG keys)."""
-    lhs_dtype = lhs.dtype if isinstance(lhs, Traced) else _canonical_dtype(np.asarray(lhs).dtype)
-    if lhs_dtype != U32:
+    if _dtype_of(lhs) != U32:
         raise NotImplementedError("<< and >> on traced values only support uint32")
     return _binary("BitShift", lhs, rhs, force=U32, direction=direction)
 
@@ -624,7 +636,18 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
 
+<<<<<<< HEAD
+def _gather_positions(value, indices):
+    """Elements of a traced value at constant flat (row-major) positions, in the shape of `indices`."""
+    flat = Traced(_graph.op("Reshape", [value.name, _graph.const([0, -1], I64)]), (value.size,), value.dtype).name
+    output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
+    return Traced(output, indices.shape, value.dtype)
+
+
+def _gather_const(table, key):
+=======
 def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
+>>>>>>> refs/remotes/origin/main
     """table[key] where some key entries are traced integer arrays (memo's array lookups)."""
     table = np.asarray(table)
     num_indexed = len(key)
@@ -741,7 +764,7 @@ def broadcast_to(x: ArrayLike, shape: Sequence[int]) -> Array:
     shape = tuple(int(size) for size in shape)
     if not isinstance(x, Traced):
         return _as_constant(np.broadcast_to(x, shape))
-    padded = _pad(x, len(shape))
+    padded = _add_leading_axes(x, len(shape))
     output = _graph.op("Expand", [padded.name, _graph.const([1] + list(shape), I64)])
     return Traced(output, shape, x.dtype)
 
@@ -826,8 +849,7 @@ def stack(xs: Sequence[ArrayLike], axis: int = 0) -> Array:
     if batch_ref is None:
         return _as_constant(np.stack([np.asarray(item) for item in xs], axis))
     xs = broadcast_arrays(*xs)
-    dtype = builtins.max((item.dtype if isinstance(item, Traced) else _canonical_dtype(np.asarray(item).dtype) for item in xs),
-                       key=lambda candidate: _DTYPE_RANK[candidate])
+    dtype = builtins.max((_dtype_of(item) for item in xs), key=lambda candidate: _DTYPE_RANK[candidate])
     xs = [_cast(item if isinstance(item, Traced) else _batch_const(item, batch_ref), dtype) for item in xs]
     new_ndim = xs[0].ndim + 1
     dim = axis % new_ndim
@@ -851,6 +873,11 @@ def where(c: ArrayLike, a: ArrayLike, b: ArrayLike) -> Array:
     b_shape = b.shape if isinstance(b, Traced) else np.shape(b)
     shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
 
+<<<<<<< HEAD
+    select_dtype = {BOOL: I32, U32: I64}.get(dtype, dtype)  # onnxruntime has no Where kernel for bool or uint32
+    output = _graph.op("Where", [_as_input(c, BOOL, len(shape)), _as_input(a, select_dtype, len(shape)), _as_input(b, select_dtype, len(shape))])
+    return _cast(Traced(output, shape, select_dtype), dtype)
+=======
     def as_input(operand: ArrayLike, dtype: np.dtype) -> str:
         if isinstance(operand, Traced):
             return _pad(_cast(operand, dtype), len(shape)).name
@@ -908,6 +935,7 @@ def _may_be_negative_zero(operand: ArrayLike) -> bool:
         return True
     values = np.asarray(operand)
     return values.dtype.kind == "f" and bool(np.any((values == 0) & np.signbit(values)))
+>>>>>>> refs/remotes/origin/main
 
 
 # Replace NaN, then +inf, then -inf, one Where at a time. Integers cannot hold them.
@@ -1136,8 +1164,7 @@ def concatenate(xs: Sequence[ArrayLike], axis: int = 0) -> Array:
     batch_ref = _first_traced(*xs)
     if batch_ref is None:
         return _as_constant(np.concatenate([np.asarray(item) for item in xs], axis))
-    dtype = builtins.max((item.dtype if isinstance(item, Traced) else _canonical_dtype(np.asarray(item).dtype) for item in xs),
-                      key=lambda candidate: _DTYPE_RANK[candidate])
+    dtype = builtins.max((_dtype_of(item) for item in xs), key=lambda candidate: _DTYPE_RANK[candidate])
     xs = [_cast(item if isinstance(item, Traced) else _batch_const(item, batch_ref), dtype) for item in xs]
     dim = axis % xs[0].ndim
     shape = list(xs[0].shape)
@@ -1318,8 +1345,7 @@ def diagonal(x: ArrayLike, offset: int = 0, axis1: int = 0, axis2: int = 1) -> A
         return _as_constant(np.diagonal(x, offset, axis1, axis2))
     # Take the diagonal of the flat positions with NumPy, then Gather them from the flat value.
     indices = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)
-    flat_name = Traced(_graph.op("Reshape", [x.name, _graph.const([0, -1], I64)]), (x.size,), x.dtype).name
-    return Traced(_graph.op("Gather", [flat_name, _graph.const(indices, I64)], axis=1), indices.shape, x.dtype)
+    return _gather_positions(x, indices)
 
 
 # Shape queries work on traced values too, because shapes are static.
@@ -1759,10 +1785,6 @@ def _numpy_fallback(name: str) -> Any:
 
 # ---------------------------------------------------------------- jax stand-in
 
-class Batched(np.ndarray):
-    """A 1-D array of parameter values being vmapped over (outside of tracing)."""
-
-
 # Description of an argument (shape and dtype only), as in jax.ShapeDtypeStruct.
 class ShapeDtypeStruct:
     def __init__(self, shape: Iterable[int], dtype: DTypeLike) -> None:
@@ -1789,12 +1811,16 @@ def eval_shape(f: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         _graph = saved_graph
 
 
+<<<<<<< HEAD
+def _run_graph(graph, inputs, output_values, feeds):
+=======
 def _flatten(tree: Any) -> list[Any]:
     return tree_flatten(tree)[0]
 
 
 def _run_graph(graph: Graph, inputs: Sequence[tuple[str, np.dtype, list[int]]], output_values: Sequence[Any],
                feeds: Mapping[str, np.ndarray] | None) -> tuple[_runtime.Session | None, list[ConstArray | None]]:
+>>>>>>> refs/remotes/origin/main
     """Build an ONNX model from `graph` and load it. inputs: [(name, dtype, shape without the batch axis)]."""
     # Each output is either a graph output or a constant (independent of the arguments), which
     # is returned without running the model.
