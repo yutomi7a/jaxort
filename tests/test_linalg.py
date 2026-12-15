@@ -115,7 +115,10 @@ def test_cholesky(a):
     np.array([[1.0, 2.0], [2.0, 1.0]]), np.zeros((3, 3)), np.array([[4.0, np.nan], [np.nan, 4.0]]),
     np.array([[4.0, 1.0], [-3.0, 5.0]]), np.array([[4.0, np.inf], [1.0, 5.0]]), SPD * 1e-30, SPD * 1e18,
     np.stack([SPD[:2, :2], -SPD[:2, :2]]),
-], ids=["indefinite", "zero", "nan", "asymmetric", "inf_upper", "tiny", "huge", "batch_one_fails"])
+    # A NaN pivot is not a failure: what was computed before it is kept.
+    np.array([[4.0, 0.0], [0.0, np.nan]]), np.array([[4.0, 0.0, 0.0], [np.nan, 4.0, 0.0], [0.0, 0.0, 4.0]]),
+], ids=["indefinite", "zero", "nan", "asymmetric", "inf_upper", "tiny", "huge", "batch_one_fails", "nan_last_pivot",
+        "nan_below_diagonal"])
 @pytest.mark.parametrize("symmetrize", [True, False])
 def test_cholesky_edge_cases(a, symmetrize):
     a = np.asarray(a, np.float32)

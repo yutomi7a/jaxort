@@ -105,8 +105,8 @@ def _cholesky_value(a: Traced) -> Array:
     """Lower Cholesky factor of `a` (..., n, n), reading only its lower triangle.
 
     Left-looking, one column per Loop iteration: column j is a[:, j] minus the products of the columns
-    before it, divided by its diagonal element. As with LAPACK (and so JAX), a pivot that is not positive
-    makes the whole lower triangle NaN.
+    before it, divided by its diagonal element. As with LAPACK (and so JAX), a pivot <= 0 makes the whole
+    lower triangle NaN. A NaN pivot is not reported as a failure: it only propagates through the arithmetic.
     """
     size = a.shape[-1]
     if size == 0:
@@ -114,18 +114,21 @@ def _cholesky_value(a: Traced) -> Array:
     positions = np.arange(size, dtype=np.int32)
 
     def body(column_index: Traced, carries: list[Traced]) -> tuple[list[Array], list[Array]]:
-        (factor,) = carries
+        factor, failed_so_far = carries
         row = _pick(factor, column_index, -2)  # row j of the factor: zero from column j on
         products = core.squeeze(core._batched_matmul(factor, core.expand_dims(row, -1)), -1)
         remainder = _pick(a, column_index, -1) - products
-        pivot = core.sqrt(core.expand_dims(_pick(remainder, column_index, -1), -1))
+        radicand = core.expand_dims(_pick(remainder, column_index, -1), -1)
+        pivot = core.sqrt(radicand)
         on_diagonal = core.equal(positions, column_index)
         column = _select(core.greater(positions, column_index), remainder / pivot, _select(on_diagonal, pivot, 0.0))
-        return [_select(on_diagonal, core.expand_dims(column, -1), factor)], []
+        # NaN <= 0 is False: as in LAPACK's optimized potrf, a NaN pivot is not a failure and only propagates.
+        return [_select(on_diagonal, core.expand_dims(column, -1), factor), _select(radicand <= 0, 1.0, failed_so_far)], []
 
     zeros = core._batch_const(np.zeros(a.shape, np.float32), a)
-    (factor,), _ = core._loop(size, [zeros], body)
-    succeeded = core.all(core.diagonal(factor, 0, -2, -1) > 0, axis=-1)
+    no_failure = core._batch_const(np.zeros(a.shape[:-2] + (1,), np.float32), a)
+    (factor, failures), _ = core._loop(size, [zeros, no_failure], body)
+    succeeded = core.squeeze(failures, -1) == 0
     failed = np.where(np.tril(np.ones((size, size), bool)), np.float32(np.nan), np.float32(0.0))
     return _select(core.expand_dims(succeeded, (-1, -2)), factor, failed)
 
