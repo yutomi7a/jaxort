@@ -443,7 +443,10 @@ def norm(x: ArrayLike, ord: float | str | None = None, axis: Axis = None, keepdi
     """Vector or matrix norm, with JAX's rules for `ord` and `axis` (ord 2, -2 and 'nuc' of matrices are not supported)."""
     if not isinstance(x, Traced):
         # NumPy's stubs only take tuples as axes and numbers as ord, but it accepts what jnp does.
-        return core._as_constant(np.linalg.norm(np.asarray(x, np.float32), cast(Any, ord), cast(Any, axis), keepdims))
+        # Overflow to inf is the float32 result JAX gives too, so NumPy's warning would only be noise.
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            return core._as_constant(
+                np.linalg.norm(np.asarray(x, np.float32), cast(Any, ord), cast(Any, axis), keepdims))
     x = _inexact(x)
     if axis is None:
         if ord is None:
