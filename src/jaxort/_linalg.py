@@ -45,7 +45,7 @@ def _select(condition: ArrayLike, on_true: ArrayLike, on_false: ArrayLike) -> Ar
 
     def as_input(operand: ArrayLike, dtype: np.dtype) -> str:
         if isinstance(operand, Traced):
-            return core._pad(core._cast(operand, dtype), len(shape)).name
+            return core._add_leading_axes(core._cast(operand, dtype), len(shape)).name
         return graph.const(np.asarray(operand), dtype)
 
     output = graph.op("Where", [as_input(condition, BOOL), as_input(on_true, F32), as_input(on_false, F32)])

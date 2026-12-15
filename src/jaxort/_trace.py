@@ -359,11 +359,7 @@ def _cast(value: Traced, dtype: np.dtype) -> Traced:
     return Traced(_graph.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)
 
 
-<<<<<<< HEAD
-def _add_leading_axes(value, rank):
-=======
-def _pad(value: Traced, rank: int) -> Traced:
->>>>>>> refs/remotes/origin/main
+def _add_leading_axes(value: Traced, rank: int) -> Traced:
     """Insert logical axes at the front (after the batch axis) to reach `rank`."""
     num_new_axes = rank - value.ndim
     if num_new_axes <= 0:
@@ -402,7 +398,7 @@ def _promote(lhs: ArrayLike, rhs: ArrayLike) -> np.dtype:
 
 # Name of an operand of an elementwise op: traced values are cast and padded to the output rank so that
 # ONNX broadcasting lines up behind the batch axis; constants are stored in the model and broadcast from the right.
-def _as_input(operand, dtype, rank):
+def _as_input(operand: ArrayLike, dtype: np.dtype, rank: int) -> str:
     if isinstance(operand, Traced):
         return _add_leading_axes(_cast(operand, dtype), rank).name
     return _graph.const(np.asarray(operand), dtype)
@@ -425,19 +421,7 @@ def _binary(op_type: str, lhs: ArrayLike, rhs: ArrayLike, force: np.dtype | None
     lhs_shape = lhs.shape if isinstance(lhs, Traced) else np.shape(lhs)
     rhs_shape = rhs.shape if isinstance(rhs, Traced) else np.shape(rhs)
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)
-<<<<<<< HEAD
     lhs_name, rhs_name = _as_input(lhs, dtype, len(shape)), _as_input(rhs, dtype, len(shape))
-=======
-
-    # Traced operands are cast and padded to the output rank so that ONNX broadcasting lines up
-    # behind the batch axis; constants are stored in the model and broadcast from the right.
-    def as_input(operand: ArrayLike) -> str:
-        if isinstance(operand, Traced):
-            return _pad(_cast(operand, dtype), len(shape)).name
-        return _graph.const(np.asarray(operand), dtype)
-
-    lhs_name, rhs_name = as_input(lhs), as_input(rhs)
->>>>>>> refs/remotes/origin/main
     output = Traced(_graph.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
     return output if output_dtype else _cast(output, result_dtype)
 
@@ -636,18 +620,14 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
 
-<<<<<<< HEAD
-def _gather_positions(value, indices):
+def _gather_positions(value: Traced, indices: np.ndarray) -> Traced:
     """Elements of a traced value at constant flat (row-major) positions, in the shape of `indices`."""
     flat = Traced(_graph.op("Reshape", [value.name, _graph.const([0, -1], I64)]), (value.size,), value.dtype).name
     output = _graph.op("Gather", [flat, _graph.const(indices, I64)], axis=1)
     return Traced(output, indices.shape, value.dtype)
 
 
-def _gather_const(table, key):
-=======
 def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
->>>>>>> refs/remotes/origin/main
     """table[key] where some key entries are traced integer arrays (memo's array lookups)."""
     table = np.asarray(table)
     num_indexed = len(key)
@@ -873,16 +853,6 @@ def where(c: ArrayLike, a: ArrayLike, b: ArrayLike) -> Array:
     b_shape = b.shape if isinstance(b, Traced) else np.shape(b)
     shape = np.broadcast_shapes(c_shape, a_shape, b_shape)
 
-<<<<<<< HEAD
-    select_dtype = {BOOL: I32, U32: I64}.get(dtype, dtype)  # onnxruntime has no Where kernel for bool or uint32
-    output = _graph.op("Where", [_as_input(c, BOOL, len(shape)), _as_input(a, select_dtype, len(shape)), _as_input(b, select_dtype, len(shape))])
-    return _cast(Traced(output, shape, select_dtype), dtype)
-=======
-    def as_input(operand: ArrayLike, dtype: np.dtype) -> str:
-        if isinstance(operand, Traced):
-            return _pad(_cast(operand, dtype), len(shape)).name
-        return _graph.const(np.asarray(operand), dtype)
-
     select_dtype = {BOOL: I32, U32: I64}.get(dtype, dtype)  # onnxruntime has no Where kernel for bool or uint32
     # onnxruntime (CPU and web) fills the unpicked places of each operand with 0 and merges with
     # x != 0 ? x : y, so -0.0 picked from the first operand (X) becomes +0.0. The second operand (Y) is
@@ -892,12 +862,12 @@ def where(c: ArrayLike, a: ArrayLike, b: ArrayLike) -> Array:
     if keep_negative_zero and c_shape != shape:
         # A condition of the full output shape makes both selections full vectors.
         c = broadcast_to(_cast(c, BOOL), shape) if isinstance(c, Traced) else np.broadcast_to(np.asarray(c, bool), shape)
-    condition = as_input(c, BOOL)
+    condition = _as_input(c, BOOL, len(shape))
     if not keep_negative_zero or not _may_be_negative_zero(a):
-        output = _graph.op("Where", [condition, as_input(a, select_dtype), as_input(b, select_dtype)])
+        output = _graph.op("Where", [condition, _as_input(a, select_dtype, len(shape)), _as_input(b, select_dtype, len(shape))])
         return _cast(Traced(output, shape, select_dtype), dtype)
     if isinstance(c, Traced):
-        traced_condition = _pad(_cast(c, BOOL), len(shape))
+        traced_condition = _add_leading_axes(_cast(c, BOOL), len(shape))
         inverted = _graph.op("Xor", [traced_condition.name, _graph.const(np.bool_(True))])
         _graph.value_specs.setdefault(inverted, (traced_condition.shape, BOOL))
     else:
@@ -905,12 +875,12 @@ def where(c: ArrayLike, a: ArrayLike, b: ArrayLike) -> Array:
     # Xor rather than Not: onnxruntime's NotWhereFusion turns Where(Not(c), b, a) back into Where(c, a, b).
     if not _may_be_negative_zero(b):
         # Swap the operands so that the one that may be -0.0 is in the exact Y slot.
-        return Traced(_graph.op("Where", [inverted, as_input(b, dtype), as_input(a, dtype)]), shape, dtype)
+        return Traced(_graph.op("Where", [inverted, _as_input(b, dtype, len(shape)), _as_input(a, dtype, len(shape))]), shape, dtype)
     # Both may be -0.0. picked = Where(c, a, b) is wrong only for -0.0 from a, swapped = Where(!c, b, a) only
     # for -0.0 from b, so where picked is 0 the right sign is the sign of picked * swapped. The final Where
     # only puts nonzero values in X. The value is built from stop_gradient copies and the gradient is the
     # usual one of where (picked * swapped would give 0 at zeros).
-    a_value, b_value = as_input(_stop_gradient(a), dtype), as_input(_stop_gradient(b), dtype)
+    a_value, b_value = _as_input(_stop_gradient(a), dtype, len(shape)), _as_input(_stop_gradient(b), dtype, len(shape))
     picked = _graph.op("Where", [condition, a_value, b_value])
     swapped = _graph.op("Where", [inverted, b_value, a_value])
     is_zero = _graph.op("Equal", [picked, _graph.const(np.float32(0.0))])
@@ -935,7 +905,6 @@ def _may_be_negative_zero(operand: ArrayLike) -> bool:
         return True
     values = np.asarray(operand)
     return values.dtype.kind == "f" and bool(np.any((values == 0) & np.signbit(values)))
->>>>>>> refs/remotes/origin/main
 
 
 # Replace NaN, then +inf, then -inf, one Where at a time. Integers cannot hold them.
@@ -1216,7 +1185,7 @@ def _batched_matmul(a: ArrayLike, b: ArrayLike) -> Array:
     # Traced operands are padded to the output rank so that ONNX broadcasting lines up behind the batch axis.
     def as_input(operand: ArrayLike) -> str:
         if isinstance(operand, Traced):
-            return _pad(_cast(operand, F32), len(output_shape)).name
+            return _add_leading_axes(_cast(operand, F32), len(output_shape)).name
         return _graph.const(np.asarray(operand), F32)
 
     return Traced(_graph.op("MatMul", [as_input(a), as_input(b)]), output_shape, F32)
@@ -1811,16 +1780,8 @@ def eval_shape(f: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         _graph = saved_graph
 
 
-<<<<<<< HEAD
-def _run_graph(graph, inputs, output_values, feeds):
-=======
-def _flatten(tree: Any) -> list[Any]:
-    return tree_flatten(tree)[0]
-
-
 def _run_graph(graph: Graph, inputs: Sequence[tuple[str, np.dtype, list[int]]], output_values: Sequence[Any],
                feeds: Mapping[str, np.ndarray] | None) -> tuple[_runtime.Session | None, list[ConstArray | None]]:
->>>>>>> refs/remotes/origin/main
     """Build an ONNX model from `graph` and load it. inputs: [(name, dtype, shape without the batch axis)]."""
     # Each output is either a graph output or a constant (independent of the arguments), which
     # is returned without running the model.
