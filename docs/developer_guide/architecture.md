@@ -1,0 +1,65 @@
+# Architecture
+
+jaxort is about 6,000 lines of Python with NumPy as its only hard dependency.
+
+## Pipeline
+
+```text
+Python function
+   │  jit: run it once on placeholder values
+   ▼
+Graph of ONNX nodes          _trace/   (grad appends the backward pass: _ad.py)
+   │  serialize
+   ▼
+ONNX model bytes             _onnx.py
+   │  load once per distinct model
+   ▼
+onnxruntime / onnxruntime-web session      _runtime.py
+```
+
+1. `jit` traces a function once per combination of argument types.
+2. Values that depend on the arguments (`Traced`) are recorded as ONNX nodes. Values that do not (`ConstArray`) are
+   computed immediately with NumPy.
+3. Every recorded value has a leading batch axis `B`. A single call uses `B=1`; `vmap` folds the mapped axis into `B`
+   and runs once.
+4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18), because Pyodide has no `onnx` package.
+5. The model runs on onnxruntime, or on onnxruntime-web through Pyodide's `run_sync`. Sessions are cached by the bytes
+   of the model.
+
+## Module map
+
+| Module | Contents |
+|---|---|
+| `_trace/_types.py` | type aliases, dtype rules |
+| `_trace/_graph.py` | the graph being recorded |
+| `_trace/_array.py` | the two array types, `Traced` and `ConstArray` |
+| `_trace/_primitives.py` | casts, broadcasting operators, `_with_vjp` |
+| `_trace/_transforms.py` | `jit`, `vmap`, `eval_shape` |
+| `_trace/_control.py` | the ONNX `Loop` |
+| `_trace/_shaping.py`, `_select.py`, `_elementwise.py`, `_arithmetic.py`, `_reductions.py`, `_products.py`, `_indexing.py` | the `jnp` functions |
+| `_trace/_special.py` | functions behind `jax.nn` and `jax.scipy.special` |
+| `_trace/_namespace.py` | names taken from NumPy |
+| `_ad.py` | reverse-mode differentiation over the recorded graph |
+| `_linalg.py` | factorizations as ONNX Loops, each with its own gradient rule |
+| `_onnx.py` | ONNX protobuf writer |
+| `_runtime.py` | backends, session cache, `STATS` |
+| `_tree.py` | pytrees |
+| `numpy.py`, `lax.py`, `random.py`, `nn.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
+
+## Differentiation
+
+`grad` records the function, then walks the recorded nodes backwards, appending the nodes of the gradient rule of each
+ONNX operator. The result is an ordinary graph, so differentiating it again gives second derivatives.
+
+- A `Loop` from `scan` or `fori_loop` is differentiated by recomputing the carry of every iteration and running a
+  second loop in reverse.
+- Where the graph of an operation would be a poor or impossible thing to differentiate (the factorizations),
+  `_with_vjp` attaches an explicit rule to it.
+
+## Design choices with visible effects
+
+- **Traced branches are selects.** `cond` and `switch` on a traced predicate record every branch.
+- **Constants are computed early.** Anything independent of the arguments never enters the model. Constant outputs are
+  kept in Python and merged with the model's outputs.
+- **`where` keeps `-0.0`.** onnxruntime's `Where` does not, so it takes a few extra nodes.
+- **Integer powers are multiplications**, which matches JAX bit for bit.

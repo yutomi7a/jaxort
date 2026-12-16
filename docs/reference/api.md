@@ -1,0 +1,69 @@
+# API reference
+
+Functions that exist in JAX link to JAX's documentation, which describes their meaning. This page lists what jaxort
+accepts. [API coverage](coverage.md) lists every name.
+
+## Transformations
+
+| Signature | Notes |
+|---|---|
+| [`jit(f, *, static_argnums=(), static_argnames=())`](https://docs.jax.dev/en/latest/_autosummary/jax.jit.html) | Also usable as a decorator. `static_argnames` and other keywords are ignored. The result has [`export_onnx`](#export_onnxargs). |
+| [`vmap(f, in_axes=0, out_axes=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.vmap.html) | `in_axes`: 0 or `None`, or one per argument. `out_axes`: 0. |
+| [`grad(fun, argnums=0, has_aux=False)`](https://docs.jax.dev/en/latest/_autosummary/jax.grad.html) | `holomorphic`, `allow_int` and `reduce_axes` are accepted and ignored. |
+| [`value_and_grad(fun, argnums=0, has_aux=False)`](https://docs.jax.dev/en/latest/_autosummary/jax.value_and_grad.html) | As `grad`. |
+| [`jacrev(fun, argnums=0, has_aux=False)`](https://docs.jax.dev/en/latest/_autosummary/jax.jacrev.html) | `jacobian` and `jacfwd` are the same function. |
+| [`hessian(fun, argnums=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.hessian.html) | `has_aux` is ignored: every output is differentiated. |
+| [`eval_shape(f, *args)`](https://docs.jax.dev/en/latest/_autosummary/jax.eval_shape.html) | Describe inputs with `ShapeDtypeStruct(shape, dtype)`. |
+| [`stop_gradient(x)`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.stop_gradient.html) | Also as `lax.stop_gradient`. |
+
+## Modules
+
+| Module | Stands in for | Guide |
+|---|---|---|
+| `jaxort.numpy` | [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) | [Arrays](../user_guide/arrays.md) |
+| `jaxort.numpy.linalg` | `jax.numpy.linalg` | [Linear algebra](../user_guide/linalg_and_stats.md) |
+| `jaxort.lax` | [`jax.lax`](https://docs.jax.dev/en/latest/jax.lax.html) | [Control flow](../user_guide/control_flow.md) |
+| `jaxort.random` | [`jax.random`](https://docs.jax.dev/en/latest/jax.random.html) | [Random numbers](../user_guide/random.md) |
+| `jaxort.nn` | [`jax.nn`](https://docs.jax.dev/en/latest/jax.nn.html) | [Special functions](../user_guide/linalg_and_stats.md#jaxscipyspecial-and-jaxnn) |
+| `jaxort.scipy.linalg`, `.special`, `.stats` | [`jax.scipy`](https://docs.jax.dev/en/latest/jax.scipy.html) | [Linear algebra and statistics](../user_guide/linalg_and_stats.md) |
+| `jaxort.tree`, `jaxort.tree_util` | [`jax.tree`](https://docs.jax.dev/en/latest/jax.tree.html), `jax.tree_util` | [Pytrees](../user_guide/transformations.md#pytrees) |
+| `jaxort.typing` | [`jax.typing`](https://docs.jax.dev/en/latest/jax.typing.html) | `ArrayLike`, `DTypeLike` |
+
+### `jax.lax` operators
+
+Besides control flow (`scan`, `fori_loop`, `while_loop`, `map`, `cond`, `switch`, `select`), `lax` has the elementwise
+operators (`add`, `mul`, `exp`, `eq`, `shift_left`, ...), `div` and `rem` (which truncate toward zero), `clamp`,
+`integer_pow`, `rsqrt`, `cumsum`, `dot`, `reduce_sum`, `reduce_max`, `reduce_min`, shape operations (`reshape`,
+`transpose`, `broadcast`, `expand_dims`, `squeeze`, `concatenate`) and `convert_element_type`.
+
+`lax.full`, `lax.full_like` and `lax.iota` build constants: their fill value and sizes cannot be traced.
+
+## jaxort only
+
+These have no counterpart in JAX.
+
+### `install()`
+
+Makes `import jax`, `import jax.numpy` and the other module names above load jaxort. Removes already-imported `jax`
+and `memo` modules.
+
+### `uninstall()`
+
+Restores the modules as they were before `install()`.
+
+### `await init_web(ort_url=ORT_URL)`
+
+Pyodide only. Loads onnxruntime-web ahead of the first computation.
+
+### `export_onnx(*args)`
+
+Method of a jitted function. Returns the ONNX model for this argument signature as `bytes`, or `None`. See
+[ONNX export](../user_guide/onnx_and_runtime.md#exporting-a-model).
+
+### `get_backend()`, `set_backend(backend)`
+
+The object that loads and runs models. See [Backends](../user_guide/onnx_and_runtime.md#backends).
+
+### `STATS`, `ORT_URL`, `ORT_VERSION`
+
+Counters of traces, nodes, bytes, sessions and runs; the default location and release of onnxruntime-web.

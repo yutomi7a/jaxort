@@ -1,0 +1,80 @@
+# Differences from JAX
+
+This page plays the role of JAX's "sharp bits" for code that moves from JAX to jaxort. Compared with JAX 0.12.1.
+
+## Silent differences
+
+These run without an error but do not do what JAX does. Check for them first.
+
+| Code | JAX | jaxort | Write instead |
+|---|---|---|---|
+| boolean mask on a traced value, `x[x > 0]` | raises | **wrong array** | `jnp.where(x > 0, x, 0)` |
+| gradient through a traced `lax.cond` / `switch` whose untaken branch has an infinite derivative | finite | **NaN** | [mask the branch input](control_flow.md#gradients-through-a-traced-cond-or-switch) |
+| `static_argnames=` with the argument passed positionally | static | traced | `static_argnums=` |
+| `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
+| jitted function called with keyword arguments | compiled | runs uncompiled on NumPy | pass positionally |
+| assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |
+
+## Arrays and indexing
+
+| | jaxort |
+|---|---|
+| array type | `numpy.ndarray` subclass outside transformations |
+| methods of traced values | [a subset](arrays.md#methods-of-traced-arrays); use the `jnp` function |
+| most `jnp` functions | [constants only](../reference/coverage.md#jaxnumpy) |
+| `.at[...]` | only `set`, only on constants, out of bounds raises |
+| traced index with a slice, `x[:, i]` | not supported |
+| traced index out of bounds | onnxruntime error (JAX clamps) |
+| `jnp.dot` on traced values | 1-D and 2-D only (use `@` for stacks of matrices) |
+| 64-bit types | none; no x64 mode |
+
+## Transformations
+
+| | jaxort |
+|---|---|
+| `vmap` | `in_axes` 0 or `None`, `out_axes` 0 |
+| Python `if` on a differentiated value | not allowed, even without `jit` |
+| `jacfwd` | computed in reverse mode |
+| `jax.vjp`, `jax.jvp`, `linearize` | not available |
+| `custom_vjp`, `custom_jvp` | not available |
+| `checkpoint` / `remat`, `pure_callback`, `debug`, `make_jaxpr`, `config` | not available |
+| custom pytree node registration | not available |
+| `block_until_ready` | not available (calls are synchronous) |
+| devices, sharding, `pmap` | not available |
+
+`cond` and `switch` with a traced predicate compute every branch, so put no work in a branch that you rely on being
+skipped.
+
+## Random numbers
+
+Keys are plain `uint32` arrays, only threefry2x32 is available, and some distributions are missing: see
+[Random numbers](random.md).
+
+## Numerical agreement
+
+The tests compare jaxort with real JAX, bit for bit where possible.
+
+- **Bit for bit**: the integer random functions and `uniform` on `[0, 1)`; float powers with a known integer exponent
+  (`x ** 2`, `jnp.power(x, 3)`) in value, gradient and second derivative; `where`, including `-0.0`.
+- **Within rounding**: `normal` and the other continuous distributions, to about 2e-5.
+- **XLA fusions**: XLA sometimes fuses `a * b + c` into one multiply-add, depending on the CPU and on how the
+  expression is compiled. jaxort cannot follow that, so such results can differ by a few ulp, and iterative
+  computations accumulate it (an HMC chain differs by about 3e-5).
+- **Subnormal numbers**: XLA on CPU flushes them to zero; onnxruntime keeps them.
+
+## Constant-only functions follow NumPy
+
+A `jnp` name that jaxort does not implement is NumPy's function. On constants it follows NumPy, which can differ from
+JAX, for example in out-of-bounds behavior. Array results are narrowed to 32-bit dtypes.
+
+## Error messages
+
+| Message | Meaning |
+|---|---|
+| `jnp.NAME on a traced value is not supported yet` | NumPy fallback reached inside a transformation |
+| `traced value used in Python control flow` | `if`, `while`, `bool()` on a traced value: use `lax` control flow or `static_argnums` |
+| `mixing slices and traced indices` | `x[:, i]` with traced `i`: transpose, then index the leading axis |
+| `'Traced' object has no attribute 'NAME'` | use `jnp.NAME(x)` |
+
+JAX's [error reference](https://docs.jax.dev/en/latest/101/errors.html) explains the tracing concepts; the messages
+themselves differ.

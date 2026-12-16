@@ -25,6 +25,13 @@ L0()                      # recorded as ONNX and computed with onnxruntime
 
 Without `install()`, write `import jaxort as jax` and `import jaxort.numpy as jnp`.
 
+## Documentation
+
+The manuals are in [`docs/`](docs/index.md): a [user guide](docs/user_guide/getting_started.md) that follows JAX's own
+documentation, the [differences from JAX](docs/user_guide/differences_from_jax.md), an
+[API reference](docs/reference/api.md) with the [coverage of JAX's API](docs/reference/coverage.md), and a
+[developer guide](docs/developer_guide/architecture.md). `uv run --extra docs mkdocs serve` builds them as a site.
+
 ## Installation
 
 From a checkout of this repository:
