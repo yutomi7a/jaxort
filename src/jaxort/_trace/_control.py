@@ -97,7 +97,7 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
         reordered = Traced(_graph.current.op("Transpose", [result_name], perm=perm), (cast("int", n_iter),) + step_output.shape, step_output.dtype)
         _graph.current.stacked[reordered.name] = result_name
         stacked.append(reordered)
-    # reverse-mode differentiation (_ad._loop_vjp) re-records and uses the body
+    # reverse-mode differentiation (_ad._loops._loop_vjp) re-records and uses the body
     _graph.current.loops[results[0]] = {"n": n_iter, "body": body, "carries": list(carries), "while": while_cond is not None,
                         "inputs": [carry.name for carry in body_carries] + [iter_name, cond_name],
                         "ys": [(step_output.shape, step_output.dtype) for step_output in step_outputs]}

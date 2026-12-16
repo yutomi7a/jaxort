@@ -8,7 +8,7 @@ jaxort is about 6,000 lines of Python with NumPy as its only hard dependency.
 Python function
    │  jit: run it once on placeholder values
    ▼
-Graph of ONNX nodes          _trace/   (grad appends the backward pass: _ad.py)
+Graph of ONNX nodes          _trace/   (grad appends the backward pass: _ad/)
    │  serialize
    ▼
 ONNX model bytes             _onnx.py
@@ -39,7 +39,11 @@ onnxruntime / onnxruntime-web session      _runtime.py
 | `_trace/_shaping.py`, `_select.py`, `_elementwise.py`, `_arithmetic.py`, `_reductions.py`, `_products.py`, `_indexing.py` | the `jnp` functions |
 | `_trace/_special.py` | functions behind `jax.nn` and `jax.scipy.special` |
 | `_trace/_namespace.py` | names taken from NumPy |
-| `_ad.py` | reverse-mode differentiation over the recorded graph |
+| `_ad/_values.py` | looking up recorded values; `_sum_to` and the other shape helpers of the rules |
+| `_ad/_rules.py` | the gradient rule (VJP) of each ONNX operator |
+| `_ad/_loops.py` | differentiation through a `Loop` (`scan`, fixed-count `fori_loop`) |
+| `_ad/_backward.py` | the backward pass over the recorded nodes |
+| `_ad/_api.py` | `grad`, `value_and_grad`, `jacrev` (`jacobian`, `jacfwd`), `hessian` |
 | `_linalg.py` | factorizations as ONNX Loops, each with its own gradient rule |
 | `_onnx.py` | ONNX protobuf writer |
 | `_runtime.py` | backends, session cache, `STATS` |

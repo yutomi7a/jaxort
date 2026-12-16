@@ -18,7 +18,9 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
   - `_primitives.py` (casts, broadcasting ops, `_with_vjp`), `_transforms.py` (jit, vmap, eval_shape), `_control.py` (Loop)
   - jnp ops: `_shaping.py`, `_select.py` (`where`), `_elementwise.py`, `_arithmetic.py`, `_reductions.py`,
     `_products.py`, `_indexing.py`; `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
-- `_ad.py` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
+- `_ad/` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
+  - `_values.py` (value lookup, `_sum_to`), `_rules.py` (one VJP rule per ONNX op), `_loops.py` (Loop differentiation),
+    `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian)
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
