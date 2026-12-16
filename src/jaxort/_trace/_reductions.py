@@ -20,7 +20,8 @@ from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32,
 # For max / min / argmax / argmin, uint32 is shifted into the int32 range instead (which keeps the order),
 # because int64 ReduceMax is wrong in some onnxruntime builds.
 def _shift_to_int32(value: Traced) -> Traced:
-    return _cast(_binary("Sub", value, 2 ** 31, force=I64), I32)  # u -> u - 2^31: an order-preserving bijection [0, 2^32) -> [-2^31, 2^31)
+    # u -> u - 2^31: an order-preserving bijection [0, 2^32) -> [-2^31, 2^31)
+    return _cast(_binary("Sub", value, 2 ** 31, force=I64), I32)
 
 
 def _shift_to_uint32(value: Traced) -> Traced:
@@ -39,9 +40,12 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     # Its float32 ReduceSum adds almost sequentially, so the error grows with the element count: sum in float64.
     wide = {I32: I64, F32: np.dtype("float64")}.get(value.dtype) if op_type == "ReduceSum" else None
     wide = wide or _WIDENED.get(value.dtype, value.dtype)
-    value = _shift_to_int32(value) if shifted else _cast(value, wide)  # max(u - c) = max(u) - c, so reduce the shifted values and shift back
-    output = _graph.current.op(op_type, [value.name, _graph.current.const([dim + 1 for dim in axes], I64)], keepdims=int(keepdims))  # e.g. ReduceSum: y = sum_{i_a, a in A} x[i]; ONNX axis = logical axis + 1 (after B)
-    shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)  # keepdims: reduced axes become size 1, otherwise they are dropped
+    # max(u - c) = max(u) - c, so reduce the shifted values and shift back
+    value = _shift_to_int32(value) if shifted else _cast(value, wide)
+    # e.g. ReduceSum: y = sum_{i_a, a in A} x[i]; ONNX axis = logical axis + 1 (after B)
+    output = _graph.current.op(op_type, [value.name, _graph.current.const([dim + 1 for dim in axes], I64)], keepdims=int(keepdims))
+    # keepdims: reduced axes become size 1, otherwise they are dropped
+    shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)
     result = Traced(output, shape, value.dtype)
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
@@ -82,7 +86,8 @@ def bincount(x: ArrayLike, weights: ArrayLike | None = None, minlength: int = 0,
     if length is None:
         raise NotImplementedError("jnp.bincount on a traced value needs length=")
     x = ravel(x)
-    hits = equal(expand_dims(x, -1), np.arange(length, dtype=np.int32))  # one-hot: H[i, k] = [x_i = k], shape (n, length); x_i outside [0, length) hits nothing
+    # one-hot: H[i, k] = [x_i = k], shape (n, length); x_i outside [0, length) hits nothing
+    hits = equal(expand_dims(x, -1), np.arange(length, dtype=np.int32))
     if weights is None:
         return sum(_cast(cast(Traced, hits), I32), axis=0)  # count_k = sum_i [x_i = k]
     return sum(where(hits, expand_dims(ravel(weights), -1), 0.0), axis=0)  # count_k = sum_i w_i [x_i = k]
@@ -97,7 +102,8 @@ def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
     dim = axis % x.ndim
     result_dtype = I32 if x.dtype == BOOL else x.dtype
     x = _cast(x, _WIDENED.get(x.dtype, x.dtype))
-    return _cast(Traced(_graph.current.op("CumSum", [x.name, _graph.current.const(dim + 1, I64)]), x.shape, x.dtype), result_dtype)  # y_j = sum_{i <= j} x_i along `axis`
+    # y_j = sum_{i <= j} x_i along `axis`
+    return _cast(Traced(_graph.current.op("CumSum", [x.name, _graph.current.const(dim + 1, I64)]), x.shape, x.dtype), result_dtype)
 
 
 def sum(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
@@ -137,8 +143,10 @@ def _arg_reduce(op_type: str, numpy_func: Callable[..., Any], value: ArrayLike, 
         value = cast(Traced, reshape(value, (-1,)))
         axis = 0
     dim = axis % value.ndim
-    value = _shift_to_int32(value) if value.dtype == U32 else _cast(value, _WIDENED.get(value.dtype, value.dtype))  # argmax is unchanged by an order-preserving map
-    output = _graph.current.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))  # index along logical axis `dim` (ONNX axis dim + 1, after B)
+    # argmax is unchanged by an order-preserving map
+    value = _shift_to_int32(value) if value.dtype == U32 else _cast(value, _WIDENED.get(value.dtype, value.dtype))
+    # index along logical axis `dim` (ONNX axis dim + 1, after B)
+    output = _graph.current.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))
     shape = tuple((1 if dim_index == dim else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index != dim)
     return _cast(Traced(output, shape, I64), I32)
 

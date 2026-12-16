@@ -42,7 +42,8 @@ def array(x: ArrayLike | Sequence[Any], dtype: DTypeLike | None = None, copy: bo
     if isinstance(x, type):
         x = list(cast("Iterable[Any]", x))
     if isinstance(x, (list, tuple)) and _contains_traced(x):
-        return stack([array(element) for element in x])  # nested list [x_0, ..., x_{n-1}] -> array of shape (n, *shape(x_i))
+        # nested list [x_0, ..., x_{n-1}] -> array of shape (n, *shape(x_i))
+        return stack([array(element) for element in x])
     constant = _as_constant(cast("ConstantLike", x))
     return _as_constant(constant.astype(dtype)) if dtype is not None else constant
 
@@ -80,12 +81,14 @@ def broadcast_to(x: ArrayLike, shape: Sequence[int]) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.broadcast_to(x, shape))
     padded = _add_leading_axes(x, len(shape))  # (B, *s) -> (B, 1, ..., 1, *s) of rank 1 + len(shape)
-    output = _graph.current.op("Expand", [padded.name, _graph.current.const([1] + list(shape), I64)])  # size-1 axes repeat to the target size; 1 for B keeps B
+    # size-1 axes repeat to the target size; 1 for B keeps B
+    output = _graph.current.op("Expand", [padded.name, _graph.current.const([1] + list(shape), I64)])
     return Traced(output, shape, x.dtype)
 
 
 def broadcast_arrays(*xs: ArrayLike) -> list[Array]:
-    shape = np.broadcast_shapes(*[np.shape(item) if not isinstance(item, Traced) else item.shape for item in xs])  # common right-aligned broadcast shape
+    # common right-aligned broadcast shape
+    shape = np.broadcast_shapes(*[np.shape(item) if not isinstance(item, Traced) else item.shape for item in xs])
     return [broadcast_to(item, shape) for item in xs]
 
 
@@ -94,7 +97,8 @@ def reshape(x: ArrayLike, shape: ShapeLike) -> Array:
         return _as_constant(np.reshape(x, shape))
     # Let NumPy resolve -1 and validate the new shape; the 0 in the Reshape target keeps B.
     shape = list(np.empty(x.shape, dtype=np.int8).reshape(shape).shape)  # -1 = size / product of the other sizes
-    output = _graph.current.op("Reshape", [x.name, _graph.current.const([0] + shape, I64)])  # (B, *s) -> (B, *shape), row-major order kept, prod(s) = prod(shape)
+    # (B, *s) -> (B, *shape), row-major order kept, prod(s) = prod(shape)
+    output = _graph.current.op("Reshape", [x.name, _graph.current.const([0] + shape, I64)])
     return Traced(output, shape, x.dtype)
 
 
@@ -102,8 +106,10 @@ def reshape(x: ArrayLike, shape: ShapeLike) -> Array:
 def permute_dims(x: ArrayLike, axes: Sequence[int] | None = None) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.transpose(x, axes))
-    axes = list(reversed(range(x.ndim))) if axes is None else [int(dim) % x.ndim for dim in axes]  # default: reverse all axes (matrix transpose for 2-D)
-    output = _graph.current.op("Transpose", [x.name], perm=[0] + [dim + 1 for dim in axes])  # y[b, i_{p(0)}, ..., i_{p(n-1)}] = x[b, i_0, ..., i_{n-1}]; out axis k is input axis p(k)
+    # default: reverse all axes (matrix transpose for 2-D)
+    axes = list(reversed(range(x.ndim))) if axes is None else [int(dim) % x.ndim for dim in axes]
+    # y[b, i_{p(0)}, ..., i_{p(n-1)}] = x[b, i_0, ..., i_{n-1}]; out axis k is input axis p(k)
+    output = _graph.current.op("Transpose", [x.name], perm=[0] + [dim + 1 for dim in axes])
     return Traced(output, tuple(x.shape[dim] for dim in axes), x.dtype)
 
 
@@ -132,7 +138,8 @@ def moveaxis(x: ArrayLike, src: int | Sequence[int], dst: int | Sequence[int]) -
     for source, destination in zip(sources, destinations):
         moved[destination] = source  # output axis `destination` takes input axis `source`
     remaining_iter = iter(remaining)
-    return permute_dims(x, [entry if entry is not None else next(remaining_iter) for entry in moved])  # the rest keep their relative order
+    # the rest keep their relative order
+    return permute_dims(x, [entry if entry is not None else next(remaining_iter) for entry in moved])
 
 
 # expand_dims and squeeze are Unsqueeze / Squeeze with every axis shifted past the batch axis.
@@ -140,8 +147,10 @@ def expand_dims(x: ArrayLike, axis: int | Sequence[int]) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.expand_dims(x, axis))
     new_ndim = x.ndim + (len(axis) if isinstance(axis, (tuple, list)) else 1)  # n + k for k new axes
-    axes = sorted(dim % new_ndim for dim in _int_list(axis))  # positions in the output, negative ones counted from its end
-    output = _graph.current.op("Unsqueeze", [x.name, _graph.current.const([dim + 1 for dim in axes], I64)])  # insert size-1 axes (ONNX positions shifted past B)
+    # positions in the output, negative ones counted from its end
+    axes = sorted(dim % new_ndim for dim in _int_list(axis))
+    # insert size-1 axes (ONNX positions shifted past B)
+    output = _graph.current.op("Unsqueeze", [x.name, _graph.current.const([dim + 1 for dim in axes], I64)])
     shape = list(x.shape)
     for dim in axes:
         shape.insert(dim, 1)
@@ -151,10 +160,12 @@ def expand_dims(x: ArrayLike, axis: int | Sequence[int]) -> Array:
 def squeeze(x: ArrayLike, axis: Axis = None) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.squeeze(x, axis))
-    axes = [dim_index for dim_index, size in enumerate(x.shape) if size == 1] if axis is None else _normalize_axes(x, axis)  # default: every size-1 axis
+    # default: every size-1 axis
+    axes = [dim_index for dim_index, size in enumerate(x.shape) if size == 1] if axis is None else _normalize_axes(x, axis)
     if not axes:
         return x
-    output = _graph.current.op("Squeeze", [x.name, _graph.current.const([dim + 1 for dim in axes], I64)])  # remove size-1 axes
+    # remove size-1 axes
+    output = _graph.current.op("Squeeze", [x.name, _graph.current.const([dim + 1 for dim in axes], I64)])
     return Traced(output, [size for dim_index, size in enumerate(x.shape) if dim_index not in axes], x.dtype)
 
 
@@ -175,7 +186,8 @@ def stack(xs: Sequence[ArrayLike], axis: int = 0) -> Array:
     ]
     shape = list(xs[0].shape)
     shape.insert(dim, len(xs))  # y[..., k, ...] = xs[k]: (n, *s) with the new axis at `dim`
-    return Traced(_graph.current.op("Concat", unsqueezed, axis=dim + 1), shape, dtype)  # joining n size-1 slices along `dim`
+    # joining n size-1 slices along `dim`
+    return Traced(_graph.current.op("Concat", unsqueezed, axis=dim + 1), shape, dtype)
 
 
 # Promote to a common dtype, give constants a batch axis, and Concat along the shifted axis.
@@ -188,7 +200,8 @@ def concatenate(xs: Sequence[ArrayLike], axis: int = 0) -> Array:
     dim = axis % xs[0].ndim
     shape = list(xs[0].shape)
     shape[dim] = builtins.sum(item.shape[dim] for item in xs)  # size along `dim` = sum of the input sizes
-    return Traced(_graph.current.op("Concat", [item.name for item in xs], axis=dim + 1), shape, dtype)  # [x_0 | x_1 | ...] along `dim`
+    # [x_0 | x_1 | ...] along `dim`
+    return Traced(_graph.current.op("Concat", [item.name for item in xs], axis=dim + 1), shape, dtype)
 
 
 # A traced fill value is broadcast at run time; otherwise the array is a plain constant.
@@ -217,8 +230,10 @@ def linspace(start: ArrayLike, stop: ArrayLike, num: int = 50, endpoint: bool = 
     new_ndim = ndim(start) + 1
     fraction_shape = [1] * new_ndim
     fraction_shape[axis % new_ndim] = num
-    fraction = (np.arange(num, dtype=np.float32) / np.float32(builtins.max(divisor, 1))).reshape(fraction_shape)  # t_k = k / divisor, k = 0..num-1, laid out along `axis`
-    result = expand_dims(start, axis) * (1 - fraction) + expand_dims(stop, axis) * fraction  # x_k = start (1 - t_k) + stop t_k: exact at both ends
+    # t_k = k / divisor, k = 0..num-1, laid out along `axis`
+    fraction = (np.arange(num, dtype=np.float32) / np.float32(builtins.max(divisor, 1))).reshape(fraction_shape)
+    # x_k = start (1 - t_k) + stop t_k: exact at both ends
+    result = expand_dims(start, axis) * (1 - fraction) + expand_dims(stop, axis) * fraction
     if dtype is not None:
         if _canonical_dtype(dtype).kind != "f":
             from ._elementwise import floor  # built on this module

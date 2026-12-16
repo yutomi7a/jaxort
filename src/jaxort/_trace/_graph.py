@@ -24,11 +24,13 @@ class Graph:
         # unique and constants and shapes recorded outside are visible inside the body.
         if parent is None:
             self.root, self.initializers, self.name_count = self, [], 0
-            self.value_specs = {}      # name -> (shape without the batch axis, dtype). Registered when a Traced is created (used by grad)
+            # name -> (shape without the batch axis, dtype). Registered when a Traced is created (used by grad)
+            self.value_specs = {}
             self.constants = {}    # constant name -> value
             self.no_grad = set()  # outputs of stop_gradient
             self.loops = {}     # name of a Loop's first output -> information for differentiation (see _loop)
-            self.stacked = {}   # name of per-iteration Loop outputs reordered to (B, iterations, ...) -> name of the Loop output
+            # name of per-iteration Loop outputs reordered to (B, iterations, ...) -> name of the Loop output
+            self.stacked = {}
             self.custom_vjps = {}  # output of _with_vjp -> (names of the values it differentiates to, vjp rule)
         else:
             self.root, self.initializers = parent.root, parent.initializers
@@ -57,7 +59,8 @@ class Graph:
     # Append a single-output node and return the name of its output.
     def op(self, op_type: str, inputs: Iterable[str], **attrs: Any) -> str:
         output = self.fresh()
-        self.nodes.append((op_type, list(inputs), [output], attrs))  # output = op_type(inputs; attrs), appended in topological order
+        # output = op_type(inputs; attrs), appended in topological order
+        self.nodes.append((op_type, list(inputs), [output], attrs))
         return output
 
 

@@ -33,7 +33,8 @@ def _dot(a: ArrayLike, b: ArrayLike) -> Array:
     if a_ndim == 1 and b_ndim == 2:
         return sum(expand_dims(a, 1) * b, axis=0)  # 1-D . 2-D: (a B)_j = sum_i a_i B_ij, via (m, 1) * (m, n)
     if a_ndim == 2 and b_ndim == 2:
-        return sum(expand_dims(a, 2) * expand_dims(b, 0), axis=1)  # 2-D . 2-D: (A B)_ik = sum_j A_ij B_jk, via (m, n, 1) * (1, n, p)
+        # 2-D . 2-D: (A B)_ik = sum_j A_ij B_jk, via (m, n, 1) * (1, n, p)
+        return sum(expand_dims(a, 2) * expand_dims(b, 0), axis=1)
     raise NotImplementedError("jnp.dot on traced values only supports 1-D and 2-D arrays")
 
 
@@ -52,7 +53,8 @@ def _batched_matmul(a: ArrayLike, b: ArrayLike) -> Array:
     if _first_traced(a, b) is None:
         return _as_constant(np.matmul(np.asarray(cast("ConstantLike", a), np.float32), np.asarray(cast("ConstantLike", b), np.float32)))
     a_shape, b_shape = shape(a), shape(b)
-    output_shape = np.broadcast_shapes(a_shape[:-2], b_shape[:-2]) + (a_shape[-2], b_shape[-1])  # (..., m, n) @ (..., n, p) -> (..., m, p)
+    # (..., m, n) @ (..., n, p) -> (..., m, p)
+    output_shape = np.broadcast_shapes(a_shape[:-2], b_shape[:-2]) + (a_shape[-2], b_shape[-1])
 
     # Traced operands are padded to the output rank so that ONNX broadcasting lines up behind the batch axis.
     def as_input(operand: ArrayLike) -> str:
@@ -60,16 +62,19 @@ def _batched_matmul(a: ArrayLike, b: ArrayLike) -> Array:
             return _add_leading_axes(_cast(operand, F32), len(output_shape)).name
         return _graph.current.const(np.asarray(operand), F32)
 
-    return Traced(_graph.current.op("MatMul", [as_input(a), as_input(b)]), output_shape, F32)  # C_ik = sum_j A_ij B_jk for every leading index
+    # C_ik = sum_j A_ij B_jk for every leading index
+    return Traced(_graph.current.op("MatMul", [as_input(a), as_input(b)]), output_shape, F32)
 
 
 # Dot product of the flattened inputs.
 def vdot(a: ArrayLike, b: ArrayLike) -> Array:
-    return dot(reshape(a, (-1,)), reshape(b, (-1,)))  # sum_i a_i b_i over the flattened inputs (real only, no conjugation)
+    # sum_i a_i b_i over the flattened inputs (real only, no conjugation)
+    return dot(reshape(a, (-1,)), reshape(b, (-1,)))
 
 
 # Column of `a` times row of `b`, by broadcasting.
 def outer(a: ArrayLike, b: ArrayLike) -> Array:
     if _first_traced(a, b) is None:
         return _as_constant(np.outer(a, b))
-    return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)  # (a b^T)_ij = a_i b_j, via (m, 1) * (1, n)
+    # (a b^T)_ij = a_i b_j, via (m, 1) * (1, n)
+    return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)

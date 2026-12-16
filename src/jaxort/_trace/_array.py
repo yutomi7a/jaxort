@@ -15,7 +15,8 @@ from ._types import Array, ArrayLike, Axis, BOOL, ConstantLike, DTypeLike, F32, 
 # A ConstArray method that runs the ndarray method `name` and narrows the result to JAX's dtypes.
 def _narrowed(name: str) -> Callable[..., ConstArray]:
     def method(self: np.ndarray, *args: Any, **kwargs: Any) -> ConstArray:
-        return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))  # NumPy result, narrowed (float64 -> float32, int64 -> int32)
+        # NumPy result, narrowed (float64 -> float32, int64 -> int32)
+        return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))
     method.__name__ = name
     return method
 
@@ -76,7 +77,8 @@ class ConstArray(np.ndarray):
             return _gather_const(np.asarray(self), keys)
         result = super().__getitem__(key)
         # As in JAX, picking a single element gives a 0-d array, not a NumPy scalar.
-        return result if isinstance(result, np.ndarray) else np.asarray(result).view(ConstArray)  # a scalar is a 0-d array, shape ()
+        # a scalar is a 0-d array, shape ()
+        return result if isinstance(result, np.ndarray) else np.asarray(result).view(ConstArray)
 
     # JAX's functional update syntax, `x.at[key].set(values)` (memo's print_table uses it).
     @property
@@ -198,7 +200,8 @@ class Traced:
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_traced(self, keys)
-        indices = np.arange(self.size).reshape(self.shape)[key]  # positions P[i] = row-major position of x[i]; P[key] picks the positions to read
+        # positions P[i] = row-major position of x[i]; P[key] picks the positions to read
+        indices = np.arange(self.size).reshape(self.shape)[key]
         return _gather_positions(self, indices)  # x[key] = flat(x)[P[key]]
 
     # Python operators. The r-variants cover `constant <op> traced`.
@@ -219,7 +222,8 @@ class Traced:
     def __mod__(self, other: ArrayLike) -> Array: return _mod(self, other)  # x - floor(x / y) * y (sign of y)
     def __rmod__(self, other: ArrayLike) -> Array: return _mod(other, self)
     def __eq__(self, other: ArrayLike) -> Traced: return _binary("Equal", self, other, output_dtype=BOOL)
-    def __ne__(self, other: ArrayLike) -> Traced: return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))  # x != y = not (x = y), so nan != nan
+    # x != y = not (x = y), so nan != nan
+    def __ne__(self, other: ArrayLike) -> Traced: return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))
     def __lt__(self, other: ArrayLike) -> Traced: return _binary("Less", self, other, output_dtype=BOOL)
     def __le__(self, other: ArrayLike) -> Traced: return _binary("LessOrEqual", self, other, output_dtype=BOOL)
     def __gt__(self, other: ArrayLike) -> Traced: return _binary("Greater", self, other, output_dtype=BOOL)

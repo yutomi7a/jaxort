@@ -20,7 +20,8 @@ def _ufunc(numpy_func: _NamedFunction, onnx_op: str) -> Callable[..., Array]:
     def ufunc(x: ArrayLike, *args: Any, **kwargs: Any) -> Array:
         if not isinstance(x, Traced):
             return _as_constant(numpy_func(x, *args, **kwargs))  # f(x) evaluated now
-        return _unary(onnx_op, x, float_only=onnx_op not in ("Abs", "Neg", "Not", "Floor", "Ceil", "Sign"))  # y = f(x) elementwise, one ONNX node
+        # y = f(x) elementwise, one ONNX node
+        return _unary(onnx_op, x, float_only=onnx_op not in ("Abs", "Neg", "Not", "Floor", "Ceil", "Sign"))
     ufunc.__name__ = numpy_func.__name__
     return ufunc
 
@@ -42,7 +43,8 @@ def round(x: ArrayLike, decimals: int = 0) -> Array:
     if x.dtype.kind in "iu" and decimals >= 0:
         return x  # integers are already multiples of 10^-d
     if decimals:
-        return _unary("Round", _cast(x, F32) * 10.0 ** decimals) / 10.0 ** decimals  # round(x * 10^d) / 10^d, half to even
+        # round(x * 10^d) / 10^d, half to even
+        return _unary("Round", _cast(x, F32) * 10.0 ** decimals) / 10.0 ** decimals
     return _unary("Round", x, float_only=True)  # nearest integer, ties to even (round(0.5) = 0, round(1.5) = 2)
 
 
@@ -62,44 +64,54 @@ def _with_plain_gradient(accurate: ArrayLike, plain: Array) -> Array:
     Both `where` branches pass their gradient to the same `plain` node, so no 0 * inf gradient appears.
     """
     plain_value = _stop_gradient(plain)  # p0 = p with d(p0)/dx = 0
-    return where(isfinite(plain_value), accurate + (plain - plain_value), plain)  # value: a + (p - p0) = a; derivative: 0 + dp/dx - 0 = dp/dx
+    # value: a + (p - p0) = a; derivative: 0 + dp/dx - 0 = dp/dx
+    return where(isfinite(plain_value), accurate + (plain - plain_value), plain)
 
 
 def _compensated_log1p(x: Traced) -> Array:
     shifted = 1 + x  # u = fl(1 + x)
     rounded_x = shifted - 1  # x' = u - 1 (exact for u in [1/2, 2], Sterbenz): the x that u actually represents
-    exact = rounded_x == 0  # 1 + x rounded to 1: log1p(x) = x to float32 precision; then log(1 + x) = x - x^2/2 + ... = x to within ulp
+    # 1 + x rounded to 1: log1p(x) = x to float32 precision; then log(1 + x) = x - x^2/2 + ... = x to within ulp
+    exact = rounded_x == 0
     safe_denominator = where(exact, 1.0, rounded_x)  # avoid 0 / 0 in the unused branch
-    return where(exact, x, log(shifted) * (x / safe_denominator))  # log1p(x) = log(u) * x / x': log(u) / x' varies slowly, so the error of x' vs x cancels
+    # log1p(x) = log(u) * x / x': log(u) / x' varies slowly, so the error of x' vs x cancels
+    return where(exact, x, log(shifted) * (x / safe_denominator))
 
 
 def _compensated_expm1(x: Traced) -> Array:
     exp_x = exp(x)  # u = fl(e^x)
     rounded = exp_x - 1  # u - 1, exact for u in [1/2, 2] (Sterbenz)
     tiny = rounded == 0          # exp(x) rounded to 1: expm1(x) = x; -2^-25 < x < 2^-24
-    saturated = rounded == -1    # exp(x) underflowed to 0: expm1(x) = -1; -1 + e^x rounds to -1 once e^x < 2^-25, i.e. x < about -17.3
+    # exp(x) underflowed to 0: expm1(x) = -1; -1 + e^x rounds to -1 once e^x < 2^-25, i.e. x < about -17.3
+    saturated = rounded == -1
     # Above x = 1 the plain difference is already accurate (and log(exp(x)) would overflow first).
-    plain_is_fine = tiny | saturated | (x > 1)  # x > 1: u / (u - 1) < e / (e - 1) = 1.58, so u - 1 is about as accurate as u
-    safe_log = where(plain_is_fine, 1.0, log(exp_x))  # log(u): the x that u actually represents; 1.0 avoids 0 / 0 in the unused branch
+    # x > 1: u / (u - 1) < e / (e - 1) = 1.58, so u - 1 is about as accurate as u
+    plain_is_fine = tiny | saturated | (x > 1)
+    # log(u): the x that u actually represents; 1.0 avoids 0 / 0 in the unused branch
+    safe_log = where(plain_is_fine, 1.0, log(exp_x))
     corrected = where(plain_is_fine, rounded, rounded * (x / safe_log))  # expm1(x) = (u - 1) * x / log(u) (Kahan)
-    return where(tiny, x, where(saturated, -1.0, corrected))  # expm1(x) = x + O(x^2) when tiny; -1 + e^x = -1 when saturated
+    # expm1(x) = x + O(x^2) when tiny; -1 + e^x = -1 when saturated
+    return where(tiny, x, where(saturated, -1.0, corrected))
 
 
 def log1p(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.log1p(x))
     x = x if x.dtype.kind == "f" else _cast(x, F32)  # Z -> R
-    return _with_plain_gradient(_compensated_log1p(_stop_gradient(x)), log(1 + x))  # value: compensated log1p; gradient: d/dx log(1 + x) = 1 / (1 + x)
+    # value: compensated log1p; gradient: d/dx log(1 + x) = 1 / (1 + x)
+    return _with_plain_gradient(_compensated_log1p(_stop_gradient(x)), log(1 + x))
 
 
 def expm1(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(np.expm1(x))
     x = x if x.dtype.kind == "f" else _cast(x, F32)  # Z -> R
-    return _with_plain_gradient(_compensated_expm1(_stop_gradient(x)), exp(x) - 1)  # value: compensated expm1; gradient: d/dx (e^x - 1) = e^x
+    # value: compensated expm1; gradient: d/dx (e^x - 1) = e^x
+    return _with_plain_gradient(_compensated_expm1(_stop_gradient(x)), exp(x) - 1)
 
 
-sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "Sign")  # sin x, cos x, sign x in {-1, 0, 1} (nan for nan)
+# sin x, cos x, sign x in {-1, 0, 1} (nan for nan)
+sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "Sign")
 
 
 def square(x: ArrayLike) -> Array:
@@ -111,7 +123,8 @@ def square(x: ArrayLike) -> Array:
 
 
 def reciprocal(x: ArrayLike) -> Array:
-    return 1.0 / x if isinstance(x, Traced) else _as_constant(np.reciprocal(np.asarray(x, dtype=F32)))  # 1 / x in float32
+    # 1 / x in float32
+    return 1.0 / x if isinstance(x, Traced) else _as_constant(np.reciprocal(np.asarray(x, dtype=F32)))
 
 
 # Same criterion as NumPy: |a - b| <= atol + rtol * |b|.

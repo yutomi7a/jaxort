@@ -32,7 +32,8 @@ from ._types import (
 def _cast(value: Traced, dtype: np.dtype) -> Traced:
     if value.dtype == dtype:
         return value
-    return Traced(_graph.current.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)  # x -> dtype(x): round to nearest for float32, truncate toward 0 for float -> int
+    # x -> dtype(x): round to nearest for float32, truncate toward 0 for float -> int
+    return Traced(_graph.current.op("Cast", [value.name], to=_ONNX_TYPE[dtype]), value.shape, dtype)
 
 
 def _add_leading_axes(value: Traced, rank: int) -> Traced:
@@ -41,7 +42,8 @@ def _add_leading_axes(value: Traced, rank: int) -> Traced:
     if num_new_axes <= 0:
         return value
     # Axis 0 is the batch axis, so the new axes are inserted starting at position 1.
-    output = _graph.current.op("Unsqueeze", [value.name, _graph.current.const(list(range(1, 1 + num_new_axes)), I64)])  # (B, *s) -> (B, 1, ..., 1, *s), k ones at positions 1..k
+    # (B, *s) -> (B, 1, ..., 1, *s), k ones at positions 1..k
+    output = _graph.current.op("Unsqueeze", [value.name, _graph.current.const(list(range(1, 1 + num_new_axes)), I64)])
     return Traced(output, (1,) * num_new_axes + value.shape, value.dtype)  # logical shape (1,)*k + s
 
 
@@ -62,7 +64,8 @@ def _promote(lhs: ArrayLike, rhs: ArrayLike) -> np.dtype:
         lhs_dtype = rhs_dtype
     if _is_weak(rhs) and not _is_weak(lhs) and _KIND_RANK[lhs_dtype.kind] >= _KIND_RANK[rhs_dtype.kind]:
         rhs_dtype = lhs_dtype
-    return builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])  # join in the order bool < uint32 < int32 < int64 < float32
+    # join in the order bool < uint32 < int32 < int64 < float32
+    return builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
 
 
 # Name of an operand of an elementwise op: traced values are cast and padded to the output rank so that
@@ -90,9 +93,12 @@ def _binary(op_type: str, lhs: ArrayLike, rhs: ArrayLike, force: np.dtype | None
     lhs_shape = lhs.shape if isinstance(lhs, Traced) else np.shape(lhs)
     rhs_shape = rhs.shape if isinstance(rhs, Traced) else np.shape(rhs)
     shape = np.broadcast_shapes(lhs_shape, rhs_shape)  # right-aligned: size_i = max(m_i, n_i), each 1 or equal
-    lhs_name, rhs_name = _as_input(lhs, dtype, len(shape)), _as_input(rhs, dtype, len(shape))  # both padded to rank r = len(shape), so (B, ...) lines up
-    output = Traced(_graph.current.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)  # z = lhs (op) rhs elementwise
-    return output if output_dtype else _cast(output, result_dtype)  # e.g. max of bools computed in int32, then back to {0, 1}
+    # both padded to rank r = len(shape), so (B, ...) lines up
+    lhs_name, rhs_name = _as_input(lhs, dtype, len(shape)), _as_input(rhs, dtype, len(shape))
+    # z = lhs (op) rhs elementwise
+    output = Traced(_graph.current.op(op_type, [lhs_name, rhs_name], **attrs), shape, output_dtype or dtype)
+    # e.g. max of bools computed in int32, then back to {0, 1}
+    return output if output_dtype else _cast(output, result_dtype)
 
 
 def _bitwise(kind: str, lhs: ArrayLike, rhs: ArrayLike) -> Traced:
@@ -106,7 +112,8 @@ def _shift(lhs: ArrayLike, rhs: ArrayLike, direction: str) -> Traced:
     """<< and >>. ONNX BitShift only supports unsigned integers, so these work only on uint32 (PRNG keys)."""
     if _dtype_of(lhs) != U32:
         raise NotImplementedError("<< and >> on traced values only support uint32")
-    return _binary("BitShift", lhs, rhs, force=U32, direction=direction)  # LEFT: x * 2^s mod 2^32, RIGHT: floor(x / 2^s)
+    # LEFT: x * 2^s mod 2^32, RIGHT: floor(x / 2^s)
+    return _binary("BitShift", lhs, rhs, force=U32, direction=direction)
 
 
 # Elementwise op that keeps shape and dtype. float_only casts integer / bool inputs to float32.
@@ -124,7 +131,8 @@ def _unary(op_type: str, value: Traced, float_only: bool = False) -> Traced:
             raise TypeError(f"{op_type} is not defined for booleans")
     elif value.dtype == U32 and op_type == "Neg":
         return _binary("Sub", 0, value)  # ONNX Neg has no uint32 kernel; -x = 0 - x = 2^32 - x mod 2^32
-    return Traced(_graph.current.op(op_type, [value.name]), value.shape, value.dtype)  # y = f(x) elementwise, same shape
+    # y = f(x) elementwise, same shape
+    return Traced(_graph.current.op(op_type, [value.name]), value.shape, value.dtype)
 
 
 # Turn `axis` (None, int or sequence, possibly negative) into a list of logical axes.
@@ -139,9 +147,11 @@ def _batch_const(constant: ConstantLike, batch_ref: Traced) -> Traced:
     constant = np.asarray(constant)
     # B is only known at run time: read it from `batch_ref` and Expand the constant to (B, *shape).
     batch_size = _graph.current.op("Shape", [batch_ref.name], start=0, end=1)  # [B]
-    target_shape = _graph.current.op("Concat", [batch_size, _graph.current.const(list(constant.shape), I64)], axis=0)  # [B, *shape]
+    # [B, *shape]
+    target_shape = _graph.current.op("Concat", [batch_size, _graph.current.const(list(constant.shape), I64)], axis=0)
     constant_name = _graph.current.const(constant[None], _canonical_dtype(constant.dtype))  # stored as (1, *shape)
-    return Traced(_graph.current.op("Expand", [constant_name, target_shape]), constant.shape, _canonical_dtype(constant.dtype))  # (1, *shape) -> (B, *shape): the same constant in every batch row
+    # (1, *shape) -> (B, *shape): the same constant in every batch row
+    return Traced(_graph.current.op("Expand", [constant_name, target_shape]), constant.shape, _canonical_dtype(constant.dtype))
 
 
 # Helpers used by the jnp functions to decide between computing eagerly and recording.
@@ -164,7 +174,8 @@ def _with_vjp(value: Array, primals: Sequence[Traced], vjp: Callable[[Traced], S
     """
     value = cast(Traced, value)  # computed from traced primals
     output = Traced(_graph.current.op("Identity", [value.name]), value.shape, value.dtype)
-    _graph.current.custom_vjps[output.name] = ([primal.name for primal in primals], vjp)  # y = value; in reverse mode x_bar_i = vjp(y_bar)[i] instead of the chain rule through value
+    # y = value; in reverse mode x_bar_i = vjp(y_bar)[i] instead of the chain rule through value
+    _graph.current.custom_vjps[output.name] = ([primal.name for primal in primals], vjp)
     return output
 
 

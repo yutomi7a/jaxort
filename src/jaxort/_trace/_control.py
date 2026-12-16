@@ -44,7 +44,8 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
     with _graph.recording(body_graph):
         body_carries = [Traced(body_graph.fresh("carry"), carry.shape, carry.dtype) for carry in carries]
         # The ONNX iteration counter is an int64 without a batch axis: cast it and repeat it B times.
-        iteration = Traced(body_graph.op("Expand", [  # i (int64 scalar) -> [i] -> int32 -> (B,): the same i in every batch row
+        # i (int64 scalar) -> [i] -> int32 -> (B,): the same i in every batch row
+        iteration = Traced(body_graph.op("Expand", [
             body_graph.op("Cast", [body_graph.op("Reshape", [iter_name, body_graph.const([1], I64)])], to=_ONNX_TYPE[I32]),
             body_graph.op("Shape", [batch_ref.name], start=0, end=1),
         ]), (), I32)
@@ -62,7 +63,8 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
         # any element is still active. A counted loop passes its condition through unchanged.
         if while_cond is not None:
             active = while_cond(body_carries)
-            next_carries = [cast(Traced, where(active, new_carry, carry)) for new_carry, carry in zip(next_carries, body_carries)]  # c <- active ? c' : c per batch row
+            # c <- active ? c' : c per batch row
+            next_carries = [cast(Traced, where(active, new_carry, carry)) for new_carry, carry in zip(next_carries, body_carries)]
             cond_out = _any_scalar(cast(Traced, while_cond(next_carries)))  # continue while exists b: cond(c_b)
         else:
             cond_out = _graph.current.op("Identity", [cond_name])
@@ -90,7 +92,8 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
     final = [Traced(result_name, carry.shape, carry.dtype) for result_name, carry in zip(results, carries)]
     stacked = []
     for result_name, step_output in zip(results[len(next_carries):], step_outputs):
-        perm = [1, 0] + list(range(2, step_output.ndim + 2))  # Loop stacks as (iterations, B, ...); reorder to (B, iterations, ...); (n, B, ...) -> (B, n, ...)
+        # Loop stacks as (iterations, B, ...); reorder to (B, iterations, ...); (n, B, ...) -> (B, n, ...)
+        perm = [1, 0] + list(range(2, step_output.ndim + 2))
         reordered = Traced(_graph.current.op("Transpose", [result_name], perm=perm), (cast("int", n_iter),) + step_output.shape, step_output.dtype)
         _graph.current.stacked[reordered.name] = result_name
         stacked.append(reordered)
@@ -104,5 +107,6 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
 def _any_scalar(mask: Traced) -> str:
     """Reduce "any element is true" over all elements, including the batch axis, to an ONNX boolean scalar."""
     mask = _cast(mask, BOOL) if mask.dtype != BOOL else mask
-    reduced = _graph.current.op("ReduceMax", [_graph.current.op("Cast", [mask.name], to=_ONNX_TYPE[I32])], keepdims=0)  # max over every element (B included) of [mask]
+    # max over every element (B included) of [mask]
+    reduced = _graph.current.op("ReduceMax", [_graph.current.op("Cast", [mask.name], to=_ONNX_TYPE[I32])], keepdims=0)
     return _graph.current.op("Greater", [reduced, _graph.current.const(np.int32(0))])  # exists b, i: mask[b, i]
