@@ -1,5 +1,6 @@
 site_name: jaxort
 site_description: Run JAX code as ONNX, without JAX
+site_url: https://yutomi7a.github.io/jaxort/
 repo_url: https://github.com/yutomi7a/jaxort
 repo_name: yutomi7a/jaxort
 

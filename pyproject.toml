@@ -40,3 +40,8 @@ include = ["src/jaxort/_trace/*.py"]
 #   NumPy's overloads accept narrower types than jnp does (only tuples as axes; no traced values, which a preceding
 #   `_first_traced(...) is None` check rules out but cannot narrow).
 rules = { incompatible-method-override = "ignore", no-matching-overload = "ignore" }
+
+[dependency-groups]
+docs = [
+    "zensical>=0.1.6",
+]
