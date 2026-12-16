@@ -10,7 +10,6 @@ dependencies = ["numpy"]
 [project.optional-dependencies]
 # For plain Python (the browser uses onnxruntime-web instead)
 local = ["onnxruntime"]
-docs = ["mkdocs-material"]  # builds the manuals in docs/
 test = ["onnxruntime", "onnx", "pytest", "scipy", "memo-lang==1.3.3", "jax"]  # jax is only used to compare results
 
 [build-system]
@@ -42,6 +41,7 @@ include = ["src/jaxort/_trace/*.py"]
 rules = { incompatible-method-override = "ignore", no-matching-overload = "ignore" }
 
 [dependency-groups]
+# Builds the manuals in docs/ (configured by mkdocs.yml).
 docs = [
     "zensical>=0.1.6",
 ]

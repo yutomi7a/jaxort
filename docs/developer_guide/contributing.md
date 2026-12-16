@@ -35,10 +35,10 @@ uv run --extra test --with ty ty check                                          
 ## Documentation
 
 The manuals are Markdown files in `docs/`, readable on GitHub and built as a site with
-[MkDocs](https://www.mkdocs.org/):
+[Zensical](https://zensical.org/), which reads `mkdocs.yml`:
 
 ```sh
-uv run --extra docs mkdocs serve
+uv run --group docs zensical serve
 ```
 
 - `tests/test_docs.py` runs the Python examples of each page in order, on jaxort and on real JAX, and compares the
