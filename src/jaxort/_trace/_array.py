@@ -15,7 +15,7 @@ from ._types import Array, ArrayLike, Axis, BOOL, ConstantLike, DTypeLike, F32, 
 # A ConstArray method that runs the ndarray method `name` and narrows the result to JAX's dtypes.
 def _narrowed(name: str) -> Callable[..., ConstArray]:
     def method(self: np.ndarray, *args: Any, **kwargs: Any) -> ConstArray:
-        return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))
+        return _as_constant(getattr(np.ndarray, name)(self, *args, **kwargs))  # NumPy result, narrowed (float64 -> float32, int64 -> int32)
     method.__name__ = name
     return method
 
@@ -76,7 +76,7 @@ class ConstArray(np.ndarray):
             return _gather_const(np.asarray(self), keys)
         result = super().__getitem__(key)
         # As in JAX, picking a single element gives a 0-d array, not a NumPy scalar.
-        return result if isinstance(result, np.ndarray) else np.asarray(result).view(ConstArray)
+        return result if isinstance(result, np.ndarray) else np.asarray(result).view(ConstArray)  # a scalar is a 0-d array, shape ()
 
     # JAX's functional update syntax, `x.at[key].set(values)` (memo's print_table uses it).
     @property
@@ -107,7 +107,7 @@ class _AtIndex:
         if _first_traced(*keys, *tree_leaves(values)) is not None:
             raise NotImplementedError(".at[...].set with a traced index or value is not supported yet")
         result = np.array(self.array)
-        result[self.key] = values
+        result[self.key] = values  # y = x except y[key] = values
         return result.view(ConstArray)
 
 
@@ -116,7 +116,7 @@ def _as_constant(value: ConstantLike) -> ConstArray:
     np_array = np.asarray(value)
     # Narrow float64 / int64 / small int types. Booleans and the already supported dtypes are kept.
     if np_array.dtype.kind in "fiu" and np_array.dtype not in (F32, I32, U32):
-        np_array = np_array.astype(_canonical_dtype(np_array.dtype))
+        np_array = np_array.astype(_canonical_dtype(np_array.dtype))  # float64 -> float32, int64 -> int32, ...
     return np_array.view(ConstArray)
 
 
@@ -137,11 +137,11 @@ class Traced:
 
     @property
     def size(self) -> int:
-        return int(np.prod(self.shape))
+        return int(np.prod(self.shape))  # size = prod_i d_i (1 for shape ())
 
     # __len__ also lets Python iterate over a traced array element by element.
     def __len__(self) -> int:
-        return self.shape[0]
+        return self.shape[0]  # length of the first logical axis
 
     # The value is unknown at trace time, so `if x:` or `while x:` cannot be recorded.
     def __bool__(self) -> NoReturn:
@@ -155,24 +155,24 @@ class Traced:
         return _cast(self, _canonical_dtype(dtype))
 
     def sum(self, axis: Axis = None, keepdims: bool = False) -> Traced:
-        return _reduce("ReduceSum", self, axis, keepdims)
+        return _reduce("ReduceSum", self, axis, keepdims)  # sum over the axes
 
     def max(self, axis: Axis = None, keepdims: bool = False) -> Traced:
-        return _reduce("ReduceMax", self, axis, keepdims)
+        return _reduce("ReduceMax", self, axis, keepdims)  # max over the axes
 
     def min(self, axis: Axis = None, keepdims: bool = False) -> Traced:
-        return _reduce("ReduceMin", self, axis, keepdims)
+        return _reduce("ReduceMin", self, axis, keepdims)  # min over the axes
 
     def mean(self, axis: Axis = None, keepdims: bool = False) -> Array:
         return mean(self, axis, keepdims)
 
-    def ravel(self) -> Array:
+    def ravel(self) -> Array:  # (d_0, ..., d_{n-1}) -> (prod d_i,), row-major
         return reshape(self, (-1,))
 
     flatten = ravel
     @property
     def T(self) -> Array:
-        return permute_dims(self)
+        return permute_dims(self)  # x^T: all axes reversed
 
     @property
     def at(self) -> NoReturn:
@@ -198,8 +198,8 @@ class Traced:
         keys = key if isinstance(key, tuple) else (key,)
         if builtins.any(isinstance(item, Traced) for item in keys):
             return _gather_traced(self, keys)
-        indices = np.arange(self.size).reshape(self.shape)[key]
-        return _gather_positions(self, indices)
+        indices = np.arange(self.size).reshape(self.shape)[key]  # positions P[i] = row-major position of x[i]; P[key] picks the positions to read
+        return _gather_positions(self, indices)  # x[key] = flat(x)[P[key]]
 
     # Python operators. The r-variants cover `constant <op> traced`.
     # `/` always computes in float32.
@@ -210,16 +210,16 @@ class Traced:
     def __rsub__(self, other: ArrayLike) -> Traced: return _binary("Sub", other, self)
     def __mul__(self, other: ArrayLike) -> Traced: return _binary("Mul", self, other)
     def __rmul__(self, other: ArrayLike) -> Traced: return _binary("Mul", other, self)
-    def __truediv__(self, other: ArrayLike) -> Array: return _divide(self, other)
+    def __truediv__(self, other: ArrayLike) -> Array: return _divide(self, other)  # x / y in float32
     def __rtruediv__(self, other: ArrayLike) -> Array: return _divide(other, self)
     def __pow__(self, other: ArrayLike) -> Array: return power(self, other)
     def __rpow__(self, other: ArrayLike) -> Array: return power(other, self)
-    def __floordiv__(self, other: ArrayLike) -> Array: return _floordiv(self, other)
+    def __floordiv__(self, other: ArrayLike) -> Array: return _floordiv(self, other)  # floor(x / y)
     def __rfloordiv__(self, other: ArrayLike) -> Array: return _floordiv(other, self)
-    def __mod__(self, other: ArrayLike) -> Array: return _mod(self, other)
+    def __mod__(self, other: ArrayLike) -> Array: return _mod(self, other)  # x - floor(x / y) * y (sign of y)
     def __rmod__(self, other: ArrayLike) -> Array: return _mod(other, self)
     def __eq__(self, other: ArrayLike) -> Traced: return _binary("Equal", self, other, output_dtype=BOOL)
-    def __ne__(self, other: ArrayLike) -> Traced: return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))
+    def __ne__(self, other: ArrayLike) -> Traced: return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))  # x != y = not (x = y), so nan != nan
     def __lt__(self, other: ArrayLike) -> Traced: return _binary("Less", self, other, output_dtype=BOOL)
     def __le__(self, other: ArrayLike) -> Traced: return _binary("LessOrEqual", self, other, output_dtype=BOOL)
     def __gt__(self, other: ArrayLike) -> Traced: return _binary("Greater", self, other, output_dtype=BOOL)
@@ -238,8 +238,8 @@ class Traced:
 
     def __invert__(self) -> Traced:
         if self.dtype == BOOL:
-            return _unary("Not", self)
-        return _unary("BitwiseNot", self)
+            return _unary("Not", self)  # not x
+        return _unary("BitwiseNot", self)  # ~x = -x - 1 (two's complement)
     def __neg__(self) -> Traced: return _unary("Neg", self)
     def __abs__(self) -> Traced: return _unary("Abs", self)
     # Defining __eq__ removes the default hash; restore identity hashing so values can be dict keys.

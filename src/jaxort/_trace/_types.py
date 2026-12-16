@@ -44,11 +44,11 @@ F32, I32, I64, BOOL, U32 = (np.dtype(name) for name in ("float32", "int32", "int
 # (float64 -> float32, int64 -> int32). Only wide unsigned types stay unsigned.
 def _canonical_dtype(dtype: DTypeLike) -> np.dtype:
     dtype = np.dtype(dtype)
-    if dtype.kind == "f":
+    if dtype.kind == "f":  # float16 / float64 -> float32
         return F32
-    if dtype.kind == "u" and dtype.itemsize >= 4:
+    if dtype.kind == "u" and dtype.itemsize >= 4:  # uint32 / uint64 -> uint32
         return U32  # PRNG keys (jax.random) are uint32
-    if dtype.kind in "iu":
+    if dtype.kind in "iu":  # int8..int64, uint8 / uint16 -> int32 (every value of the small unsigned types fits)
         return I32
     if dtype.kind == "b":
         return BOOL
@@ -58,8 +58,8 @@ def _canonical_dtype(dtype: DTypeLike) -> np.dtype:
 # Promotion order for mixed-dtype operations: the operand with the higher rank wins, as in JAX with
 # x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally
 # (FMA in random and float32 sums).
-_DTYPE_RANK = {BOOL: 0, U32: 1, I32: 2, I64: 3, F32: 4, np.dtype("float64"): 5}
-_KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}
+_DTYPE_RANK = {BOOL: 0, U32: 1, I32: 2, I64: 3, F32: 4, np.dtype("float64"): 5}  # a total order; the promoted dtype of (s, t) is max(s, t)
+_KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}  # bool < integer < float; a weak scalar only promotes to a higher kind
 
 
 def _int_list(value: int | Sequence[int]) -> list[int]:

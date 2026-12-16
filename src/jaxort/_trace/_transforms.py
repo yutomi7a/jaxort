@@ -77,7 +77,7 @@ def _results(session: _runtime.Session | None, constant_outputs: Sequence[ConstA
              batch_size: int) -> list[np.ndarray]:
     computed = iter(session.run(feeds)) if session is not None else iter(())
     return [
-        next(computed) if constant is None else np.broadcast_to(constant[None], (batch_size,) + constant.shape)
+        next(computed) if constant is None else np.broadcast_to(constant[None], (batch_size,) + constant.shape)  # a constant output c becomes (B, *shape) with every row c
         for constant in constant_outputs
     ]
 
@@ -88,7 +88,7 @@ def _per_arg(spec: Any, num_args: int, what: str) -> list[Any]:
         if len(spec) != num_args:
             raise ValueError(f"length {len(spec)} of {what} does not match the number of arguments {num_args}")
         return list(spec)
-    return [spec] * num_args
+    return [spec] * num_args  # one spec for every argument
 
 
 def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, out_axes: int = 0, **kwargs: Any) -> Callable[..., Any]:
@@ -110,7 +110,7 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
         mapped_indices = [index for index, is_mapped in enumerate(mapped) if is_mapped]
         if not mapped_indices:
             raise ValueError("vmap: no mapped arguments")
-        sizes = {int(shape(leaves[index])[0]) for index in mapped_indices}
+        sizes = {int(shape(leaves[index])[0]) for index in mapped_indices}  # every mapped leaf has the same leading size n
         if len(sizes) != 1:
             raise ValueError(f"vmap: mapped axis sizes differ: {sorted(sizes)}")
         batch_size = sizes.pop()
@@ -134,14 +134,14 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
                 if not isinstance(value, Traced):
                     value = _batch_const(np.asarray(value), batch_ref)
                 dims = list(value.shape[1:])
-                new_leaves[index] = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([-1] + dims, I64)]), dims, value.dtype)
+                new_leaves[index] = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([-1] + dims, I64)]), dims, value.dtype)  # (B, n, *s) -> (B * n, *s), row b * n + k = x[b, k]
             for index, arg in enumerate(leaves):
                 if not mapped[index] and isinstance(arg, Traced):  # unmapped traced values are repeated along the new axis
-                    unsqueezed = Traced(_graph.current.op("Unsqueeze", [arg.name, _graph.current.const([1], I64)]), (1,) + arg.shape, arg.dtype)
+                    unsqueezed = Traced(_graph.current.op("Unsqueeze", [arg.name, _graph.current.const([1], I64)]), (1,) + arg.shape, arg.dtype)  # (B, *s) -> (B, 1, *s)
                     repeats = _graph.current.const([1, batch_size] + [1] * arg.ndim, I64)
-                    expanded = Traced(_graph.current.op("Expand", [unsqueezed.name, repeats]), (batch_size,) + arg.shape, arg.dtype)
+                    expanded = Traced(_graph.current.op("Expand", [unsqueezed.name, repeats]), (batch_size,) + arg.shape, arg.dtype)  # (B, 1, *s) -> (B, n, *s)
                     flat_shape = _graph.current.const([-1] + list(arg.shape), I64)
-                    new_leaves[index] = Traced(_graph.current.op("Reshape", [expanded.name, flat_shape]), arg.shape, arg.dtype)
+                    new_leaves[index] = Traced(_graph.current.op("Reshape", [expanded.name, flat_shape]), arg.shape, arg.dtype)  # (B, n, *s) -> (B * n, *s): row b * n + k = x[b]
             saved_batch_ref, _graph.current.batch_ref = _graph.current.batch_ref, new_leaves[mapped_indices[0]]
             try:
                 output = f(*rebuild(new_leaves))
@@ -154,10 +154,10 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
             for value_out in output_leaves:
                 if isinstance(value_out, Traced):
                     split_shape = _graph.current.const([-1, batch_size] + list(value_out.shape), I64)
-                    reshaped.append(Traced(_graph.current.op("Reshape", [value_out.name, split_shape]),
+                    reshaped.append(Traced(_graph.current.op("Reshape", [value_out.name, split_shape]),  # (B * n, *s) -> (B, n, *s), the inverse of the fold above
                                            (batch_size,) + value_out.shape, value_out.dtype))
                 else:
-                    reshaped.append(broadcast_to(_as_constant(value_out), (batch_size,) + np.shape(value_out)))
+                    reshaped.append(broadcast_to(_as_constant(value_out), (batch_size,) + np.shape(value_out)))  # constant c -> (n, *s) with every row c
             return output_treedef.unflatten(reshaped)
         # all mapped arguments are concrete: record f with batch size `batch_size` and compute it right away with onnxruntime
         with _graph.recording(Graph()) as recorded:
@@ -166,7 +166,7 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
                 np_array = np.asarray(leaves[index])
                 dtype = _canonical_dtype(np_array.dtype)
                 name = f"m{position}"
-                new_leaves[index] = Traced(name, np_array.shape[1:], dtype)
+                new_leaves[index] = Traced(name, np_array.shape[1:], dtype)  # the mapped axis n is the batch axis B itself
                 inputs.append((name, dtype, list(np_array.shape[1:])))
                 feeds[name] = np.ascontiguousarray(np_array.astype(dtype))
             _graph.current.batch_ref = new_leaves[mapped_indices[0]]
@@ -179,7 +179,7 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
 
 def _strip(value: np.ndarray) -> ConstArray:
     """Remove the batch axis (of size 1)."""
-    value = np.asarray(value)[0]
+    value = np.asarray(value)[0]  # (1, *s) -> s
     return value.view(ConstArray) if value.ndim > 0 else _as_constant(value)
 
 
@@ -206,7 +206,7 @@ def jit(f: Callable[..., Any] | None = None, *, static_argnums: int | Sequence[i
             np_array = np.asarray(leaf)
             dtype = _canonical_dtype(np_array.dtype)
             specs.append((np_array.shape, dtype))
-            feeds[f"x{position}"] = np.ascontiguousarray(np_array.astype(dtype).reshape((1,) + np_array.shape))
+            feeds[f"x{position}"] = np.ascontiguousarray(np_array.astype(dtype).reshape((1,) + np_array.shape))  # s -> (1, *s): B = 1 for a plain call
         # Everything that can change the recorded graph is part of the key. Array values are not.
         cache_key = (treedef, tuple(specs), tuple((index, args[index]) for index in static_indices))
         if cache_key not in cache:

@@ -39,7 +39,7 @@ class Graph:
 
     # Return a new unique value name (the counter lives on the root graph).
     def fresh(self, prefix: str = "v") -> str:
-        self.root.name_count += 1
+        self.root.name_count += 1  # names v1, v2, ... are unique across the root graph and its Loop bodies
         return f"{prefix}{self.root.name_count}"
 
     # Register a NumPy array as an initializer (a constant of the model) and return its name.
@@ -57,7 +57,7 @@ class Graph:
     # Append a single-output node and return the name of its output.
     def op(self, op_type: str, inputs: Iterable[str], **attrs: Any) -> str:
         output = self.fresh()
-        self.nodes.append((op_type, list(inputs), [output], attrs))
+        self.nodes.append((op_type, list(inputs), [output], attrs))  # output = op_type(inputs; attrs), appended in topological order
         return output
 
 

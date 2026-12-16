@@ -13,7 +13,7 @@ from ._primitives import _first_traced
 float32, int32, int64, bool_, uint32 = np.float32, np.int32, np.int64, np.bool_, np.uint32
 float_, int_ = np.float32, np.int32
 ndarray = np.ndarray
-pi, e, inf, nan = np.pi, np.e, np.inf, np.nan
+pi, e, inf, nan = np.pi, np.e, np.inf, np.nan  # pi = 3.14159..., e = 2.71828..., IEEE +inf and nan
 
 
 # Backs `jnp.__getattr__`: names not defined here come from NumPy. Callables are wrapped so

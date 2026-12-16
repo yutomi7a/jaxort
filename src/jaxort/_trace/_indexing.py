@@ -30,8 +30,8 @@ from ._types import (
 
 def _gather_positions(value: Traced, indices: np.ndarray) -> Traced:
     """Elements of a traced value at constant flat (row-major) positions, in the shape of `indices`."""
-    flat = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([0, -1], I64)]), (value.size,), value.dtype).name
-    output = _graph.current.op("Gather", [flat, _graph.current.const(indices, I64)], axis=1)
+    flat = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([0, -1], I64)]), (value.size,), value.dtype).name  # (B, *s) -> (B, prod s)
+    output = _graph.current.op("Gather", [flat, _graph.current.const(indices, I64)], axis=1)  # y[b, j] = flat[b, indices[j]]
     return Traced(output, indices.shape, value.dtype)
 
 
@@ -41,10 +41,10 @@ def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
     num_indexed = len(key)
     if num_indexed > table.ndim:
         raise IndexError("too many indices")
-    flat_index, stride = _flat_index(table.shape, key)
-    data = table.reshape((stride,) + table.shape[num_indexed:])
+    flat_index, stride = _flat_index(table.shape, key)  # f = row-major position over the k indexed axes, stride = d_0 ... d_{k-1}
+    data = table.reshape((stride,) + table.shape[num_indexed:])  # (d_0, ..., d_{k-1}, *rest) -> (d_0 ... d_{k-1}, *rest)
     flat_index = _cast(cast(Traced, flat_index), I64)  # some index is traced
-    output = _graph.current.op("Gather", [_graph.current.const(data, _canonical_dtype(table.dtype)), flat_index.name], axis=0)
+    output = _graph.current.op("Gather", [_graph.current.const(data, _canonical_dtype(table.dtype)), flat_index.name], axis=0)  # y[b, ...] = data[f[b, ...], ...]
     return Traced(output, flat_index.shape + table.shape[num_indexed:], _canonical_dtype(table.dtype))
 
 
@@ -60,12 +60,12 @@ def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, in
             raise NotImplementedError("mixing slices and traced indices")
         if isinstance(index, Traced):
             wide_index = _cast(index, I64)
-            index = where(wide_index < 0, wide_index + size, wide_index)
+            index = where(wide_index < 0, wide_index + size, wide_index)  # i < 0 -> i + d
         else:
-            index = np.asarray(index) % size
-        term = index * stride
-        flat_index = term if flat_index is None else cast("Array", flat_index) + term
-        stride *= size
+            index = np.asarray(index) % size  # i mod d
+        term = index * stride  # i_dim * prod_{j > dim} d_j
+        flat_index = term if flat_index is None else cast("Array", flat_index) + term  # f = sum_dim i_dim * prod_{j > dim} d_j (row-major)
+        stride *= size  # prod of the sizes from `dim` on
     return cast("ArrayLike", flat_index), stride
 
 
@@ -77,9 +77,9 @@ def _gather_traced(value: Traced, key: Sequence[Any]) -> Traced:
     # element with GatherND (batch_dims=1 keeps each batch element's data separate).
     flat_index = _cast(flat_index if isinstance(flat_index, Traced) else _batch_const(flat_index, value), I64)
     trailing_shape = list(value.shape[num_indexed:])
-    data = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([0, flat_size] + trailing_shape, I64)]), [flat_size] + trailing_shape, value.dtype).name
-    indices = _graph.current.op("Unsqueeze", [flat_index.name, _graph.current.const([-1], I64)])
-    output = _graph.current.op("GatherND", [data, indices], batch_dims=1)
+    data = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([0, flat_size] + trailing_shape, I64)]), [flat_size] + trailing_shape, value.dtype).name  # (B, d_0, ..., d_{k-1}, *rest) -> (B, d_0 ... d_{k-1}, *rest)
+    indices = _graph.current.op("Unsqueeze", [flat_index.name, _graph.current.const([-1], I64)])  # (B, ...) -> (B, ..., 1): one coordinate per lookup
+    output = _graph.current.op("GatherND", [data, indices], batch_dims=1)  # y[b, ...] = data[b, f[b, ...]]
     return Traced(output, flat_index.shape + tuple(trailing_shape), value.dtype)
 
 
@@ -87,7 +87,7 @@ def diagonal(x: ArrayLike, offset: int = 0, axis1: int = 0, axis2: int = 1) -> A
     if not isinstance(x, Traced):
         return _as_constant(np.diagonal(x, offset, axis1, axis2))
     # Take the diagonal of the flat positions with NumPy, then Gather them from the flat value.
-    indices = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)
+    indices = np.diagonal(np.arange(x.size).reshape(x.shape), offset, axis1, axis2)  # flat positions of x[..., i, i + offset, ...]
     return _gather_positions(x, indices)
 
 
@@ -95,20 +95,20 @@ def _take_constant(value: Traced, indices: ConstantLike, axis: int) -> Traced:
     """Gather along a logical axis of a traced value with constant, in-range indices."""
     indices = np.asarray(indices)
     dim = axis % value.ndim
-    output = _graph.current.op("Gather", [value.name, _graph.current.const(indices, I64)], axis=dim + 1)
-    return Traced(output, value.shape[:dim] + indices.shape + value.shape[dim + 1:], value.dtype)
+    output = _graph.current.op("Gather", [value.name, _graph.current.const(indices, I64)], axis=dim + 1)  # y[..., j, ...] = x[..., indices[j], ...] along `dim`
+    return Traced(output, value.shape[:dim] + indices.shape + value.shape[dim + 1:], value.dtype)  # axis `dim` is replaced by the shape of the indices
 
 
 def _take_traced(value: Traced, indices: Traced, axis: int) -> Array:
     """Like _take_constant, but the indices are traced (they differ between batch elements, hence GatherElements)."""
     dim = axis % value.ndim
     prefix, size, suffix = value.shape[:dim], value.shape[dim], value.shape[dim + 1:]
-    num_indices, num_before, num_after = (int(np.prod(dims)) for dims in (indices.shape, prefix, suffix))
-    data = cast(Traced, reshape(value, (num_before, size, num_after)))
-    repeated = cast(Traced, broadcast_to(reshape(indices, (1, num_indices, 1)), (num_before, num_indices, num_after)))
-    output = _graph.current.op("GatherElements", [data.name, _cast(repeated, I64).name], axis=2)
+    num_indices, num_before, num_after = (int(np.prod(dims)) for dims in (indices.shape, prefix, suffix))  # P = prod(prefix), N = prod(indices), S = prod(suffix)
+    data = cast(Traced, reshape(value, (num_before, size, num_after)))  # (P, d, S)
+    repeated = cast(Traced, broadcast_to(reshape(indices, (1, num_indices, 1)), (num_before, num_indices, num_after)))  # (P, N, S) with idx[p, n, s] = indices[n]
+    output = _graph.current.op("GatherElements", [data.name, _cast(repeated, I64).name], axis=2)  # y[b, p, n, s] = data[b, p, idx[b, p, n, s], s]
     gathered = Traced(output, (num_before, num_indices, num_after), value.dtype)
-    return reshape(gathered, prefix + indices.shape + suffix)
+    return reshape(gathered, prefix + indices.shape + suffix)  # (P, N, S) -> (*prefix, *indices.shape, *suffix)
 
 
 # Value that JAX writes into out-of-bounds positions of `take` for each dtype.
@@ -117,7 +117,7 @@ def _default_fill(dtype: np.dtype) -> float | bool | int:
         return np.nan
     if dtype.kind == "b":
         return True
-    return np.iinfo(dtype).min if dtype.kind == "i" else np.iinfo(dtype).max
+    return np.iinfo(dtype).min if dtype.kind == "i" else np.iinfo(dtype).max  # int: -2^31; uint: 2^32 - 1
 
 
 def take(a: ArrayLike, indices: ArrayLike, axis: int | None = None, out: None = None, mode: str | None = None,
@@ -136,12 +136,12 @@ def take(a: ArrayLike, indices: ArrayLike, axis: int | None = None, out: None = 
     # "wrap" reduces the indices modulo the size and "clip" clamps them. "fill" counts negative
     # indices from the end once, remembers what is still out of range, and overwrites it below.
     if mode == "wrap":
-        indices = mod(indices, size)
+        indices = mod(indices, size)  # i mod d in [0, d)
     else:
         if mode == "fill":
-            indices = where(less(indices, 0), add(indices, size), indices)
-            invalid = logical_or(less(indices, 0), greater_equal(indices, size))
-        indices = clip(indices, 0, size - 1)
+            indices = where(less(indices, 0), add(indices, size), indices)  # i < 0 -> i + d
+            invalid = logical_or(less(indices, 0), greater_equal(indices, size))  # i outside [0, d)
+        indices = clip(indices, 0, size - 1)  # min(max(i, 0), d - 1)
     if isinstance(indices, Traced):
         value = a if isinstance(a, Traced) else _batch_const(a, cast(Traced, batch_ref))
         result = _take_traced(value, indices, dim)
@@ -152,9 +152,9 @@ def take(a: ArrayLike, indices: ArrayLike, axis: int | None = None, out: None = 
     if invalid is None or (not isinstance(invalid, Traced) and not np.any(invalid)):
         return result
     # Align the mask with the taken axes so it broadcasts against the result.
-    invalid = reshape(invalid, (1,) * dim + shape(invalid) + (1,) * (a.ndim - dim - 1))
+    invalid = reshape(invalid, (1,) * dim + shape(invalid) + (1,) * (a.ndim - dim - 1))  # aligned with the result: (1,)*dim + idx shape + (1,)*rest
     fill = np.asarray(_default_fill(a.dtype) if fill_value is None else fill_value, a.dtype)
-    return where(invalid, fill, result)
+    return where(invalid, fill, result)  # out-of-range positions take `fill`
 
 
 # Reversing an axis is a Gather with descending indices.
@@ -163,7 +163,7 @@ def flip(m: ArrayLike, axis: Axis = None) -> Array:
         return _as_constant(np.flip(m, axis))
     flipped = m
     for dim in _normalize_axes(m, axis):
-        flipped = _take_constant(flipped, np.arange(flipped.shape[dim])[::-1], dim)
+        flipped = _take_constant(flipped, np.arange(flipped.shape[dim])[::-1], dim)  # y[i] = x[d - 1 - i]
     return flipped
 
 
@@ -185,9 +185,9 @@ def roll(a: ArrayLike, shift: ArrayLike | Sequence[ArrayLike], axis: Axis = None
         if size == 0:
             continue
         if isinstance(amount, Traced):
-            value = cast(Traced, _take_traced(value, cast(Traced, mod(subtract(np.arange(size), amount), size)), dim))
+            value = cast(Traced, _take_traced(value, cast(Traced, mod(subtract(np.arange(size), amount), size)), dim))  # y[i] = x[(i - s) mod d]
         else:
-            value = _take_constant(value, np.roll(np.arange(size), cast("int", amount)), dim)
+            value = _take_constant(value, np.roll(np.arange(size), cast("int", amount)), dim)  # y[i] = x[(i - s) mod d]
     return reshape(value, original_shape)
 
 
@@ -198,7 +198,7 @@ def repeat(a: ArrayLike, repeats: int | Sequence[int], axis: int | None = None, 
     a = array(a)
     if axis is None:
         a, axis = ravel(a), 0
-    indices = np.repeat(np.arange(a.shape[axis]), repeats)
+    indices = np.repeat(np.arange(a.shape[axis]), repeats)  # [0]*r_0 + [1]*r_1 + ...
     if total_repeat_length is not None:  # truncate, or pad by repeating the last value
         indices = indices[:total_repeat_length]
         indices = np.pad(indices, (0, total_repeat_length - len(indices)), mode="edge")
@@ -213,11 +213,11 @@ def tile(A: ArrayLike, reps: ShapeLike) -> Array:
         return _as_constant(np.tile(A, reps))
     reps = tuple(reps) if np.iterable(reps) else (reps,)
     new_ndim = builtins.max(A.ndim, len(reps))
-    reps = (1,) * (new_ndim - len(reps)) + reps
-    result = cast(Traced, reshape(A, (1,) * (new_ndim - A.ndim) + A.shape))
+    reps = (1,) * (new_ndim - len(reps)) + reps  # pad reps on the left to rank n
+    result = cast(Traced, reshape(A, (1,) * (new_ndim - A.ndim) + A.shape))  # pad A on the left with size-1 axes
     for dim, count in enumerate(reps):
         if count != 1:
-            result = _take_constant(result, np.tile(np.arange(result.shape[dim]), count), dim)
+            result = _take_constant(result, np.tile(np.arange(result.shape[dim]), count), dim)  # indices [0..d-1] repeated `count` times: y[i] = x[i mod d]
     return result
 
 
@@ -225,7 +225,7 @@ def tile(A: ArrayLike, reps: ShapeLike) -> Array:
 def split(ary: ArrayLike, indices_or_sections: int | Sequence[int], axis: int = 0) -> list[Array]:
     if not isinstance(ary, Traced):
         return [_as_constant(part) for part in np.split(np.asarray(ary), indices_or_sections, axis)]
-    parts = np.split(np.arange(ary.shape[axis]), indices_or_sections)
+    parts = np.split(np.arange(ary.shape[axis]), indices_or_sections)  # consecutive index ranges [s_k, s_{k+1})
     return [_take_constant(ary, part, axis) for part in parts]
 
 
@@ -239,7 +239,7 @@ def pad(array: ArrayLike, pad_width: Any, mode: str = "constant", **kwargs: Any)
     allowed = {"constant_values"} if mode == "constant" else set()
     if mode not in ("constant",) + _PAD_INDEX_MODES or set(kwargs) - allowed:
         raise NotImplementedError(f"jnp.pad on a traced value does not support mode={mode!r} with {sorted(kwargs)}")
-    widths = np.broadcast_to(pad_width, (array.ndim, 2))
+    widths = np.broadcast_to(pad_width, (array.ndim, 2))  # (before, after) per axis
     constant_values = kwargs.get("constant_values", 0)
     if _contains_traced(constant_values):
         raise NotImplementedError("jnp.pad: traced constant_values are not supported yet")
@@ -255,9 +255,9 @@ def pad(array: ArrayLike, pad_width: Any, mode: str = "constant", **kwargs: Any)
                 np.full(result.shape[:dim] + (int(width),) + result.shape[dim + 1:], fill).astype(result.dtype)
                 for width, fill in zip((before, after), fills[dim])
             ]
-            result = cast(Traced, concatenate([parts[0], result, parts[1]], axis=dim))
+            result = cast(Traced, concatenate([parts[0], result, parts[1]], axis=dim))  # [c]*before | x | [c]*after
         else:
-            result = _take_constant(result, np.pad(np.arange(result.shape[dim]), (before, after), mode), dim)
+            result = _take_constant(result, np.pad(np.arange(result.shape[dim]), (before, after), mode), dim)  # pad the index range [0, d) with the same mode, then y[i] = x[idx[i]]
     return result
 
 
@@ -270,7 +270,7 @@ def diag(v: ArrayLike, k: int = 0) -> Array:
     if v.ndim != 1:
         raise ValueError("jnp.diag requires a 1-D or 2-D array")
     length = v.shape[0]
-    indices = np.diag(np.arange(1, length + 1), k) - 1
+    indices = np.diag(np.arange(1, length + 1), k) - 1  # M[i, i + k] = i (position in v), -1 elsewhere
     indices[indices < 0] = length  # off-diagonal positions read the appended zero
     return _take_constant(cast(Traced, concatenate([v, np.zeros(1, v.dtype)])), indices, 0)
 
@@ -281,8 +281,8 @@ def _triangle(m: ArrayLike, numpy_func: _NamedFunction, k: int) -> Array:
         raise ValueError(f"jnp.{numpy_func.__name__} requires an array that is at least 2-D")
     if not isinstance(m, Traced):
         return _as_constant(numpy_func(m, k))
-    mask = numpy_func(np.ones(m.shape[-2:], bool), k)
-    return where(mask, m, np.zeros((), m.dtype))
+    mask = numpy_func(np.ones(m.shape[-2:], bool), k)  # tril: [j <= i + k]; triu: [j >= i + k]
+    return where(mask, m, np.zeros((), m.dtype))  # m_ij * mask_ij
 
 
 def tril(m: ArrayLike, k: int = 0) -> Array:
@@ -308,7 +308,7 @@ def diff(a: ArrayLike, n: int = 1, axis: int = -1, prepend: ArrayLike | None = N
             continue
         part = array(part)
         if part.ndim == 0:
-            part = broadcast_to(part, a.shape[:dim] + (1,) + a.shape[dim + 1:])
+            part = broadcast_to(part, a.shape[:dim] + (1,) + a.shape[dim + 1:])  # a scalar becomes one slice along `dim`
         parts.append(part)
     if len(parts) > 1:
         a = concatenate(parts, axis=dim)
@@ -316,7 +316,7 @@ def diff(a: ArrayLike, n: int = 1, axis: int = -1, prepend: ArrayLike | None = N
         return _as_constant(np.diff(np.asarray(a), n, dim))
     for _ in range(n):
         size = a.shape[dim]
-        upper = _take_constant(a, np.arange(1, size), dim)
-        lower = _take_constant(a, np.arange(builtins.max(size - 1, 0)), dim)
-        a = upper != lower if a.dtype == BOOL else upper - lower
+        upper = _take_constant(a, np.arange(1, size), dim)  # x[1:]
+        lower = _take_constant(a, np.arange(builtins.max(size - 1, 0)), dim)  # x[:-1]
+        a = upper != lower if a.dtype == BOOL else upper - lower  # (Delta x)_i = x_{i+1} - x_i; applied n times gives Delta^n x
     return a
