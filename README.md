@@ -203,6 +203,8 @@ uv run --extra test pytest -q --ignore=tests/test_pyodide.py
 
 ## References
 
+- [kach/memo](https://github.com/kach/memo): probabilistic programming using JAX
+
 - [jameskermode/marimo-jax-onnx-demo](https://github.com/jameskermode/marimo-jax-onnx-demo): exporting JAX to ONNX and
   running it in marimo's WASM version
 - [google/jaxonnxruntime](https://github.com/google/jaxonnxruntime): the opposite direction (ONNX to JAX); useful for
