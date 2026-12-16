@@ -5,7 +5,7 @@ Functions not defined here fall back to NumPy (but cannot be used on traced valu
 """
 from typing import Any
 
-# The implementations live in _trace.py; this module only gives them their jnp names.
+# The implementations live in the _trace package; this module only gives them their jnp names.
 from ._trace import (  # noqa: F401
     _numpy_fallback,
     abs,

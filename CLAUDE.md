@@ -13,7 +13,11 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 5. The model runs on onnxruntime-web (via Pyodide `run_sync`) or onnxruntime; sessions are cached by model bytes.
 
 ## Layout (src/jaxort, ~3k lines)
-- `_trace.py` tracing core (`Traced`, `ConstArray`, jit, vmap, jnp ops)
+- `_trace/` tracing core and the jnp ops; `__init__.py` re-exports what the other modules use (`core.where`, ...)
+  - `_array.py` (`Traced`, `ConstArray`), `_graph.py` (the graph being recorded), `_types.py` (aliases, dtypes)
+  - `_primitives.py` (casts, broadcasting ops, `_with_vjp`), `_transforms.py` (jit, vmap, eval_shape), `_control.py` (Loop)
+  - jnp ops: `_shaping.py`, `_select.py` (`where`), `_elementwise.py`, `_arithmetic.py`, `_reductions.py`,
+    `_products.py`, `_indexing.py`; `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
 - `_ad.py` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
@@ -46,7 +50,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
 - Factorizations (`cholesky`, LU) loop over rows: ~2 ms for Cholesky at n = 100, ~20 ms at n = 300; LU about 4x that
 - `where` with two traced float operands (and so a traced `cond`) takes about twice as long as one Where: onnxruntime's
-  Where turns -0.0 into +0.0, and keeping it costs three Where nodes and a Mul (see `where` in `_trace.py`)
+  Where turns -0.0 into +0.0, and keeping it costs three Where nodes and a Mul (see `where` in `_trace/_select.py`)
 
 ## Tests
 - pytest: numpy ops, grad, lax, random, tree, ONNX writer, and an end-to-end test of a third-party library that imports `jax`
@@ -59,7 +63,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - Exception: public functions keep JAX's parameter names (`x`, `a`, `xs`, `key`, `f`, `p`, ...) so keyword calls work.
 
 ## Types
-- Every function annotates its parameters and return value. The shared aliases live in `_trace.py`: `Array`
+- Every function annotates its parameters and return value. The shared aliases live in `_trace/_types.py`: `Array`
   (`Traced | ConstArray`, what jnp functions return), `ArrayLike` (what they accept, as in JAX: arrays and scalars, not
   lists), `ConstantLike`, `DTypeLike`, `Axis`, `ShapeLike`, `Shape`.
 - `uv run --extra test --with ty ty check` must pass. Where the code knows a value is traced but ty cannot (e.g. after

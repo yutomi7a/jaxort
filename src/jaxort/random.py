@@ -469,7 +469,7 @@ def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
     """
     if not isinstance(sort_keys, Traced):
         return np.argsort(np.asarray(sort_keys), kind="stable").astype(np.int32)
-    graph = core._graph
+    graph = core._graph.current
     (size,) = sort_keys.shape
     wide = graph.op("Cast", [sort_keys.name], to=7)  # int64
     positions = graph.const(np.arange(size, dtype=np.int64)[None, :])

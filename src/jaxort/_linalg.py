@@ -40,7 +40,7 @@ def _select(condition: ArrayLike, on_true: ArrayLike, on_false: ArrayLike) -> Ar
     if core._first_traced(condition, on_true, on_false) is None:
         constants = (cast("core.ConstantLike", operand) for operand in (condition, on_true, on_false))
         return core._as_constant(np.where(*constants).astype(np.float32))
-    graph = core._graph
+    graph = core._graph.current
     shape = np.broadcast_shapes(*(core.shape(operand) for operand in (condition, on_true, on_false)))
 
     def as_input(operand: ArrayLike, dtype: np.dtype) -> str:
@@ -83,7 +83,7 @@ def _apply(function: Callable[..., Any], *operands: ArrayLike, **options: Any) -
     arrays = [_inexact(operand) for operand in operands]
     if core._first_traced(*arrays) is not None:
         return function(*arrays, **options)
-    graph = core._graph
+    graph = core._graph.current
     if graph is None:
         key = (function, tuple(sorted(options.items())))
         if key not in _EAGER:

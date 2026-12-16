@@ -30,7 +30,7 @@ _NONDIFF = {
 
 # Read through the module so that the graph currently being recorded is always seen.
 def _current_graph() -> core.Graph:
-    return core._graph
+    return core._graph.current
 
 
 def _val(name: str) -> Array:
@@ -612,7 +612,7 @@ def value_and_grad(fun: Callable[..., Any], argnums: int | Sequence[int] = 0, ha
     eager = _eager(traced, diff_argnums)
 
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        if core._graph is None:
+        if core._graph.current is None:
             return eager(*args, **kwargs)
         return traced(*args, **kwargs)
     wrapped.__name__ = getattr(fun, "__name__", "value_and_grad")
@@ -677,7 +677,7 @@ def jacrev(fun: Callable[..., Any], argnums: int | Sequence[int] = 0, has_aux: b
     eager = _eager(traced, diff_argnums)
 
     def wrapped(*args: Any) -> Any:
-        return eager(*args) if core._graph is None else traced(*args)
+        return eager(*args) if core._graph.current is None else traced(*args)
     return wrapped
 
 

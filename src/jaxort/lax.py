@@ -20,13 +20,13 @@ __all__ = ["cond", "fori_loop", "map", "scan", "select", "stop_gradient", "switc
 
 def _ref(*trees: Any) -> Traced | None:
     """Batch-axis reference for recording a loop. None means the loop may be computed right away as a Python loop."""
-    if core._graph is None:
+    if core._graph.current is None:
         return None
     for tree in trees:
         for leaf in tree_leaves(tree):
             if isinstance(leaf, Traced):
                 return leaf
-    return core._graph.batch_ref
+    return core._graph.current.batch_ref
 
 
 def _auto_jit(func: Callable[..., Any], *args: Any) -> Any:
@@ -58,7 +58,7 @@ def scan(f: Callable[[Any, Any], tuple[Any, Any]], init: Any, xs: Any = None, le
 
     # Outside a trace: compile the whole loop. Without any array inputs, or without a batch
     # reference, simply run it in Python.
-    if core._graph is None:
+    if core._graph.current is None:
         if _has_leaves(init, xs):
             return _auto_jit(lambda carry_in, xs_in: scan(f, carry_in, xs_in, length, reverse), init, xs)
         return _scan_python(f, init, xs, length, reverse)
@@ -132,7 +132,7 @@ def fori_loop(lower: ArrayLike, upper: ArrayLike, body_fun: Callable[[Any, Any],
     if concrete:
         start, stop = int(lower), int(upper)
         num_iters = builtins_max(stop - start, 0)
-        if core._graph is None:
+        if core._graph.current is None:
             if _has_leaves(init_val):
                 return _auto_jit(lambda initial: fori_loop(start, stop, body_fun, initial), init_val)
             value = init_val
@@ -179,7 +179,7 @@ builtins_max = max
 
 def while_loop(cond_fun: Callable[[Any], ArrayLike], body_fun: Callable[[Any], Any], init_val: Any) -> Any:
     """Repeat `val = body_fun(val)` while `cond_fun(val)` is true."""
-    if core._graph is None:
+    if core._graph.current is None:
         if _has_leaves(init_val):
             return _auto_jit(lambda initial: while_loop(cond_fun, body_fun, initial), init_val)
         value = init_val
