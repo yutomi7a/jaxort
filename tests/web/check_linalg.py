@@ -1,7 +1,8 @@
 """Script that runs jax.numpy.linalg, jax.scipy.linalg and jax.scipy.stats in both Pyodide and plain Python so their
 outputs can be compared.
 
-Checks the factorization Loops (GatherElements, Where, MatMul inside an ONNX Loop) and their gradients on onnxruntime-web.
+Checks the factorization Loops (GatherElements, Where, MatMul inside an ONNX Loop) and their gradients on onnxruntime-web,
+and, on matrices larger than a block, the Slice, Trilu and Concat nodes that join the blocks.
 """
 import json
 import sys
@@ -20,6 +21,10 @@ general = rng.normal(size=(4, 4)).astype(numpy.float32)
 rhs = rng.normal(size=(5, 2)).astype(numpy.float32)
 batch = numpy.stack([spd[:3, :3], 2 * spd[:3, :3]])
 points = numpy.array([0.0, -0.0, 1e-30, 0.5, 2.0, 3e38, numpy.inf, -numpy.inf, numpy.nan, -1.0], numpy.float32)
+# Larger than a block, so factorized by halves. Rows of the general matrix are permuted to make LU swap them.
+large_factor = rng.normal(size=(150, 150))
+large_spd = (large_factor @ large_factor.T / 150 + numpy.eye(150)).astype(numpy.float32)
+large_general = (large_factor / 150 + numpy.eye(150))[rng.permutation(150)].astype(numpy.float32)
 
 
 def gp_loss(log_params):
@@ -63,6 +68,12 @@ results = {
     "dirichlet_logpdf": jax.jit(stats.dirichlet.logpdf)(numpy.array([0.2, 0.3, 0.5], numpy.float32), numpy.array([0.5, 2.0, 3.0], numpy.float32)),
     "betaln": jax.jit(jax.scipy.special.betaln)(numpy.array([0.5, 2.0, 9.0, 1e6], numpy.float32), numpy.array([0.5, 30.0, 20.0, 1.0], numpy.float32)),
     "stats_grad": jax.grad(lambda a: stats.gamma.logpdf(1.7, a) + stats.beta.logpdf(0.3, a, 2.0) + stats.t.logpdf(0.7, a))(1.0),
+    # Sums over the columns keep the printed result short.
+    "large_cholesky": jax.jit(lambda a: jnp.linalg.cholesky(a).sum(0))(large_spd),
+    "large_solve": jax.jit(jnp.linalg.solve)(large_general, large_spd[:, 0]),
+    "large_inv": jax.jit(lambda a: jnp.linalg.inv(a).sum(0))(large_general),
+    "large_slogdet": jax.jit(jnp.linalg.slogdet)(large_general),
+    "large_grad": jax.grad(lambda a: jnp.sum(jnp.log(jnp.diagonal(jnp.linalg.cholesky(a)))) + jnp.linalg.slogdet(a)[1])(large_spd).sum(0),
     # A right-hand side with no columns: reshapes and broadcasts of arrays without elements.
     "solve_no_columns_grad": jax.grad(lambda a: jnp.sum(jnp.linalg.solve(a, numpy.zeros((4, 0), numpy.float32))))(general),
     "empty_reshape_grad": jax.grad(lambda x: jnp.sum(x.reshape(0, 3)) + jnp.sum(x.ravel()))(numpy.zeros((3, 0), numpy.float32)),

@@ -212,6 +212,12 @@ def _vjp_where(inputs: list[str], output: str, attrs: dict[str, Any], cotangent:
     ]
 
 
+# Only the kept triangle depends on the input.
+def _vjp_trilu(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
+    graph = _current_graph()
+    return [Traced(graph.op("Trilu", [cotangent.name, inputs[1]], **attrs), cotangent.shape, cotangent.dtype), None]
+
+
 # Slice the cotangent back into one piece per input.
 def _vjp_concat(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
     axis = attrs["axis"] - 1
@@ -271,5 +277,5 @@ _RULES: dict[str, Rule] = {
     "Reshape": _vjp_reshape, "Unsqueeze": _vjp_reshape, "Squeeze": _vjp_reshape,
     "Expand": _vjp_expand, "Transpose": _vjp_transpose,
     "Gather": _vjp_gather, "GatherElements": _vjp_gather_elements, "GatherND": _vjp_gather_nd, "ScatterElements": _vjp_scatter,
-    "Where": _vjp_where, "Concat": _vjp_concat, "CumSum": _vjp_cumsum, "MatMul": _vjp_matmul,
+    "Where": _vjp_where, "Concat": _vjp_concat, "CumSum": _vjp_cumsum, "MatMul": _vjp_matmul, "Trilu": _vjp_trilu,
 }

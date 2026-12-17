@@ -1,11 +1,12 @@
 """Stand-in for `jax.numpy.linalg` (`jnp.linalg`), and the linear algebra behind `jax.scipy.linalg`.
 Functions not defined here fall back to NumPy (but cannot be used on traced values).
 
-ONNX has no Cholesky or triangular solve, so each is recorded as an ONNX Loop over the n rows or
-columns (n is static), whose body works on whole rows and columns. The matrices may have leading
-batch axes. Each of these primitives computes its value from stop_gradient copies and has its own
-VJP rule (core._with_vjp) written with the primitives themselves, so gradients do not go through the
-loops and can be differentiated again (hessian).
+ONNX has no Cholesky or triangular solve, so they are built from ONNX ops. n is static, so a large
+matrix is split in halves at trace time, recursively, down to blocks of _BLOCK rows: the blocks are
+factorized by ONNX Loops over their rows or columns, and the rest of the work is large MatMuls. The
+matrices may have leading batch axes. Each of these primitives computes its value from stop_gradient
+copies and has its own VJP rule (core._with_vjp) written with the primitives themselves, so gradients
+do not go through the loops and can be differentiated again (hessian).
 """
 from __future__ import annotations
 
@@ -58,12 +59,48 @@ def _pick(value: Array, index: Traced, axis: int) -> Array:
     return core.squeeze(core._take_traced(cast(Traced, value), cast(Traced, core.reshape(index, (1,))), axis), axis)
 
 
-def _triangle(size: int, lower: bool, unit_diagonal: bool = False) -> np.ndarray:
-    """Boolean mask of the triangle a triangular solve reads (without the diagonal if it is a unit diagonal)."""
-    ones = np.ones((size, size), bool)
-    if lower:
-        return np.tril(ones, -1 if unit_diagonal else 0)
-    return np.triu(ones, 1 if unit_diagonal else 0)
+# The row loops take one iteration per row, and each iteration rewrites the whole block: matrices larger
+# than this are split first.
+_BLOCK = 64
+
+
+def _slice(value: Array, start: int, stop: int, axis: int) -> Traced:
+    """value[..., start:stop, ...] along the (negative) `axis` of a traced value, as one ONNX Slice
+    (indexing with a slice records an index per element)."""
+    traced = cast(Traced, value)
+    graph = core._graph.current
+    bounds = [graph.const([bound], core.I64) for bound in (start, stop, traced.ndim + axis + 1)]  # + 1: batch axis
+    shape = list(traced.shape)
+    shape[axis] = stop - start
+    return Traced(graph.op("Slice", [traced.name, *bounds]), tuple(shape), traced.dtype)
+
+
+def _split(value: Array, at: int, axis: int) -> tuple[Traced, Traced]:
+    """The parts of a traced value before and from index `at` of the (negative) `axis`."""
+    return _slice(value, 0, at, axis), _slice(value, at, core.shape(value)[axis], axis)
+
+
+def _gather(value: Array, indices: Array, axis: int) -> Traced:
+    """jnp.take_along_axis for traced values of the same shape with indices in range, along the (negative)
+    `axis`, as one ONNX GatherElements."""
+    traced = cast(Traced, value)
+    positions = core._cast(cast(Traced, indices), core.I64)
+    output = core._graph.current.op("GatherElements", [traced.name, positions.name], axis=traced.ndim + axis + 1)
+    return Traced(output, traced.shape, traced.dtype)
+
+
+def _keep_triangle(value: Array, lower: bool, offset: int = 0) -> Traced:
+    """jnp.tril (lower) or jnp.triu of traced matrices, as one ONNX Trilu (jnp.tril and jnp.triu put an
+    n x n mask into the model)."""
+    traced = cast(Traced, value)
+    graph = core._graph.current
+    output = graph.op("Trilu", [traced.name, graph.const([offset], core.I64)], upper=int(not lower))
+    return Traced(output, traced.shape, traced.dtype)
+
+
+def _filled(shape: tuple[int, ...], value: float, batch_ref: Traced) -> Array:
+    """A traced array of `shape` filled with `value`, expanded at run time from a scalar."""
+    return core.broadcast_to(core._batch_const(np.float32(value), batch_ref), shape)
 
 
 def _as_traced(value: ArrayLike, batch_ref: Traced) -> Traced:
@@ -101,16 +138,11 @@ def _check_square(a: ArrayLike, name: str) -> None:
 
 # ---------------------------------------------------------------- Cholesky
 
-def _cholesky_value(a: Traced) -> Array:
-    """Lower Cholesky factor of `a` (..., n, n), reading only its lower triangle.
-
-    Left-looking, one column per Loop iteration: column j is a[:, j] minus the products of the columns
-    before it, divided by its diagonal element. As with LAPACK (and so JAX), a pivot <= 0 makes the whole
-    lower triangle NaN. A NaN pivot is not reported as a failure: it only propagates through the arithmetic.
-    """
+def _cholesky_columns(a: Traced) -> tuple[Array, Array]:
+    """(factor, failures) of `a` (..., n, n): left-looking, one column per Loop iteration. Column j is a[:, j]
+    minus the products of the columns before it, divided by its diagonal element. failures (..., 1) is 1.0
+    where a pivot <= 0 was met."""
     size = a.shape[-1]
-    if size == 0:
-        return a
     positions = np.arange(size, dtype=np.int32)
 
     def body(column_index: Traced, carries: list[Traced]) -> tuple[list[Array], list[Array]]:
@@ -128,9 +160,40 @@ def _cholesky_value(a: Traced) -> Array:
     zeros = core._batch_const(np.zeros(a.shape, np.float32), a)
     no_failure = core._batch_const(np.zeros(a.shape[:-2] + (1,), np.float32), a)
     (factor, failures), _ = core._loop(size, [zeros, no_failure], body)
+    return factor, failures
+
+
+def _cholesky_blocks(a: Traced) -> tuple[Array, Array]:
+    """_cholesky_columns for any size. With a = [[A, .], [B, C]] split in halves, the factor is
+    [[L, 0], [M, N]] where L = chol(A), M = B L^-T and N = chol(C - M M^T). Only the lower triangle is read."""
+    size = a.shape[-1]
+    if size <= _BLOCK:
+        return _cholesky_columns(a)
+    half = size // 2
+    top, bottom = _split(a, half, -2)
+    top_left = _slice(top, 0, half, -1)
+    bottom_left, bottom_right = _split(bottom, half, -1)
+    factor_top, failures_top = _cholesky_blocks(top_left)
+    below = _transpose(_lower_solve_blocks(cast(Traced, factor_top), cast(Traced, _transpose(bottom_left)), False))
+    rest = bottom_right - core._batched_matmul(below, _transpose(below))
+    factor_bottom, failures_bottom = _cholesky_blocks(rest)
+    zeros = _filled(a.shape[:-2] + (half, size - half), 0.0, a)
+    factor = core.concatenate([core.concatenate([factor_top, zeros], -1),
+                               core.concatenate([below, factor_bottom], -1)], -2)
+    return factor, core.maximum(failures_top, failures_bottom)
+
+
+def _cholesky_value(a: Traced) -> Array:
+    """Lower Cholesky factor of `a` (..., n, n), reading only its lower triangle.
+
+    As with LAPACK (and so JAX), a pivot <= 0 makes the whole lower triangle NaN. A NaN pivot is not reported
+    as a failure: it only propagates through the arithmetic.
+    """
+    if a.shape[-1] == 0:
+        return a
+    factor, failures = _cholesky_blocks(a)
     succeeded = core.squeeze(failures, -1) == 0
-    failed = np.where(np.tril(np.ones((size, size), bool)), np.float32(np.nan), np.float32(0.0))
-    return _select(core.expand_dims(succeeded, (-1, -2)), factor, failed)
+    return _keep_triangle(_select(core.expand_dims(succeeded, (-1, -2)), factor, np.nan), lower=True)
 
 
 def _cholesky(a: Traced) -> Traced:
@@ -141,12 +204,11 @@ def _cholesky(a: Traced) -> Traced:
     # lower triangle and half the diagonal. Its transpose gives X = L^-T phi(L^T G) L^-1; as the factor
     # depends on the lower triangle only, the upper part of X is folded onto it.
     def vjp(cotangent: Traced) -> list[Array]:
-        size = a.shape[-1]
-        lower, diagonal = np.tril(np.ones((size, size), bool)), np.eye(size, dtype=bool)
-        middle = _select(lower, core._batched_matmul(_transpose(factor), cotangent), 0.0) * np.where(diagonal, 0.5, 1.0).astype(np.float32)
+        product = core._batched_matmul(_transpose(factor), cotangent)
+        middle = _keep_triangle(product, True, -1) + 0.5 * _keep_triangle(_keep_triangle(product, True), False)
         left = _triangular_solve(factor, middle, lower=True, transpose=True)
         full = _transpose(_triangular_solve(factor, _transpose(left), lower=True, transpose=True))
-        return [_select(np.tril(np.ones((size, size), bool), -1), full + _transpose(full), _select(diagonal, full, 0.0))]
+        return [_keep_triangle(full, True) + _keep_triangle(_transpose(full), True, -1)]
 
     factor = core._with_vjp(value, [a], vjp)
     return factor
@@ -154,13 +216,9 @@ def _cholesky(a: Traced) -> Traced:
 
 # ---------------------------------------------------------------- triangular solves
 
-def _lower_solve_value(a: Array, b: Array, unit_diagonal: bool) -> Array:
-    """x with tril(a) x = b for a (..., n, n) and b (..., n, k): forward substitution, one row per Loop iteration."""
+def _lower_solve_rows(a: Traced, b: Traced, unit_diagonal: bool) -> Array:
+    """Forward substitution, one row per Loop iteration."""
     size, columns = b.shape[-2], b.shape[-1]
-    if size == 0:
-        return b
-    batch_ref = cast(Traced, core._first_traced(a, b))  # the solves are recorded with at least one traced operand
-    a, b = _as_traced(a, batch_ref), _as_traced(b, batch_ref)
     positions = np.arange(size, dtype=np.int32)
     # Only the solved rows (above the current one) are nonzero, so a row of the strict lower triangle
     # times the solution so far is the sum of the known terms.
@@ -177,9 +235,33 @@ def _lower_solve_value(a: Array, b: Array, unit_diagonal: bool) -> Array:
         return [_select(is_row, core.expand_dims(residual, -2), solution)], []
 
     batch_shape = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
-    zeros = core._batch_const(np.zeros(batch_shape + (size, columns), np.float32), batch_ref)
+    zeros = cast(Traced, _filled(batch_shape + (size, columns), 0.0, a))
     (solution,), _ = core._loop(size, [zeros], body)
     return solution
+
+
+def _lower_solve_blocks(a: Traced, b: Traced, unit_diagonal: bool) -> Array:
+    """_lower_solve_rows for any size. With a = [[A, .], [B, C]] split in halves, solve with A for the first
+    half of the unknowns, move their terms B x to the right-hand side and solve with C for the rest."""
+    size = a.shape[-1]
+    if size <= _BLOCK:
+        return _lower_solve_rows(a, b, unit_diagonal)
+    half = size // 2
+    top, bottom = _split(a, half, -2)
+    bottom_left, bottom_right = _split(bottom, half, -1)
+    b_top, b_bottom = _split(b, half, -2)
+    x_top = _lower_solve_blocks(_slice(top, 0, half, -1), b_top, unit_diagonal)
+    rest = b_bottom - core._batched_matmul(bottom_left, x_top)
+    x_bottom = _lower_solve_blocks(bottom_right, rest, unit_diagonal)
+    return core.concatenate([x_top, x_bottom], -2)
+
+
+def _lower_solve_value(a: Array, b: Array, unit_diagonal: bool) -> Array:
+    """x with tril(a) x = b for a (..., n, n) and b (..., n, k)."""
+    if b.shape[-2] == 0:
+        return b
+    batch_ref = cast(Traced, core._first_traced(a, b))  # the solves are recorded with at least one traced operand
+    return _lower_solve_blocks(_as_traced(a, batch_ref), _as_traced(b, batch_ref), unit_diagonal)
 
 
 def _triangular_solve_value(a: Array, b: Array, lower: bool, transpose: bool, unit_diagonal: bool) -> Array:
@@ -207,7 +289,8 @@ def _triangular_solve(a: Array, b: Array, lower: bool, transpose: bool = False, 
         grads = []
         if isinstance(a, Traced):
             outer = core._batched_matmul(solution, _transpose(b_grad)) if transpose else core._batched_matmul(b_grad, _transpose(solution))
-            grads.append(_sum_to(_select(_triangle(a.shape[-1], lower, unit_diagonal), -outer, 0.0), a.shape))
+            offset = 0 if not unit_diagonal else -1 if lower else 1  # a unit diagonal is not read
+            grads.append(_sum_to(_keep_triangle(-outer, lower, offset), a.shape))
         if isinstance(b, Traced):
             grads.append(_sum_to(b_grad, b.shape))
         return grads
@@ -218,15 +301,11 @@ def _triangular_solve(a: Array, b: Array, lower: bool, transpose: bool = False, 
 
 # ---------------------------------------------------------------- LU with partial pivoting
 
-def _lu_value(a: Traced) -> tuple[Traced, Traced, Traced]:
-    """LU factorization of `a` (..., n, n) with partial pivoting, one column per Loop iteration (as LAPACK's getf2).
-
-    Returns (lu, permutation, permutation_sign): lu holds U and, below the diagonal, the multipliers of the
-    unit lower triangular L, with a[permutation] = L U. The permutation is float32 (exact up to 2^24 rows).
-    As in LAPACK, the first largest |value| is the pivot and a zero pivot column is left as it is.
-    """
-    size = a.shape[-1]
-    positions = np.arange(size, dtype=np.int32)
+def _lu_columns(a: Traced) -> tuple[Traced, Traced, Traced]:
+    """_lu_value for a narrow `a` (..., m, n) with m >= n: one column per Loop iteration (as LAPACK's getf2)."""
+    rows, columns = a.shape[-2:]
+    positions = np.arange(rows, dtype=np.int32)
+    column_positions = np.arange(columns, dtype=np.int32)
     float_positions = positions.astype(np.float32)
 
     def body(step: Traced, carries: list[Traced]) -> tuple[list[Array], list[Array]]:
@@ -248,32 +327,68 @@ def _lu_value(a: Traced) -> tuple[Traced, Traced, Traced]:
         pivot = core.expand_dims(_pick(column, step, -1), -1)
         below = core.greater(positions, step)
         multipliers = _select(below, column / _select(core.equal(pivot, 0.0), 1.0, pivot), 0.0)
-        right = core.greater(positions, step)
+        right = core.greater(column_positions, step)
         update = core.expand_dims(multipliers, -1) * core.expand_dims(pivot_row, -2)
         trailing = core.logical_and(core.expand_dims(below, -1), core.expand_dims(right, -2))
         matrix = _select(trailing, matrix - update, matrix)
-        in_column = core.logical_and(core.expand_dims(below, -1), core.expand_dims(is_step, -2))
+        is_column = core.equal(column_positions, step)
+        in_column = core.logical_and(core.expand_dims(below, -1), core.expand_dims(is_column, -2))
         matrix = _select(in_column, core.expand_dims(multipliers, -1), matrix)
         return [matrix, permutation, permutation_sign], []
 
     batch_shape = a.shape[:-2]
-    permutation = core._batch_const(np.broadcast_to(float_positions, batch_shape + (size,)), a)
+    permutation = core._batch_const(np.broadcast_to(float_positions, batch_shape + (rows,)), a)
     sign = core._batch_const(np.ones(batch_shape, np.float32), a)
-    (lu, permutation, permutation_sign), _ = core._loop(size, [a, permutation, sign], body)
+    (lu, permutation, permutation_sign), _ = core._loop(columns, [a, permutation, sign], body)
     return lu, permutation, permutation_sign
 
 
 def _pick_rows(matrix: Traced, is_row: ArrayLike) -> Array:
-    """The row of `matrix` (..., n, n) marked by the one-hot boolean `is_row` (..., n)."""
+    """The row of `matrix` (..., m, n) marked by the one-hot boolean `is_row` (..., m)."""
     return core.sum(_select(core.expand_dims(is_row, -1), matrix, 0.0), axis=-2)
+
+
+def _permute_rows(matrix: Array, permutation: Array) -> Traced:
+    """matrix[permutation] for matrix (..., m, k) and permutation (..., m) of the same batch shape."""
+    indices = core.broadcast_to(core.expand_dims(permutation, -1), core.shape(matrix))
+    return _gather(matrix, indices, -2)
+
+
+def _lu_value(a: Traced) -> tuple[Traced, Traced, Traced]:
+    """LU factorization of `a` (..., m, n), m >= n, with partial pivoting.
+
+    Returns (lu, permutation, permutation_sign): lu holds U and, below the diagonal, the multipliers of the
+    unit lower triangular L, with a[permutation] = L U. The permutation is float32 (exact up to 2^24 rows).
+    As in LAPACK, the first largest |value| is the pivot and a zero pivot column is left as it is.
+
+    Recursive (as LAPACK's getrf2): factorize the left half of the columns, apply its row swaps to the right
+    half, solve for the top of U there, subtract the product from the block below, factorize that block and
+    apply its row swaps to the multipliers on its left. The pivots are those of the column loop.
+    """
+    rows, columns = a.shape[-2:]
+    if columns <= _BLOCK:
+        return _lu_columns(a)
+    half = columns // 2
+    left_columns, right_columns = _split(a, half, -1)
+    left, permutation, sign = _lu_value(left_columns)
+    top, bottom = _split(_permute_rows(right_columns, permutation), half, -2)
+    left_top, left_bottom = _split(left, half, -2)
+    upper = _lower_solve_blocks(left_top, top, unit_diagonal=True)
+    rest = bottom - core._batched_matmul(left_bottom, upper)
+    trailing, trailing_permutation, trailing_sign = _lu_value(rest)
+    below = _permute_rows(left_bottom, trailing_permutation)
+    lu = core.concatenate([core.concatenate([left_top, below], -2), core.concatenate([upper, trailing], -2)], -1)
+    first, second = _split(permutation, half, -1)
+    permutation = core.concatenate([first, _gather(second, trailing_permutation, -1)], -1)
+    return cast(Traced, lu), cast(Traced, permutation), sign * trailing_sign
 
 
 def _lu_solve_value(lu: Traced, permutation: Traced, b: Array | np.ndarray) -> Array:
     """x with a x = b from the LU factorization of a, for b (..., n, k)."""
-    size = lu.shape[-1]
-    # Reorder the equations like the rows of a: one-hot rows of the permutation, applied with a MatMul.
-    permutation_matrix = core.equal(core.expand_dims(permutation, -1), np.arange(size, dtype=np.float32)).astype(F32)
-    permuted = core._batched_matmul(permutation_matrix, b)
+    batch_shape = np.broadcast_shapes(lu.shape[:-2], core.shape(b)[:-2])
+    b = core.broadcast_to(_as_traced(b, lu), batch_shape + core.shape(b)[-2:])
+    # Reorder the equations like the rows of a.
+    permuted = _permute_rows(b, core.broadcast_to(permutation, batch_shape + permutation.shape[-1:]))
     half = _lower_solve_value(lu, permuted, unit_diagonal=True)
     return _triangular_solve_value(lu, half, lower=False, transpose=False, unit_diagonal=False)
 
@@ -304,7 +419,10 @@ def _solve(a: Array, b: Array | np.ndarray) -> Array:
 
 
 def _inverse(a: Traced) -> Array:
-    return _solve(a, np.broadcast_to(np.eye(a.shape[-1], dtype=np.float32), a.shape))
+    if a.shape[-1] == 0:
+        return a
+    ones = _filled(a.shape, 1.0, a)
+    return _solve(a, _keep_triangle(_keep_triangle(ones, True), False))
 
 
 def _sign_and_log_abs_det(a: Traced) -> tuple[Array, Array, Array]:

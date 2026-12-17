@@ -78,8 +78,9 @@ Measured on a 4-core Linux CPU:
   computes every branch).
 - `where` with two traced float operands, and so a traced `cond`, costs about twice a single ONNX `Where`. This keeps
   `-0.0`, which onnxruntime's `Where` turns into `+0.0`.
-- Factorizations loop over rows: on a laptop `cholesky` takes about 0.2 ms at n = 10, 2 ms at n = 100 and 20 ms at
-  n = 300; LU-based `solve` and `slogdet` about four times as long.
+- Factorizations: `cholesky` takes about 0.3 ms at n = 10, 3 ms at n = 100, 15 ms at n = 300 and 70 ms at n = 1000;
+  LU-based `solve` and `slogdet` about 1 ms, 11 ms, 50 ms and 0.4 s. The first call also builds the model, which at
+  n = 1000 takes another 0.3–0.5 s.
 
 For small inputs, group work with `jit` and `vmap`. Outside them `jnp` and `jax.random` compute with NumPy, but each
 `lax` loop is a model run of its own.

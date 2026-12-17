@@ -21,7 +21,8 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - `_ad/` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
   - `_values.py` (value lookup, `_sum_to`), `_rules.py` (one VJP rule per ONNX op), `_loops.py` (Loop differentiation),
     `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian)
-- `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
+- `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU, each with its own VJP rule (`_with_vjp`). Matrices are
+  split in halves at trace time down to `_BLOCK` = 64 rows; ONNX Loops handle the blocks, `MatMul` joins them
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
@@ -50,7 +51,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Performance (4-core Linux CPU)
 - First call (trace + export + session): 2–14 ms
 - Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
-- Factorizations (`cholesky`, LU) loop over rows: ~2 ms for Cholesky at n = 100, ~20 ms at n = 300; LU about 4x that
+- Factorizations: ~3 ms for Cholesky at n = 100, ~15 ms at n = 300, ~70 ms at n = 1000; LU 11 ms, 50 ms and 0.4 s
 - `where` with two traced float operands (and so a traced `cond`) takes about twice as long as one Where: onnxruntime's
   Where turns -0.0 into +0.0, and keeping it costs three Where nodes and a Mul (see `where` in `_trace/_select.py`)
 

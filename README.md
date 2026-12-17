@@ -100,8 +100,9 @@ def leapfrog(q, p):
 - **Linear algebra**: `jnp.linalg` (`cholesky`, `solve`, `inv`, `slogdet`, `det`, `norm`) and `jax.scipy.linalg`
   (`cholesky`, `cho_factor`, `cho_solve`, `solve_triangular`, `solve`, `inv`, `det`), on traced values and with
   gradients and hessians. ONNX has no factorization ops, so Cholesky, triangular solves and LU (with partial pivoting)
-  are ONNX Loops with one iteration per row; their gradients use explicit rules, not the loops. Leading batch axes and
-  `vmap` work. As in JAX, a matrix that is not positive definite gives NaN from `cholesky`.
+  are ONNX Loops over rows, on blocks of at most 64 rows that are joined by matrix products; their gradients use
+  explicit rules, not the loops. Leading batch axes and `vmap` work. As in JAX, a matrix that is not positive definite
+  gives NaN from `cholesky`.
 - **`jax.scipy.stats`**: `norm`, `binom`, `bernoulli`, `poisson`, `gamma`, `beta`, `expon`, `uniform`, `t`,
   `dirichlet` and `multivariate_normal` (log densities and densities; some also cdf / sf / ppf).
 - **Other modules**: `jax.numpy` (most elementwise, reduction, indexing and shape functions), `jax.nn` (`relu`,
@@ -183,8 +184,9 @@ Measured on a 4-core Linux CPU:
   1M elements).
 - `where` with two traced float operands, and therefore a traced `cond`, costs about twice a single ONNX Where.
   onnxruntime's Where turns `-0.0` into `+0.0`, and keeping the sign takes three Where nodes and a multiply.
-- The factorizations run one Loop iteration per row, so they suit small matrices: on a laptop, `cholesky` takes about
-  0.2 ms at n = 10, 2 ms at n = 100 and 20 ms at n = 300; LU-based `solve` and `slogdet` about four times as long.
+- Factorizations: `cholesky` takes about 0.3 ms at n = 10, 3 ms at n = 100, 15 ms at n = 300 and 70 ms at n = 1000;
+  LU-based `solve` and `slogdet` about 1 ms, 11 ms, 50 ms and 0.4 s. The first call also builds the model, which at
+  n = 1000 takes another 0.3–0.5 s.
 
 ## Development
 

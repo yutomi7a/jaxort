@@ -36,8 +36,8 @@ gradient = jax.grad(lambda m: jnp.linalg.slogdet(m)[1])(a)
 - JAX's conventions are kept: only the triangle that is read matters; `cholesky` of a matrix that is not positive
   definite is NaN; `slogdet` of a singular matrix is `(0, -inf)`.
 - The gradient of `det` at an exactly singular matrix is NaN (JAX keeps it finite).
-- ONNX has no factorization operators, so each factorization is a loop with one iteration per row. This suits small
-  matrices: see [performance](onnx_and_runtime.md#performance).
+- ONNX has no factorization operators, so they are built from loops over rows, and large matrices are split into
+  blocks of at most 64 rows joined by matrix products: see [performance](onnx_and_runtime.md#performance).
 - `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values are not available on traced values.
 
 ## `jax.scipy.stats`

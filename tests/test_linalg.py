@@ -7,6 +7,7 @@ from _compare import assert_tree_close
 
 import jaxort
 import jaxort.numpy as jnp
+from jaxort import _linalg
 
 jax = pytest.importorskip("jax")
 real_jnp = jax.numpy
@@ -401,6 +402,150 @@ def test_scipy_inv_det():
     assert_tree_close(jaxort.jit(jaxort.scipy.linalg.det)(GENERAL), jax.scipy.linalg.det(GENERAL), tol=1e-5)
     with pytest.raises(ValueError):
         jaxort.scipy.linalg.solve(SPD, RHS, assume_a="banded")
+
+
+# ---------------------------------------------------------------- large matrices (factorized by blocks)
+
+@pytest.fixture(params=[1, 2, 3], ids=lambda size: f"block{size}")
+def small_blocks(request, monkeypatch):
+    """Split matrices down to blocks of a few rows, so that small matrices go through the recursion."""
+    monkeypatch.setattr(_linalg, "_BLOCK", request.param)
+
+
+@pytest.mark.parametrize("a", [spd(7), spd(8), spd(5, (2,))], ids=lambda a: str(a.shape))
+def test_blocked_cholesky(small_blocks, a):
+    assert_tree_close(jaxort.jit(jnp.linalg.cholesky)(a), real_jnp.linalg.cholesky(a), tol=1e-5)
+
+    def loss(n):
+        return lambda x: n.sum(n.sin(n.linalg.cholesky(x)))
+
+    assert_tree_close(jaxort.grad(loss(jnp))(a), jax.grad(loss(real_jnp))(a), tol=1e-5)
+
+
+# Only the lower triangle is read, and a failed pivot in any block makes the whole lower triangle NaN.
+@pytest.mark.parametrize("case", ["nan_above_diagonal", "fails_in_first_block", "fails_in_last_block", "batch_one_fails"])
+def test_blocked_cholesky_edge_cases(small_blocks, case):
+    a = spd(7)
+    if case == "nan_above_diagonal":
+        a[np.triu_indices(7, 1)] = np.nan
+    elif case == "fails_in_first_block":
+        a[0, 0] = -1
+    elif case == "fails_in_last_block":
+        a[6, 6] = -1
+    else:
+        a = np.stack([a, a])
+        a[1, 4, 4] = -1
+    expected = real_jnp.linalg.cholesky(a, symmetrize_input=False)
+    assert_tree_close(jaxort.jit(lambda x: jnp.linalg.cholesky(x, symmetrize_input=False))(a), expected, tol=1e-5)
+
+
+# A NaN pivot only propagates, wherever the blocks are cut (see test_cholesky_nan_input).
+def test_blocked_cholesky_nan_pivot(small_blocks):
+    a = np.array([[4.0, 0.0, 0.0], [np.nan, 4.0, 0.0], [0.0, 0.0, 4.0]], np.float32)
+    result = np.asarray(jaxort.jit(lambda x: jnp.linalg.cholesky(x, symmetrize_input=False))(a))
+    np.testing.assert_array_equal(result, [[2.0, 0.0, 0.0], [np.nan, np.nan, 0.0], [0.0, np.nan, np.nan]])
+
+
+@pytest.mark.parametrize("lower,trans,unit", TRIANGULAR_OPTIONS)
+def test_blocked_solve_triangular(small_blocks, lower, trans, unit):
+    # Scaled so that the system stays well conditioned with a unit diagonal too.
+    a, b = spd(7) / 7, np.random.default_rng(3).normal(size=(2, 7, 3)).astype(np.float32)
+
+    def solve(lib):
+        return lambda a, b: lib.scipy.linalg.solve_triangular(a, b, trans=trans, lower=lower, unit_diagonal=unit)
+
+    def loss(lib):
+        return lambda a, b: lib.numpy.sum(lib.numpy.sin(solve(lib)(a, b)))
+
+    assert_tree_close(jaxort.jit(solve(jaxort))(a, b), solve(jax)(a, b), tol=1e-5)
+    assert_tree_close(jaxort.grad(loss(jaxort), argnums=(0, 1))(a, b), jax.grad(loss(jax), argnums=(0, 1))(a, b), tol=1e-5)
+
+
+# Row swaps within and across blocks, ties (entries of -1, 0 and 1) and batches: the same pivots as LAPACK.
+@pytest.mark.parametrize("a", [
+    np.random.default_rng(4).normal(size=(7, 7)), np.random.default_rng(5).normal(size=(2, 3, 8, 8)),
+    np.random.default_rng(1).integers(-1, 2, size=(6, 6)), np.eye(7)[::-1], np.zeros((5, 5)),
+], ids=["general", "batch", "ties", "reversed", "zero"])
+def test_blocked_lu(small_blocks, a):
+    a = np.asarray(a, np.float32)
+    lu, permutation, _ = jaxort.jit(_linalg._lu_value)(a)
+    expected_lu, _, expected_permutation = jax.lax.linalg.lu(a)
+    np.testing.assert_array_equal(np.asarray(permutation), np.asarray(expected_permutation))
+    assert_tree_close(lu, expected_lu, tol=1e-5)
+
+
+def test_blocked_lu_functions(small_blocks):
+    a = np.random.default_rng(6).normal(size=(2, 7, 7)).astype(np.float32)
+    b = np.random.default_rng(7).normal(size=(7, 2)).astype(np.float32)
+    for function in (lambda n: lambda x: n.linalg.solve(x, b), lambda n: n.linalg.inv, lambda n: n.linalg.det,
+                     lambda n: lambda x: n.linalg.slogdet(x)[1]):
+        assert_tree_close(jaxort.jit(function(jnp))(a), function(real_jnp)(a), tol=1e-4)
+    got = jaxort.grad(loss_through_lu(jnp), argnums=(0, 1))(a, b)
+    expected = jax.grad(loss_through_lu(real_jnp), argnums=(0, 1))(a, b)
+    scale = max(np.abs(np.asarray(leaf)).max() for leaf in expected)
+    assert_tree_close([leaf / scale for leaf in got], [leaf / scale for leaf in expected], tol=1e-4)
+
+
+def test_blocked_hessians(small_blocks):
+    a, b = spd(5), np.arange(1.0, 6.0, dtype=np.float32)
+    for function in (lambda n: lambda x: n.sum(n.linalg.cholesky(x) ** 3),
+                     lambda n: lambda x: n.sum(n.linalg.solve(x, b) ** 3)):
+        expected = jax.hessian(function(real_jnp))(a)
+        scale = np.abs(np.asarray(expected)).max()
+        assert_tree_close(jaxort.hessian(function(jnp))(a) / scale, expected / scale, tol=1e-5)
+
+
+def relative_error(got, expected):
+    return np.linalg.norm(np.asarray(got, np.float64) - expected) / np.linalg.norm(expected)
+
+
+# Larger than a block: compared with float64 NumPy.
+@pytest.mark.parametrize("size", [65, 200])
+def test_large_matrices(size):
+    rng = np.random.default_rng(size)
+    # Well conditioned, but the large entries are off the diagonal, so partial pivoting swaps rows across blocks.
+    general = (rng.normal(size=(size, size)) + size * np.eye(size))[rng.permutation(size)].astype(np.float32)
+    positive = spd(size)
+    b = rng.normal(size=(size, 3)).astype(np.float32)
+    general64, positive64 = general.astype(np.float64), positive.astype(np.float64)
+
+    assert relative_error(jaxort.jit(jnp.linalg.cholesky)(positive), np.linalg.cholesky(positive64)) < 1e-6
+    lower_solve = jaxort.jit(lambda x, y: jaxort.scipy.linalg.solve_triangular(x, y, lower=True))
+    assert relative_error(lower_solve(positive, b), np.linalg.solve(np.tril(positive64), b)) < 1e-6
+    assert relative_error(jaxort.jit(jnp.linalg.solve)(general, b), np.linalg.solve(general64, b)) < 1e-6
+    assert relative_error(jaxort.jit(jnp.linalg.inv)(general), np.linalg.inv(general64)) < 1e-6
+    assert relative_error(jaxort.jit(jnp.linalg.slogdet)(general)[1], np.linalg.slogdet(general64)[1]) < 1e-6
+
+    # d log|a| = a^-T, through both factorizations.
+    log_det_cholesky = jaxort.grad(lambda x: 2 * jnp.sum(jnp.log(jnp.diagonal(jnp.linalg.cholesky(x)))))
+    assert relative_error(log_det_cholesky(positive), np.linalg.inv(positive64)) < 1e-6
+    log_det_lu = jaxort.grad(lambda x: jnp.linalg.slogdet(x)[1])
+    assert relative_error(log_det_lu(general), np.linalg.inv(general64).T) < 1e-6
+
+
+# Backward stable on a random matrix too, however badly conditioned: a small residual.
+def test_large_solve_residual():
+    rng = np.random.default_rng(8)
+    a, b = rng.normal(size=(200, 200)).astype(np.float32), rng.normal(size=200).astype(np.float32)
+    x = np.asarray(jaxort.jit(jnp.linalg.solve)(a, b), np.float64)
+    assert np.linalg.norm(a @ x - b) / (np.linalg.norm(a) * np.linalg.norm(x)) < 1e-6
+
+
+def test_empty_matrix_inverse():
+    empty = np.zeros((0, 0), np.float32)
+    assert jaxort.jit(jnp.linalg.inv)(empty).shape == (0, 0)
+
+
+# The model holds no constant as large as the matrix.
+@pytest.mark.parametrize("function", [
+    jnp.linalg.cholesky, lambda a: jaxort.scipy.linalg.solve_triangular(a, a, lower=True),
+    lambda a: jnp.linalg.solve(a, a), jnp.linalg.inv,
+], ids=["cholesky", "solve_triangular", "solve", "inv"])
+def test_large_matrix_model(function):
+    size = 300
+    before = jaxort._runtime.STATS["bytes"]
+    jaxort.jit(function)(spd(size))
+    assert jaxort._runtime.STATS["bytes"] - before < 4 * size * size
 
 
 # A right-hand side with no columns has an empty solution, and the matrix a zero gradient.

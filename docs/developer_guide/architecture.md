@@ -44,7 +44,7 @@ onnxruntime / onnxruntime-web session      _runtime.py
 | `_ad/_loops.py` | differentiation through a `Loop` (`scan`, fixed-count `fori_loop`) |
 | `_ad/_backward.py` | the backward pass over the recorded nodes |
 | `_ad/_api.py` | `grad`, `value_and_grad`, `jacrev` (`jacobian`, `jacfwd`), `hessian` |
-| `_linalg.py` | factorizations as ONNX Loops, each with its own gradient rule |
+| `_linalg.py` | factorizations as ONNX Loops over blocks, split recursively, each with its own gradient rule |
 | `_onnx.py` | ONNX protobuf writer |
 | `_runtime.py` | backends, session cache, `STATS` |
 | `_tree.py` | pytrees |
