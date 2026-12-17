@@ -13,7 +13,7 @@ from .._tree import PyTreeDef, tree_flatten, tree_leaves, tree_map
 from . import _graph
 from ._array import ConstArray, Traced, _as_constant
 from ._graph import Graph
-from ._primitives import _batch_const, _first_traced, shape
+from ._primitives import _batch_const, _first_traced, _reshape_empty, shape
 from ._shaping import broadcast_to
 from ._types import ArrayLike, DTypeLike, I64, Shape, _ONNX_TYPE, _canonical_dtype
 
@@ -130,6 +130,15 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
         # once on the folded values, then split the two axes apart again in the outputs.
         if _graph.current is not None and batch_ref is not None:
             new_leaves = list(leaves)
+
+            def fold(name: str, shape: Sequence[int]) -> str:
+                """(B, batch_size, *shape) -> (B * batch_size, *shape)."""
+                if 0 not in shape:
+                    return _graph.current.op("Reshape", [name, _graph.current.const([-1] + list(shape), I64)])
+                size = _graph.current.op("Shape", [name], start=0, end=1)
+                size = _graph.current.op("Mul", [size, _graph.current.const([batch_size], I64)])
+                return _reshape_empty(name, size, shape)
+
             for index in mapped_indices:
                 # (batch, *shape) per batch element -> (B * batch, *shape): the mapped axis joins B.
                 value = leaves[index]
@@ -137,7 +146,7 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
                     value = _batch_const(np.asarray(value), batch_ref)
                 dims = list(value.shape[1:])
                 # (B, n, *s) -> (B * n, *s), row b * n + k = x[b, k]
-                new_leaves[index] = Traced(_graph.current.op("Reshape", [value.name, _graph.current.const([-1] + dims, I64)]), dims, value.dtype)
+                new_leaves[index] = Traced(fold(value.name, dims), dims, value.dtype)
             for index, arg in enumerate(leaves):
                 # unmapped traced values are repeated along the new axis
                 if not mapped[index] and isinstance(arg, Traced):
@@ -146,9 +155,8 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
                     repeats = _graph.current.const([1, batch_size] + [1] * arg.ndim, I64)
                     # (B, 1, *s) -> (B, n, *s)
                     expanded = Traced(_graph.current.op("Expand", [unsqueezed.name, repeats]), (batch_size,) + arg.shape, arg.dtype)
-                    flat_shape = _graph.current.const([-1] + list(arg.shape), I64)
                     # (B, n, *s) -> (B * n, *s): row b * n + k = x[b]
-                    new_leaves[index] = Traced(_graph.current.op("Reshape", [expanded.name, flat_shape]), arg.shape, arg.dtype)
+                    new_leaves[index] = Traced(fold(expanded.name, arg.shape), arg.shape, arg.dtype)
             saved_batch_ref, _graph.current.batch_ref = _graph.current.batch_ref, new_leaves[mapped_indices[0]]
             try:
                 output = f(*rebuild(new_leaves))
@@ -160,10 +168,14 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
             reshaped = []
             for value_out in output_leaves:
                 if isinstance(value_out, Traced):
-                    split_shape = _graph.current.const([-1, batch_size] + list(value_out.shape), I64)
+                    split_shape = (batch_size,) + value_out.shape
                     # (B * n, *s) -> (B, n, *s), the inverse of the fold above
-                    reshaped.append(Traced(_graph.current.op("Reshape", [value_out.name, split_shape]),
-                                           (batch_size,) + value_out.shape, value_out.dtype))
+                    if 0 in split_shape:
+                        size = _graph.current.op("Shape", [batch_ref.name], start=0, end=1)  # B of the outer level
+                        split = _reshape_empty(value_out.name, size, split_shape)
+                    else:
+                        split = _graph.current.op("Reshape", [value_out.name, _graph.current.const([-1, *split_shape], I64)])
+                    reshaped.append(Traced(split, split_shape, value_out.dtype))
                 else:
                     # constant c -> (n, *s) with every row c
                     reshaped.append(broadcast_to(_as_constant(value_out), (batch_size,) + np.shape(value_out)))

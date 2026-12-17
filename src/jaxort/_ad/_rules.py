@@ -117,7 +117,10 @@ def _vjp_logsumexp(inputs: list[str], output: str, attrs: dict[str, Any], cotang
 def _vjp_reshape(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
     operand = _val(inputs[0])
     graph = _current_graph()
-    restored = graph.op("Reshape", [cotangent.name, graph.const([-1] + list(operand.shape), I64)])
+    if 0 in operand.shape:  # no elements to infer from: read the batch size off the operand
+        restored = core._reshape_empty(cotangent.name, graph.op("Shape", [inputs[0]], start=0, end=1), operand.shape)
+    else:
+        restored = graph.op("Reshape", [cotangent.name, graph.const([-1] + list(operand.shape), I64)])
     return [Traced(restored, tuple(operand.shape), cotangent.dtype)] + [None] * (len(inputs) - 1)
 
 

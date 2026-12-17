@@ -17,6 +17,7 @@ from ._primitives import (
     _dtype_of,
     _first_traced,
     _normalize_axes,
+    _reshape_empty,
     ndim,
 )
 from ._types import (
@@ -80,6 +81,11 @@ def broadcast_to(x: ArrayLike, shape: Sequence[int]) -> Array:
     shape = tuple(int(size) for size in shape)
     if not isinstance(x, Traced):
         return _as_constant(np.broadcast_to(x, shape))
+    if 0 in shape:
+        # No value of x is in the result, so build it without Expand: onnxruntime's optimizer drops an Expand
+        # that takes a size from 1 to 0, which leaves the 1.
+        np.broadcast_to(np.empty(x.shape, np.int8), shape)  # raise as NumPy does on incompatible shapes
+        return _batch_const(np.zeros(shape, x.dtype), x)
     padded = _add_leading_axes(x, len(shape))  # (B, *s) -> (B, 1, ..., 1, *s) of rank 1 + len(shape)
     # size-1 axes repeat to the target size; 1 for B keeps B
     output = _graph.current.op("Expand", [padded.name, _graph.current.const([1] + list(shape), I64)])
@@ -98,7 +104,10 @@ def reshape(x: ArrayLike, shape: ShapeLike) -> Array:
     # Let NumPy resolve -1 and validate the new shape; the 0 in the Reshape target keeps B.
     shape = list(np.empty(x.shape, dtype=np.int8).reshape(shape).shape)  # -1 = size / product of the other sizes
     # (B, *s) -> (B, *shape), row-major order kept, prod(s) = prod(shape)
-    output = _graph.current.op("Reshape", [x.name, _graph.current.const([0] + shape, I64)])
+    if 0 in shape:
+        output = _reshape_empty(x.name, _graph.current.op("Shape", [x.name], start=0, end=1), shape)
+    else:
+        output = _graph.current.op("Reshape", [x.name, _graph.current.const([0] + shape, I64)])
     return Traced(output, shape, x.dtype)
 
 

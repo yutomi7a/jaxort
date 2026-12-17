@@ -154,6 +154,16 @@ def _batch_const(constant: ConstantLike, batch_ref: Traced) -> Traced:
     return Traced(_graph.current.op("Expand", [constant_name, target_shape]), constant.shape, _canonical_dtype(constant.dtype))
 
 
+def _reshape_empty(name: str, batch_size: str, shape: Sequence[int]) -> str:
+    """Reshape the value `name` of an array without elements to (B, *shape), batch_size naming the int64 tensor [B].
+
+    The usual targets do not work there: ONNX reads a 0 as "copy this dimension" unless allowzero is set (which
+    makes every 0 literal, the batch one too), and it cannot infer a -1 next to a 0.
+    """
+    target = _graph.current.op("Concat", [batch_size, _graph.current.const(list(shape), I64)], axis=0)
+    return _graph.current.op("Reshape", [name, target], allowzero=1)
+
+
 # Helpers used by the jnp functions to decide between computing eagerly and recording.
 def _first_traced(*values: object) -> Traced | None:
     return next((value for value in values if isinstance(value, Traced)), None)

@@ -151,3 +151,31 @@ def test_take_hessian():
     func = lambda np_, x: np_.sum(np_.take(x, np.array([0, 0, 2])) ** 3)
     value = FLOATS[0]
     assert_tree_close(jaxort.hessian(lambda x: func(jnp, x))(value), jax.hessian(lambda x: func(jax.numpy, x))(value))
+
+
+# Arrays without elements. ONNX reads a 0 in a Reshape target as "copy this dimension", and onnxruntime's
+# optimizer drops an Expand from size 1 to 0, so reshapes and broadcasts of them need care.
+NOTHING = np.zeros((3, 0), np.float32)
+BATCH_OF_NOTHING = np.zeros((2, 3, 0), np.float32)
+
+# name -> (function of the jax module, arguments)
+EMPTY_CASES = {
+    "reshape": (lambda lib: lib.jit(lambda x: (x.reshape(0, 3), x.reshape(-1), x.reshape(3, 0, 1))), (NOTHING,)),
+    "ravel_grad": (lambda lib: lib.grad(lambda x: lib.numpy.sum(x.ravel())), (NOTHING,)),
+    "reshape_grad": (lambda lib: lib.grad(lambda x: lib.numpy.sum(x.reshape(0, 3))), (NOTHING,)),
+    "broadcast_to_grad": (lambda lib: lib.grad(lambda x: lib.numpy.sum(lib.numpy.broadcast_to(x, (0,)))), (np.float32(1.5),)),
+    "vmap": (lambda lib: lib.jit(lib.vmap(lambda x: (x * 2, x.reshape(0, 3)))), (BATCH_OF_NOTHING,)),
+    "vmap_shared": (lambda lib: lib.jit(lib.vmap(lambda x, y: x.sum() + y.sum(), (0, None))), (np.ones((2, 3), np.float32), NOTHING)),
+    "vmap_grad": (lambda lib: lib.grad(lambda x: lib.numpy.sum(lib.vmap(lambda row: row * 2)(x))), (BATCH_OF_NOTHING,)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(EMPTY_CASES))
+def test_empty_arrays(name):
+    make, args = EMPTY_CASES[name]
+    assert_tree_close(make(jaxort)(*args), make(jax)(*args))
+
+
+def test_broadcast_to_empty_rejects_incompatible_shapes():
+    with pytest.raises(ValueError):
+        jaxort.jit(lambda x: jnp.broadcast_to(x, (0,)))(np.zeros(3, np.float32))

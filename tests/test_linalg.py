@@ -401,3 +401,22 @@ def test_scipy_inv_det():
     assert_tree_close(jaxort.jit(jaxort.scipy.linalg.det)(GENERAL), jax.scipy.linalg.det(GENERAL), tol=1e-5)
     with pytest.raises(ValueError):
         jaxort.scipy.linalg.solve(SPD, RHS, assume_a="banded")
+
+
+# A right-hand side with no columns has an empty solution, and the matrix a zero gradient.
+def test_solve_with_no_columns():
+    a = spd(3)
+    b = np.zeros((3, 0), np.float32)
+
+    def solves(lib):
+        linalg, scipy_linalg = lib.numpy.linalg, lib.scipy.linalg
+        return (linalg.solve, lambda a, b: scipy_linalg.solve_triangular(a, b, lower=True),
+                lambda a, b: scipy_linalg.cho_solve((a, True), b))
+
+    for solve, expected_solve in zip(solves(jaxort), solves(jax)):
+        expected = expected_solve(a, b)
+        assert_tree_close(jaxort.jit(solve)(a, b), expected)
+        assert_tree_close(solve(a, b), expected)  # constants outside jit
+        assert_tree_close(jaxort.jit(jaxort.vmap(solve, (0, None)))(np.stack([a, a]), b), np.zeros((2, 3, 0)))
+    total = lambda lib: lambda a, b: lib.numpy.sum(lib.numpy.linalg.solve(a, b))
+    assert_tree_close(jaxort.grad(total(jaxort), argnums=(0, 1))(a, b), jax.grad(total(jax), argnums=(0, 1))(a, b))

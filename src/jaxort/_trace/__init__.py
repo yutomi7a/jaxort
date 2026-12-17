@@ -126,6 +126,7 @@ from ._primitives import (  # noqa: F401
     _batch_const,
     _cast,
     _first_traced,
+    _reshape_empty,
     _stop_gradient,
     _with_vjp,
     isscalar,

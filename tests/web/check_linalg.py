@@ -63,6 +63,9 @@ results = {
     "dirichlet_logpdf": jax.jit(stats.dirichlet.logpdf)(numpy.array([0.2, 0.3, 0.5], numpy.float32), numpy.array([0.5, 2.0, 3.0], numpy.float32)),
     "betaln": jax.jit(jax.scipy.special.betaln)(numpy.array([0.5, 2.0, 9.0, 1e6], numpy.float32), numpy.array([0.5, 30.0, 20.0, 1.0], numpy.float32)),
     "stats_grad": jax.grad(lambda a: stats.gamma.logpdf(1.7, a) + stats.beta.logpdf(0.3, a, 2.0) + stats.t.logpdf(0.7, a))(1.0),
+    # A right-hand side with no columns: reshapes and broadcasts of arrays without elements.
+    "solve_no_columns_grad": jax.grad(lambda a: jnp.sum(jnp.linalg.solve(a, numpy.zeros((4, 0), numpy.float32))))(general),
+    "empty_reshape_grad": jax.grad(lambda x: jnp.sum(x.reshape(0, 3)) + jnp.sum(x.ravel()))(numpy.zeros((3, 0), numpy.float32)),
 }
 print(json.dumps({name: numpy.asarray(numpy.hstack([numpy.ravel(numpy.asarray(part, float)) for part in jax.tree_util.tree_leaves(result)]), dtype=float).round(5).tolist()
                   for name, result in results.items()}))
