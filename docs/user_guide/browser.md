@@ -17,14 +17,16 @@ await micropip.install("jaxort-0.3.1-py3-none-any.whl")   # URL of the wheel
 import jaxort
 await jaxort.init_web()    # load onnxruntime-web now (otherwise at the first computation)
 jaxort.install()           # only needed for libraries that `import jax`
+import memo                # followed by import each_library depending on JAX
 ```
 
-To run [memo](https://github.com/kach/memo) models, install it without its dependencies, because it declares one on
-`jax`:
+To run [memo](https://github.com/kach/memo) models or other package's ones in a `marimo` notebook, add a mock `jax` package instead of `import` because it declares one on `jax`:
 
 <!-- not run -->
 ```python
-await micropip.install("memo-lang==1.3.3", deps=False)
+# Example in marimo
+micropip.add_mock_package("jax", "0.4.30")
+await micropip.install("memo-lang==1.3.3")
 ```
 
 memo reads the source of a model, so define models in a file or a notebook cell, not in a string passed to `exec`.
