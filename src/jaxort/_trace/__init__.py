@@ -202,7 +202,22 @@ from ._primitives import (  # noqa: F401
     ndim,
     shape,
 )
-from ._products import _batched_matmul, cov, dot, matmul, outer, vdot  # noqa: F401
+from ._products import (  # noqa: F401
+    _batched_matmul,
+    corrcoef,
+    cov,
+    cross,
+    dot,
+    einsum,
+    inner,
+    kron,
+    matmul,
+    outer,
+    tensordot,
+    trapezoid,
+    vdot,
+    vecdot,
+)
 from ._reductions import (  # noqa: F401
     all,
     amax,
