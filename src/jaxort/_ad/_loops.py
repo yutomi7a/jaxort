@@ -48,18 +48,18 @@ def _loop_vjp(inputs: list[str], outputs: list[str], attrs: dict[str, Any], outp
     from ._backward import _backward_seeds
 
     graph = _current_graph()
-    meta = graph.loops.get(outputs[0])
-    if meta is None:
+    info = graph.loops.get(outputs[0])
+    if info is None:
         raise NotImplementedError("grad: no information about this loop")
-    if meta["while"]:
+    if info.num_iters is None:
         raise NotImplementedError("reverse-mode differentiation through while_loop (or fori_loop with a traced trip count) is not supported "
                                   "(JAX cannot do it either). If the trip count is fixed, use fori_loop or scan")
-    num_iters, body, carries = meta["n"], meta["body"], meta["carries"]
+    num_iters, body, carries = info.num_iters, info.body, info.carries
     num_carries = len(carries)
     # carries to differentiate (floating point)
     float_indices = [carry_index for carry_index, carry in enumerate(carries) if carry.dtype.kind == "f"]
     batch_ref = cast(Traced, carries[0] if carries else graph.batch_ref)  # a loop is only recorded inside a trace
-    inner = set(meta["inputs"]) | set(_subgraph_outputs(attrs))
+    inner = set(info.body_inputs) | set(_subgraph_outputs(attrs))
     closure = sorted((_subgraph_refs(attrs) & active) - inner)
     for name in closure:
         if name not in graph.value_specs:

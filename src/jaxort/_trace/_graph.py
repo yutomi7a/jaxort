@@ -3,15 +3,30 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Generator, Iterable
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
 from ._types import ConstantLike, DTypeLike
 
+if TYPE_CHECKING:
+    from ._array import Traced
+    from ._control import LoopBody
+
 
 # The graph currently being recorded; None outside tracing (ops on Traced only run while tracing).
 current = cast("Graph", None)
+
+
+@dataclass(frozen=True)
+class LoopInfo:
+    """What differentiation needs to know about a recorded Loop (see _control._loop)."""
+
+    num_iters: int | None    # trip count; None for a while loop, which cannot be reverse-differentiated
+    body: LoopBody           # recorded again, one iteration at a time, by the reverse pass
+    carries: list[Traced]    # initial carries in the outer graph
+    body_inputs: list[str]   # input names of the body subgraph: carries, iteration counter, condition
 
 
 class Graph:
@@ -28,7 +43,7 @@ class Graph:
             self.value_specs = {}
             self.constants = {}    # constant name -> value
             self.no_grad = set()  # outputs of stop_gradient
-            self.loops = {}     # name of a Loop's first output -> information for differentiation (see _loop)
+            self.loops: dict[str, LoopInfo] = {}  # keyed by the name of the Loop's first output
             # name of per-iteration Loop outputs reordered to (B, iterations, ...) -> name of the Loop output
             self.stacked = {}
             self.custom_vjps = {}  # output of _with_vjp -> (names of the values it differentiates to, vjp rule)

@@ -9,7 +9,7 @@ import numpy as np
 from .. import _onnx
 from . import _graph
 from ._array import Traced, _as_constant
-from ._graph import Graph
+from ._graph import Graph, LoopInfo
 from ._primitives import _batch_const, _cast
 from ._select import where
 from ._types import ArrayLike, BOOL, I32, I64, _ONNX_TYPE
@@ -98,9 +98,12 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
         _graph.current.stacked[reordered.name] = result_name
         stacked.append(reordered)
     # reverse-mode differentiation (_ad._loops._loop_vjp) re-records and uses the body
-    _graph.current.loops[results[0]] = {"n": n_iter, "body": body, "carries": list(carries), "while": while_cond is not None,
-                        "inputs": [carry.name for carry in body_carries] + [iter_name, cond_name],
-                        "ys": [(step_output.shape, step_output.dtype) for step_output in step_outputs]}
+    _graph.current.loops[results[0]] = LoopInfo(
+        num_iters=None if while_cond is not None else n_iter,
+        body=body,
+        carries=list(carries),
+        body_inputs=[carry.name for carry in body_carries] + [iter_name, cond_name],
+    )
     return final, stacked
 
 
