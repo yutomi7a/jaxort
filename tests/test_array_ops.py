@@ -84,10 +84,49 @@ def test_bool_where():
     check(lambda np_, x: np_.where(x > 0, x > 1, x < -1), FLOATS)
 
 
-# Shifts are only supported on uint32.
 def test_shifts():
     keys = np.array([1, 2, 1024], dtype=np.uint32)
     check(lambda np_, x: (np_.left_shift(x, np.uint32(3)), np_.right_shift(x, np.uint32(1))), keys)
+
+
+# int32 shifts: `>>` copies the sign bit, and an amount outside [0, 32) gives 0 (or the sign bit), including negative amounts.
+SHIFTED = np.array([np.iinfo(np.int32).min, -8, -1, 0, 1, 5, np.iinfo(np.int32).max], dtype=np.int32)
+AMOUNTS = np.array([0, 1, 5, 31, 32, 33, 100, -1, -32], dtype=np.int32)
+SHIFT_PAIRS = [array.ravel() for array in np.meshgrid(SHIFTED, AMOUNTS)]
+# name -> function of (module with .numpy-like shifts and .lax, x, y); module is jaxort or jax
+SHIFT_FUNCTIONS = {
+    "left_shift": lambda module, x, y: module.numpy.left_shift(x, y),
+    "right_shift": lambda module, x, y: module.numpy.right_shift(x, y),
+    "operators": lambda module, x, y: (x << y, x >> y),
+    "shift_left": lambda module, x, y: module.lax.shift_left(x, y),
+    "shift_right_logical": lambda module, x, y: module.lax.shift_right_logical(x, y),
+    "shift_right_arithmetic": lambda module, x, y: module.lax.shift_right_arithmetic(x, y),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SHIFT_FUNCTIONS))
+def test_int32_shifts(name):
+    function = SHIFT_FUNCTIONS[name]
+    values, amounts = SHIFT_PAIRS
+    expected = function(jax, values, amounts)
+    assert_tree_close(function(jaxort, values, amounts), expected, exact=True)  # concrete operands: NumPy
+    assert_tree_close(jaxort.jit(lambda x, y: function(jaxort, x, y))(values, amounts), expected, exact=True)  # both traced
+    assert_tree_close(jaxort.jit(lambda x: function(jaxort, x, amounts))(values), expected, exact=True)  # traced value
+    assert_tree_close(jaxort.jit(lambda y: function(jaxort, values, y))(amounts), expected, exact=True)  # traced amount
+    assert_tree_close(jaxort.jit(lambda y: function(jaxort, np.int32(-5), y))(amounts), function(jax, np.int32(-5), amounts), exact=True)
+    # the same inputs as a batch of scalars
+    assert_tree_close(jaxort.vmap(lambda x, y: function(jaxort, x, y))(values, amounts),
+                      jax.vmap(lambda x, y: function(jax, x, y))(values, amounts), exact=True)
+
+
+# uint32 shifts by an amount of 32 or more give 0 (the shared shift code now handles this explicitly).
+def test_uint32_shifts_out_of_range():
+    values = np.array([0, 1, 5, 2**31, 2**32 - 1], dtype=np.uint32)
+    amounts = np.array([0, 1, 31, 32, 40], dtype=np.uint32)
+    grid_values, grid_amounts = [array.ravel() for array in np.meshgrid(values, amounts)]
+    for name in ("left_shift", "right_shift"):
+        expected = getattr(jax.numpy, name)(grid_values, grid_amounts)
+        assert_tree_close(jaxort.jit(lambda x, y: getattr(jnp, name)(x, y))(grid_values, grid_amounts), expected, exact=True)
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

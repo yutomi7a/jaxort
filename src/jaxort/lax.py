@@ -322,7 +322,16 @@ def shift_left(x: ArrayLike, y: ArrayLike) -> Array:
 
 
 def shift_right_logical(x: ArrayLike, y: ArrayLike) -> Array:
-    return _operand(x) >> y
+    value, amount = core._as_constant(x) if not isinstance(x, Traced) else x, core._as_constant(y) if not isinstance(y, Traced) else y
+    if value.dtype.kind == "u":
+        return value >> amount
+    # `>>` on int32 copies the sign bit; shift the same bits as uint32 instead. A negative amount wraps to a huge one, as in XLA.
+    return (value.astype(np.uint32) >> amount.astype(np.uint32)).astype(np.int32)
+
+
+def shift_right_arithmetic(x: ArrayLike, y: ArrayLike) -> Array:
+    value = core._as_constant(x) if not isinstance(x, Traced) else x
+    return value.astype(np.int32) >> y
 
 
 def bitwise_not(x: ArrayLike) -> Array:

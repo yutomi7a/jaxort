@@ -108,12 +108,47 @@ def _bitwise(kind: str, lhs: ArrayLike, rhs: ArrayLike) -> Traced:
     return _binary("Bitwise" + kind, lhs, rhs)  # per bit of the two's complement representation
 
 
+def _shift_amount(amount: ArrayLike) -> tuple[ArrayLike, ArrayLike | None]:
+    """Split a shift amount s into (min(s, 31), 1 if s is out of range [0, 32) else 0), both uint32.
+
+    BitShift is only defined for amounts below 32. Shifting by 31 and then by the second part gives the
+    results of XLA for any amount: 0 when s >= 32 or s < 0 (a negative amount wraps to a huge uint32).
+    The second part is None when it is known to be 0."""
+    if isinstance(amount, Traced):
+        unsigned = _cast(amount, U32)
+        # min(s, 32) >> 5 is 1 for s >= 32 and 0 below, without a comparison (onnxruntime has none for uint32)
+        return _binary("Min", unsigned, 31, force=U32), _binary("BitShift", _binary("Min", unsigned, 32, force=U32), 5, force=U32, direction="RIGHT")
+    values = np.asarray(amount).astype(np.int64)
+    out_of_range = (values < 0) | (values >= 32)
+    return np.where(out_of_range, 31, values).astype(np.uint32), (out_of_range.astype(np.uint32) if out_of_range.any() else None)
+
+
 def _shift(lhs: ArrayLike, rhs: ArrayLike, direction: str) -> Traced:
-    """<< and >>. ONNX BitShift only supports unsigned integers, so these work only on uint32 (PRNG keys)."""
-    if _dtype_of(lhs) != U32:
-        raise NotImplementedError("<< and >> on traced values only support uint32")
-    # LEFT: x * 2^s mod 2^32, RIGHT: floor(x / 2^s)
-    return _binary("BitShift", lhs, rhs, force=U32, direction=direction)
+    """<< and >> on int32 and uint32, as in JAX: `>>` on int32 copies the sign bit, and an amount outside [0, 32)
+    gives 0 (or the sign bit for `>>` on int32). ONNX BitShift only supports unsigned integers, so the work is done on uint32."""
+    dtype = _promote(lhs, rhs)
+    if dtype not in (U32, I32):
+        raise NotImplementedError("<< and >> on traced values only support int32 and uint32")
+    amount, overflow = _shift_amount(rhs)
+
+    def shift_unsigned(value: ArrayLike) -> Traced:
+        # LEFT: x * 2^s mod 2^32, RIGHT: floor(x / 2^s)
+        shifted = _binary("BitShift", value, amount, force=U32, direction=direction)
+        return shifted if overflow is None else _binary("BitShift", shifted, overflow, force=U32, direction=direction)
+
+    if dtype == U32:
+        return shift_unsigned(lhs)
+    if direction == "LEFT":
+        return _cast(shift_unsigned(lhs), I32)  # the same bits, read as int32
+    # Arithmetic right shift: for negative x, ~(~x >> s) = floor(x / 2^s). `mask` is all ones for negative x.
+    if isinstance(lhs, Traced):
+        mask = _binary("Sub", 0, _binary("BitShift", lhs, 31, force=U32, direction="RIGHT"), force=U32)
+        flipped = _binary("BitwiseXor", lhs, mask, force=U32)
+    else:  # a constant value: only the amount is traced, so the mask is computed now
+        signed = np.asarray(lhs).astype(np.int32)
+        mask = (signed >> 31).astype(np.uint32)
+        flipped = signed.astype(np.uint32) ^ mask
+    return _cast(_binary("BitwiseXor", shift_unsigned(flipped), mask, force=U32), I32)
 
 
 # Elementwise op that keeps shape and dtype. float_only casts integer / bool inputs to float32.

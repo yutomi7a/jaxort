@@ -237,6 +237,8 @@ class Traced:
     __rxor__ = __xor__
     def __lshift__(self, other: ArrayLike) -> Traced: return _shift(self, other, "LEFT")
     def __rshift__(self, other: ArrayLike) -> Traced: return _shift(self, other, "RIGHT")
+    def __rlshift__(self, other: ArrayLike) -> Traced: return _shift(other, self, "LEFT")
+    def __rrshift__(self, other: ArrayLike) -> Traced: return _shift(other, self, "RIGHT")
     def __matmul__(self, other: ArrayLike) -> Array: return matmul(self, other)
     def __rmatmul__(self, other: ArrayLike) -> Array: return matmul(other, self)
 
