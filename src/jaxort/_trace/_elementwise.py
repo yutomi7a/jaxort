@@ -8,10 +8,12 @@ import numpy as np
 
 from . import _graph
 from ._array import Traced, _as_constant
-from ._primitives import _binary, _cast, _first_traced, _promote, _stop_gradient, _unary, _with_vjp
+from ._primitives import _batch_const, _binary, _cast, _first_traced, _promote, _stop_gradient, _unary, _with_vjp
 from ._select import where
-from ._shaping import array
+from ._shaping import array, broadcast_to
 from ._types import Array, ArrayLike, BOOL, F32, I32, _NamedFunction
+
+F64 = np.dtype("float64")
 
 
 # Build a unary jnp function: NumPy for constants, one ONNX node for traced values.
@@ -128,6 +130,92 @@ arctan = atan = _ufunc(np.arctan, "Atan")  # in (-pi/2, pi/2)
 arcsinh = asinh = _ufunc(np.arcsinh, "Asinh")
 arccosh = acosh = _ufunc(np.arccosh, "Acosh")  # nan below 1
 arctanh = atanh = _ufunc(np.arctanh, "Atanh")  # +-inf at +-1, nan outside
+
+
+# Logarithms and powers with a base other than e. Each value is computed in float64 and rounded once to float32 (onnxruntime
+# has a float64 Log / Exp / Pow), so exact results stay exact: log2(8) = 3, log10(1000) = 3, exp2(10) = 1024, cbrt(27) = 3.
+# log(x) / log(2) in float32 is 1 ulp off at many points. The gradients are the plain formulas of float32 values.
+def _constant_in_float64(numpy_func: _NamedFunction, *operands: ArrayLike) -> Array:
+    return _as_constant(numpy_func(*[np.asarray(operand, np.float64) for operand in operands]))
+
+
+def _float_traced(x: Traced) -> Traced:
+    return x if x.dtype.kind == "f" else _cast(x, F32)  # Z -> R
+
+
+def _scaled_in_float64(op_type: str, x: Traced, scale: float) -> Traced:
+    """float32(scale * op(float64(x))) as one rounding."""
+    result = _unary(op_type, _cast(_float_traced(x), F64))
+    return _cast(_binary("Mul", result, np.float64(scale), force=F64), F32)
+
+
+def log2(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _constant_in_float64(np.log2, x)
+    # d/dx log2(x) = 1 / (x ln 2)
+    return _with_vjp(_scaled_in_float64("Log", _stop_gradient(x), 1 / np.log(2)), [x], lambda cotangent: [cotangent / (x * np.log(2))])
+
+
+def log10(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _constant_in_float64(np.log10, x)
+    # d/dx log10(x) = 1 / (x ln 10)
+    return _with_vjp(_scaled_in_float64("Log", _stop_gradient(x), 1 / np.log(10)), [x], lambda cotangent: [cotangent / (x * np.log(10))])
+
+
+def exp2(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _constant_in_float64(np.exp2, x)
+    # 2^x = e^(x ln 2) in float64: x ln 2 is not rounded to float32 first, which would give 2^10 = 1023.9999
+    scaled = _binary("Mul", _cast(_float_traced(_stop_gradient(x)), F64), np.float64(np.log(2)), force=F64)
+    value = _cast(_unary("Exp", scaled), F32)
+    return _with_vjp(value, [x], lambda cotangent: [cotangent * exp2(x) * np.log(2)])  # d/dx 2^x = 2^x ln 2
+
+
+def cbrt(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _constant_in_float64(np.cbrt, x)
+    wide = _cast(_float_traced(_stop_gradient(x)), F64)
+    root = _binary("Pow", _unary("Abs", wide), np.float64(1 / 3), force=F64)  # |x|^(1/3)
+    signed = _binary("Mul", root, _unary("Sign", wide), force=F64)  # sign(x) |x|^(1/3), +0 for 0 and nan for nan
+    value = where(_float_traced(_stop_gradient(x)) == 0, _float_traced(_stop_gradient(x)), _cast(signed, F32))  # keep -0
+    # d/dx cbrt(x) = 1 / (3 cbrt(x)^2), infinite at 0
+    return _with_vjp(value, [x], lambda cotangent: [cotangent / (3.0 * cbrt(x) * cbrt(x))])
+
+
+# log(e^a + e^b) without overflow: max(a, b) + log1p(e^-|a - b|). Both operands are made traced arrays of one shape so the
+# derivative rule can return one cotangent for each. JAX's rule, which also holds at a = b (one half each): d/da is the
+# logistic function of a - b, and d/db that of b - a (times ln 2 in base 2).
+def _logaddexp(x1: ArrayLike, x2: ArrayLike, base2: bool) -> Array:
+    reference = cast(Traced, _first_traced(x1, x2))
+    shape = np.broadcast_shapes(np.shape(x1) if not isinstance(x1, Traced) else x1.shape, np.shape(x2) if not isinstance(x2, Traced) else x2.shape)
+    operands = [_float_traced(operand) if isinstance(operand, Traced) else _batch_const(np.asarray(operand, np.float32), reference)
+                for operand in (x1, x2)]
+    a, b = (cast(Traced, broadcast_to(operand, shape)) for operand in operands)
+    exponential = exp2 if base2 else exp
+    a0, b0 = _stop_gradient(a), _stop_gradient(b)
+    delta = a0 - b0
+    tail = exponential(-abs(delta))
+    # nan delta: both infinite with the same sign (the sum is that infinity) or a nan operand
+    value = where(isnan(delta), a0 + b0, maximum(a0, b0) + (log1p(tail) / np.log(2) if base2 else log1p(tail)))
+
+    def vjp(cotangent: Traced) -> list[Array]:
+        from ._special import _sigmoid  # _special imports this module
+        scale = np.log(2) if base2 else 1.0
+        return [cotangent * _sigmoid((a - b) * scale), cotangent * _sigmoid((b - a) * scale)]
+    return _with_vjp(value, [a, b], vjp)
+
+
+def logaddexp(x1: ArrayLike, x2: ArrayLike) -> Array:
+    if _first_traced(x1, x2) is None:
+        return _constant_in_float64(np.logaddexp, x1, x2)
+    return _logaddexp(x1, x2, base2=False)
+
+
+def logaddexp2(x1: ArrayLike, x2: ArrayLike) -> Array:
+    if _first_traced(x1, x2) is None:
+        return _constant_in_float64(np.logaddexp2, x1, x2)
+    return _logaddexp(x1, x2, base2=True)
 
 
 def square(x: ArrayLike) -> Array:
