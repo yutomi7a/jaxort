@@ -8,7 +8,7 @@ import numpy as np
 
 from . import _graph
 from ._array import Traced, _as_constant
-from ._primitives import _batch_const, _binary, _cast, _first_traced, _promote, _stop_gradient, _unary, _with_vjp
+from ._primitives import _as_input, _batch_const, _binary, _cast, _first_traced, _promote, _stop_gradient, _unary, _with_vjp
 from ._select import where
 from ._shaping import array, broadcast_to
 from ._types import Array, ArrayLike, BOOL, F32, I32, _NamedFunction
@@ -139,6 +139,11 @@ def _constant_in_float64(numpy_func: _NamedFunction, *operands: ArrayLike) -> Ar
     return _as_constant(numpy_func(*[np.asarray(operand, np.float64) for operand in operands]))
 
 
+# Only tells the type checker that every ArrayLike supports the operators (Python scalars give Python results).
+def _operand(x: ArrayLike) -> Array:
+    return cast("Array", x)
+
+
 def _float_traced(x: Traced) -> Traced:
     return x if x.dtype.kind == "f" else _cast(x, F32)  # Z -> R
 
@@ -183,15 +188,21 @@ def cbrt(x: ArrayLike) -> Array:
     return _with_vjp(value, [x], lambda cotangent: [cotangent / (3.0 * cbrt(x) * cbrt(x))])
 
 
-# log(e^a + e^b) without overflow: max(a, b) + log1p(e^-|a - b|). Both operands are made traced arrays of one shape so the
-# derivative rule can return one cotangent for each. JAX's rule, which also holds at a = b (one half each): d/da is the
-# logistic function of a - b, and d/db that of b - a (times ln 2 in base 2).
-def _logaddexp(x1: ArrayLike, x2: ArrayLike, base2: bool) -> Array:
+def _traced_pair(x1: ArrayLike, x2: ArrayLike) -> tuple[Traced, Traced]:
+    """Both operands as traced float32 arrays of their common shape (a constant gets the batch axis of the other)."""
     reference = cast(Traced, _first_traced(x1, x2))
     shape = np.broadcast_shapes(np.shape(x1) if not isinstance(x1, Traced) else x1.shape, np.shape(x2) if not isinstance(x2, Traced) else x2.shape)
     operands = [_float_traced(operand) if isinstance(operand, Traced) else _batch_const(np.asarray(operand, np.float32), reference)
                 for operand in (x1, x2)]
     a, b = (cast(Traced, broadcast_to(operand, shape)) for operand in operands)
+    return a, b
+
+
+# log(e^a + e^b) without overflow: max(a, b) + log1p(e^-|a - b|). Both operands are made traced arrays of one shape so the
+# derivative rule can return one cotangent for each. JAX's rule, which also holds at a = b (one half each): d/da is the
+# logistic function of a - b, and d/db that of b - a (times ln 2 in base 2).
+def _logaddexp(x1: ArrayLike, x2: ArrayLike, base2: bool) -> Array:
+    a, b = _traced_pair(x1, x2)
     exponential = exp2 if base2 else exp
     a0, b0 = _stop_gradient(a), _stop_gradient(b)
     delta = a0 - b0
@@ -216,6 +227,202 @@ def logaddexp2(x1: ArrayLike, x2: ArrayLike) -> Array:
     if _first_traced(x1, x2) is None:
         return _constant_in_float64(np.logaddexp2, x1, x2)
     return _logaddexp(x1, x2, base2=True)
+
+
+# Sign, copysign, atan2 and hypot. Their results are computed in float64 and rounded once, where that makes them exact
+# (float32 operands have no overflow, underflow or cancellation problem in float64).
+def signbit(x: ArrayLike) -> Array:
+    """True for negative numbers and for -0. Unlike JAX it cannot see the sign of a nan: that gives False."""
+    if not isinstance(x, Traced):
+        return _as_constant(np.signbit(x))
+    if x.dtype == BOOL:
+        return x & False
+    if x.dtype.kind != "f":
+        return x < 0
+    return where(x == 0, 1.0 / where(x == 0, x, 1.0) < 0, x < 0)  # 1 / -0 = -inf
+
+
+def copysign(x1: ArrayLike, x2: ArrayLike) -> Array:
+    if _first_traced(x1, x2) is None:
+        return _as_constant(np.copysign(x1, x2))
+    magnitude = abs(_float_traced(x1) if isinstance(x1, Traced) else np.asarray(x1, np.float32))
+    return where(signbit(x2), -magnitude, magnitude)  # as JAX: the gradient is that of |x1| or -|x1|
+
+
+def _hypot_directions(a: Traced, b: Traced) -> tuple[Array, Array, Array]:
+    """(r, a / r, b / r) for r = hypot(a, b), with JAX's value sign(a) for a / r when a is infinite and b finite."""
+    r = hypot(a, b)
+    first, second = a / r, b / r
+    first = where(isinf(a) & (abs(b) < np.inf), sign(a), first)
+    second = where(isinf(b) & (abs(a) < np.inf), sign(b), second)
+    return r, first, second
+
+
+def hypot(x1: ArrayLike, x2: ArrayLike) -> Array:
+    """sqrt(x1^2 + x2^2) without overflow: the squares are summed in float64 and the root rounded once. +-inf wins over nan."""
+    if _first_traced(x1, x2) is None:
+        return _constant_in_float64(np.hypot, x1, x2)
+    a, b = _traced_pair(x1, x2)
+    wide_a, wide_b = _cast(_stop_gradient(a), F64), _cast(_stop_gradient(b), F64)
+    squares = _binary("Add", _binary("Mul", wide_a, wide_a, force=F64), _binary("Mul", wide_b, wide_b, force=F64), force=F64)
+    root = _cast(_unary("Sqrt", squares), F32)
+    value = where(isinf(a) | isinf(b), np.inf, root)
+
+    def vjp(cotangent: Traced) -> list[Array]:
+        _, first, second = _hypot_directions(a, b)  # d/da = a / r, d/db = b / r
+        return [cotangent * first, cotangent * second]
+    return _with_vjp(value, [a, b], vjp)
+
+
+def _where64(condition: ArrayLike, if_true: ArrayLike, if_false: ArrayLike) -> Traced:
+    """select(condition, a, b) for float64 values, which jnp.where does not take. The condition is traced."""
+    mask = cast(Traced, condition)
+    names = [_as_input(operand, F64, mask.ndim) for operand in (if_true, if_false)]
+    return Traced(_graph.current.op("Where", [mask.name, *names]), mask.shape, F64)
+
+
+def arctan2(x1: ArrayLike, x2: ArrayLike) -> Array:
+    """Angle of the point (x2, x1) in [-pi, pi], with IEEE 754's results for zeros and infinities, rounded once from float64."""
+    if _first_traced(x1, x2) is None:
+        return _constant_in_float64(np.arctan2, x1, x2)
+    y, x = _traced_pair(x1, x2)
+    y0, x0 = _stop_gradient(y), _stop_gradient(x)
+    ratio = _binary("Div", _cast(_unary("Abs", y0), F64), _cast(_unary("Abs", x0), F64), force=F64)  # |y| / |x|, inf for x = 0
+    # onnxruntime has Atan for float32 only: take it of the rounded ratio, then one Newton step for tan(angle) = ratio in
+    # float64, angle += (ratio cos - sin) / (cos + ratio sin), which squares the 1e-7 error of the first guess
+    guess = _cast(_unary("Atan", _cast(ratio, F32)), F64)
+    # cos = sin(pi/2 - guess), because onnxruntime-web has no float64 Cos
+    sine, cosine = _unary("Sin", guess), _unary("Sin", _binary("Sub", np.float64(np.pi / 2), guess, force=F64))
+    numerator = _binary("Sub", _binary("Mul", ratio, cosine, force=F64), sine, force=F64)
+    denominator = _binary("Add", cosine, _binary("Mul", ratio, sine, force=F64), force=F64)
+    refined = _binary("Add", guess, _binary("Div", numerator, denominator, force=F64), force=F64)
+    # angle of (|x|, |y|) in [0, pi/2]; 0 / 0 and inf / inf are the two points where the ratio is not defined, x = 0 gives pi / 2
+    angle = _where64(isinf(_cast(ratio, F32)), np.float64(np.pi / 2), refined)
+    angle = _where64((y0 == 0) & (x0 == 0), np.float64(0), _where64(isinf(y0) & isinf(x0), np.float64(np.pi / 4), angle))
+    angle = _where64(signbit(x0), _binary("Sub", np.float64(np.pi), angle, force=F64), angle)  # x < 0, also -0: pi - angle
+    # the sign of y, also -0, by a product: atan2(-0, +0) = -0
+    direction = _binary("Sub", np.float64(1), _binary("Mul", _cast(cast(Traced, signbit(y0)), F64), np.float64(2), force=F64), force=F64)
+    value = _cast(_binary("Mul", angle, direction, force=F64), F32)
+
+    def vjp(cotangent: Traced) -> list[Array]:  # d/dy = x / r^2 and d/dx = -y / r^2, written with the unit vector as JAX does
+        r, unit_y, unit_x = _hypot_directions(y, x)
+        return [cotangent * (unit_x / r), -cotangent * (unit_y / r)]
+    return _with_vjp(value, [y, x], vjp)
+
+
+atan2 = arctan2
+
+
+def fmod(x1: ArrayLike, x2: ArrayLike) -> Array:
+    """Remainder with the sign of the dividend, like C's fmod (for floats nan when x2 = 0; for integers 0)."""
+    if _first_traced(x1, x2) is None:
+        with np.errstate(all="ignore"):
+            return _as_constant(np.fmod(x1, x2))
+    dtype = _promote(x1, x2)
+    if dtype.kind in "iu":  # onnxruntime fails on a zero divisor, so divide by 1 there (JAX does too)
+        divisor = where(x2 == 0, 1, x2)
+        return _binary("Mod", x1, divisor, force=dtype, fmod=1)
+    a, b = _traced_pair(x1, x2)
+    # a - trunc(a / b) b. As in JAX, d/da = 1 and d/db = -trunc(a / b), which is -inf (not nan) for b = 0.
+    value = _binary("Mod", _stop_gradient(a), _stop_gradient(b), force=F32, fmod=1)
+    return _with_vjp(value, [a, b], lambda cotangent: [cotangent, -cotangent * trunc(a / b)])
+
+
+def fmax(x1: ArrayLike, x2: ArrayLike) -> Array:
+    """The larger of two numbers, ignoring a nan (nan only if both are nan)."""
+    if _first_traced(x1, x2) is None:
+        return _as_constant(np.fmax(x1, x2))
+    return where((_operand(x1) > x2) | isnan(x2), x1, x2)
+
+
+def fmin(x1: ArrayLike, x2: ArrayLike) -> Array:
+    if _first_traced(x1, x2) is None:
+        return _as_constant(np.fmin(x1, x2))
+    return where((_operand(x1) < x2) | isnan(x2), x1, x2)
+
+
+def trunc(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _as_constant(np.trunc(x))
+    return x if x.dtype.kind != "f" else where(x < 0, ceil(x), floor(x))  # toward zero
+
+
+def rint(x: ArrayLike) -> Array:
+    """Round to the nearest integer, ties to even; the result is a float32 also for integers."""
+    if not isinstance(x, Traced):
+        return _as_constant(np.rint(x))
+    return round(_float_traced(x))
+
+
+def fabs(x: ArrayLike) -> Array:
+    return _as_constant(np.fabs(x)) if not isinstance(x, Traced) else abs(_float_traced(x))
+
+
+def deg2rad(x: ArrayLike) -> Array:
+    return _as_constant(np.deg2rad(x)) if not isinstance(x, Traced) else _float_traced(x) * (np.pi / 180)  # x * pi / 180
+
+
+def rad2deg(x: ArrayLike) -> Array:
+    return _as_constant(np.rad2deg(x)) if not isinstance(x, Traced) else _float_traced(x) * (180 / np.pi)
+
+
+radians, degrees = deg2rad, rad2deg
+
+
+def isposinf(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _as_constant(np.isposinf(x))
+    return x == np.inf if x.dtype.kind == "f" else x != x  # integers and booleans are never infinite
+
+
+def isneginf(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        return _as_constant(np.isneginf(x))
+    return x == -np.inf if x.dtype.kind == "f" else x != x
+
+
+def heaviside(x1: ArrayLike, x2: ArrayLike) -> Array:
+    """0 for x1 < 0, x2 for x1 = 0, 1 for x1 > 0 and nan for nan."""
+    if _first_traced(x1, x2) is None:
+        return _as_constant(np.heaviside(x1, x2))
+    return where(_operand(x1) < 0, 0.0, where(_operand(x1) > 0, 1.0, where(isnan(x1), x1, x2)))
+
+
+# d/dx sinc(x) = (cos(pi x) - sinc(x)) / x, which loses its digits for small x: there the series of the derivative is used.
+_SINC_SERIES = [(-1) ** k * 2 * k * np.pi ** (2 * k) / float(np.prod(np.arange(1.0, 2 * k + 2))) for k in range(1, 7)]
+
+
+def _sinc_derivative(x: Traced) -> Array:
+    small = abs(x) < 0.1
+    safe = where(small, 1.0, x)
+    squared, polynomial = x * x, _SINC_SERIES[-1]
+    for coefficient in reversed(_SINC_SERIES[:-1]):
+        polynomial = polynomial * squared + coefficient
+    return where(small, x * polynomial, (cos(np.pi * safe) - sinc(safe)) / safe)  # the series: sum_k (-1)^k 2k pi^2k x^(2k-1) / (2k+1)!
+
+
+def sinc(x: ArrayLike) -> Array:
+    """sin(pi x) / (pi x), 1 at 0 and 0 at infinity. The value is sin(pi r) (-1)^n / (pi x) for x = n + r with n the nearest
+    integer, computed in float64, so it is exactly 0 at the nonzero integers. The derivatives are exact at 0 as well."""
+    if not isinstance(x, Traced):
+        wide = np.asarray(x, np.float64)  # NumPy's own sinc(3) is 4e-17 and sinc(inf) is nan
+        with np.errstate(all="ignore"):
+            nearest = np.rint(wide)
+            exact = (1 - 2 * np.abs(np.fmod(nearest, 2))) * np.sin(np.pi * (wide - nearest)) / (np.pi * wide)
+        return _as_constant(np.where(wide == 0, 1.0, np.where(np.isinf(wide), 0.0, exact + 0.0)))
+    x = _float_traced(x)
+    wide = _cast(_stop_gradient(x), F64)
+    nearest = _unary("Round", wide)  # ties to even
+    remainder = _binary("Sub", wide, nearest, force=F64)  # exact, nan for an infinite x
+    parity = _binary("Mod", nearest, np.float64(2), force=F64, fmod=1)  # -1, 0 or 1
+    sign = _binary("Sub", np.float64(1), _binary("Mul", _unary("Abs", parity), np.float64(2), force=F64), force=F64)  # (-1)^n
+    quotient = _binary("Div", _unary("Sin", _binary("Mul", remainder, np.float64(np.pi), force=F64)), _binary("Mul", wide, np.float64(np.pi), force=F64), force=F64)
+    product = _binary("Mul", sign, quotient, force=F64)
+    # a zero is +0 (JAX has no -0 here); nan at 0 (0 / 0) and at infinity
+    product = _where64(_binary("Equal", product, np.float64(0), force=F64, output_dtype=BOOL), np.float64(0), product)
+    value = _cast(product, F32)
+    value = where(x == 0, 1.0, where(isinf(x), 0.0, value))
+    return _with_vjp(value, [x], lambda cotangent: [cotangent * _sinc_derivative(x)])
 
 
 def square(x: ArrayLike) -> Array:

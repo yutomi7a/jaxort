@@ -282,7 +282,7 @@ sin, cos, abs, sign, floor, ceil, round = core.sin, core.cos, core.abs, core.sig
 tan, sinh, cosh, asin, acos, atan, asinh, acosh, atanh = (core.tan, core.sinh, core.cosh, core.asin, core.acos, core.atan,
                                                            core.asinh, core.acosh, core.atanh)
 max, min, pow, square, erf = core.maximum, core.minimum, core.power, core.square, core._erf
-exp2, cbrt = core.exp2, core.cbrt
+exp2, cbrt, atan2 = core.exp2, core.cbrt, core.arctan2
 logistic = core._sigmoid
 def eq(x: ArrayLike, y: ArrayLike) -> Array:
     return _operand(x) == y
