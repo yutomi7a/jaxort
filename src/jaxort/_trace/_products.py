@@ -8,8 +8,8 @@ import numpy as np
 from . import _graph
 from ._array import Traced, _as_constant
 from ._primitives import _add_leading_axes, _cast, _first_traced, _promote, ndim, shape
-from ._reductions import sum
-from ._shaping import expand_dims, reshape
+from ._reductions import mean, sum
+from ._shaping import concatenate, expand_dims, permute_dims, reshape, squeeze
 from ._types import Array, ArrayLike, ConstantLike, F32
 
 
@@ -78,3 +78,57 @@ def outer(a: ArrayLike, b: ArrayLike) -> Array:
         return _as_constant(np.outer(a, b))
     # (a b^T)_ij = a_i b_j, via (m, 1) * (1, n)
     return expand_dims(reshape(a, (-1,)), 1) * expand_dims(reshape(b, (-1,)), 0)
+
+
+def _variables_in_rows(values: ArrayLike, rowvar: bool) -> Array:
+    """float32 array of shape (variables, observations) from a scalar, a vector (one variable) or a matrix."""
+    values = _cast(values, F32) if isinstance(values, Traced) else _as_constant(np.asarray(values, np.float32))
+    if ndim(values) > 2:
+        raise ValueError("m has more than 2 dimensions")
+    if ndim(values) < 2:
+        return reshape(values, (1, -1))  # one variable
+    return permute_dims(values) if not rowvar and shape(values)[0] != 1 else values
+
+
+def _cov_weights(weights: ArrayLike, name: str, num_observations: int) -> Array:
+    if ndim(weights) > 1:
+        raise ValueError(f"{name} must be 1-dimensional")
+    if shape(weights)[0:1] != (num_observations,):
+        raise ValueError(f"incompatible numbers of samples and {name}")
+    return _cast(weights, F32) if isinstance(weights, Traced) else _as_constant(np.asarray(weights, np.float32))
+
+
+def cov(m: ArrayLike, y: ArrayLike | None = None, rowvar: bool = True, bias: bool = False, ddof: int | None = None,
+        fweights: ArrayLike | None = None, aweights: ArrayLike | None = None) -> Array:
+    """Covariance matrix of the variables in the rows of `m` (the columns with rowvar=False), as in JAX.
+
+    The mean is subtracted first and the products are one MatMul, so it is accurate for data with a large offset."""
+    if _first_traced(m, y, fweights, aweights) is None:
+        return _as_constant(np.cov(cast("ConstantLike", m), None if y is None else cast("ConstantLike", y), rowvar, bias, ddof,
+                                   None if fweights is None else np.asarray(fweights), None if aweights is None else np.asarray(aweights)))
+    data = _variables_in_rows(m, rowvar)
+    if y is not None:
+        data = concatenate([data, _variables_in_rows(y, rowvar)], axis=0)  # (variables of m + variables of y, observations)
+    num_observations = shape(data)[1]
+    ddof = (0 if bias else 1) if ddof is None else ddof
+    weights = None
+    if fweights is not None:
+        weights = _cov_weights(fweights, "fweights", num_observations)
+    if aweights is not None:
+        analytic = _cov_weights(aweights, "aweights", num_observations)
+        weights = analytic if weights is None else weights * analytic
+    if weights is None:
+        average, divisor = mean(data, axis=1), num_observations - ddof  # divisor = N - ddof
+    else:
+        weight_sum = sum(weights)
+        average = sum(data * weights, axis=1) / weight_sum  # weighted mean of each variable
+        if ddof == 0:
+            divisor = weight_sum
+        elif aweights is None:
+            divisor = weight_sum - ddof
+        else:  # as NumPy: sum(w) - ddof * sum(w * aweights) / sum(w)
+            divisor = weight_sum - ddof * sum(weights * analytic) / weight_sum
+    centered = data - expand_dims(average, 1)  # X: (variables, observations)
+    weighted = centered if weights is None else centered * weights
+    # C = X (w X)^T / divisor; a single variable gives a scalar (squeeze), as in JAX
+    return squeeze(_batched_matmul(centered, permute_dims(weighted)) / divisor)

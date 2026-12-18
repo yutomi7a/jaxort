@@ -31,6 +31,7 @@ from ._trace import (  # noqa: F401
     clip,
     concatenate,
     cos,
+    cov,
     cumsum,
     diag,
     diagonal,

@@ -133,7 +133,7 @@ from ._primitives import (  # noqa: F401
     ndim,
     shape,
 )
-from ._products import _batched_matmul, dot, matmul, outer, vdot  # noqa: F401
+from ._products import _batched_matmul, cov, dot, matmul, outer, vdot  # noqa: F401
 from ._reductions import all, any, argmax, argmin, bincount, cumsum, max, mean, min, prod, std, sum, var  # noqa: F401
 from ._select import nan_to_num, where  # noqa: F401
 from ._shaping import (  # noqa: F401
