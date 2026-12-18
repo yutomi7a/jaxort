@@ -69,7 +69,7 @@ import jaxort.numpy as jnp
 
 key = jax.random.PRNGKey(0)
 k1, k2 = jax.random.split(key)
-x = jax.random.normal(k1, (1000,))             # same random numbers as real JAX (see below)
+x = jax.random.normal(k1, (1000,))             # close to real JAX (see below)
 
 def U(q):                                      # potential (-log p)
     return 0.5 * jnp.sum(q ** 2)
@@ -91,8 +91,10 @@ def leapfrog(q, p):
   per-iteration values are recomputed and gradients flow through a reverse loop.
 - **`jax.random`**: JAX's threefry2x32 (the `jax_threefry_partitionable=True` layout) computed with uint32 operations.
   `PRNGKey` / `key`, `key_data`, `wrap_key_data`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
-  `categorical`, `choice` (`replace=False` only without `p`), `permutation`, `shuffle`, `rademacher`, `normal`,
-  `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy` and `multivariate_normal`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the same thing.
+  `categorical`, `choice` (including weighted `replace=False` for `axis=0`), `permutation`, `shuffle`, `rademacher`,
+  `normal`, `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy`, `multivariate_normal`,
+  `gamma`, `beta`, `dirichlet` and `poisson`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the
+  same thing. The new samplers match the requested distributions, but not JAX's individual draws for the same key.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` become ONNX Loop (outside `jit` the loop is still one
   model). `cond`, `switch` and `select` with a traced predicate compute every branch and select, like vmapped JAX; with
   a concrete predicate only one branch runs. Also `stop_gradient`, `integer_pow`, `rsqrt`, `clamp`, `iota`,
@@ -113,11 +115,13 @@ def leapfrog(q, p):
 
 The tests compare against real JAX, bit for bit where possible.
 
-- **Bit for bit**: the integer random functions (`split`, `bits`, `randint`, `categorical`, `choice`, `permutation`,
-  ...) and `uniform` on `[0, 1)`; float powers with a known integer exponent (`x ** 2`, `jnp.power(x, 3)`), in value,
-  gradient and second derivative, because they are recorded as multiplications like `lax.integer_pow`; and `where`,
-  including `-0.0`.
-- **Within rounding**: `normal` and the other continuous distributions match to about 2e-5.
+- **Bit for bit**: `split`, `bits`, `randint`, `categorical`, `choice` with replacement, `permutation`, and `uniform`
+  on `[0, 1)`; float powers with a known integer exponent (`x ** 2`, `jnp.power(x, 3)`), in value, gradient and second
+  derivative, because they are recorded as multiplications like `lax.integer_pow`; and `where`, including `-0.0`.
+- **Within rounding**: `normal` and existing continuous transforms match to about 2e-5. Bounded `uniform` can differ
+  from JAX by a few ulp.
+- **Distributional agreement**: `gamma`, `beta`, `dirichlet`, `poisson`, and weighted `choice(replace=False)` sample
+  from the requested distributions but do not match JAX's individual draws for the same key.
 - **Where JAX itself depends on the CPU**: XLA sometimes fuses `a * b + c` into one fused multiply-add (FMA). Whether
   it does depends on the CPU and on how the expression is compiled, and jaxort cannot follow that. So
   `uniform(minval, maxval)` can differ from JAX by a few ulp. When `maxval - minval` is not finite (e.g.
@@ -167,7 +171,6 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
   is set by a Python number is unrolled when tracing and can be differentiated.
 - `x.at[...]` has only `set`. A traced index cannot be combined with a slice.
 - `vmap` supports only `in_axes` of 0 or None and `out_axes` of 0.
-- Not yet in `jax.random`: `gamma`, `beta`, `dirichlet`, `poisson`, and `choice(replace=False)` with `p`.
 - Some `jax.numpy` functions cannot be used on traced values. Untraced values fall back to NumPy. In `jnp.linalg` these
   include `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values (`ord=2`, `-2`, `'nuc'`).
 - The gradient of `det` at an exactly singular matrix is NaN (JAX's cofactor rule keeps it finite).
