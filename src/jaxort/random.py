@@ -24,12 +24,14 @@ from ._trace import F32, I32, U32, Array, ArrayLike, DTypeLike, Traced
 __all__ = [
     "PRNGKey",
     "bernoulli",
+    "beta",
     "bits",
     "categorical",
     "cauchy",
     "choice",
     "exponential",
     "fold_in",
+    "gamma",
     "gumbel",
     "key",
     "key_data",
@@ -37,6 +39,8 @@ __all__ = [
     "logistic",
     "multivariate_normal",
     "normal",
+    "dirichlet",
+    "poisson",
     "rademacher",
     "randint",
     "split",
@@ -360,6 +364,106 @@ def multivariate_normal(key: Key, mean: ArrayLike, cov: ArrayLike, shape: ShapeL
     return _out(mean + core.squeeze(product, -1))
 
 
+def gamma(key: Key, a: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
+    """Sample a Gamma(shape=a, scale=1) variate with Marsaglia and Tsang rejection sampling."""
+    _check_float(dtype)
+    sample_shape = tuple(np.broadcast_shapes(core.shape(a), () if shape is None else _shape(shape)))
+    alpha = core.broadcast_to(_f32(a), sample_shape)
+    working_alpha = core.where(alpha < 1, alpha + np.float32(1.0), alpha)
+    adjusted = core.maximum(working_alpha, np.float32(1.0 / 3.0)) - np.float32(1.0 / 3.0)
+    d = adjusted
+    c = np.float32(1.0) / core.sqrt(np.float32(9.0) * d)
+    accepted = core.zeros(sample_shape, dtype=np.bool_)
+    result = core.zeros(sample_shape, dtype=np.float32)
+    # A fixed number of attempts keeps the traced graph static; 32 is ample for float32 inputs.
+    attempt_keys = split(key, 32)
+    for attempt in range(32):
+        subkey = attempt_keys[attempt]
+        normal_sample = normal(subkey, sample_shape)
+        uniform_sample = uniform(fold_in(key, attempt + 32), sample_shape)
+        one_plus = np.float32(1.0) + c * normal_sample
+        v = one_plus * one_plus * one_plus
+        safe_v = core.maximum(v, np.float32(np.finfo(np.float32).tiny))
+        valid = (one_plus > 0) & ((uniform_sample < np.float32(1.0) - np.float32(0.0331) * normal_sample ** 4)
+                                  | (core.log(uniform_sample) < np.float32(0.5) * normal_sample ** 2 + d * (np.float32(1.0) - v + core.log(safe_v))))
+        take = (~accepted) & valid
+        result = core.where(take, d * v, result)
+        accepted = accepted | valid
+    # For alpha < 1, use Gamma(a+1) U**(1/a); invalid nonpositive alpha returns NaN as JAX does.
+    boost = core.exp(core.log(uniform(fold_in(key, 64), sample_shape)) / core.maximum(alpha, np.float32(1e-30)))
+    result = core.where(alpha < 1, result * boost, result)
+    return _out(core.array(core.where((alpha > 0) & accepted, result, np.float32(np.nan)), dtype=F32))
+
+
+def beta(key: Key, a: ArrayLike, b: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
+    """Sample a Beta(a, b) variate as the ratio of independent Gamma variates."""
+    _check_float(dtype)
+    sample_shape = tuple(np.broadcast_shapes(core.shape(a), core.shape(b), () if shape is None else _shape(shape)))
+    first = gamma(fold_in(key, 0), a, sample_shape)
+    second = gamma(fold_in(key, 1), b, sample_shape)
+    return _out(core.array(first / (first + second), dtype=F32))
+
+
+def dirichlet(key: Key, alpha: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
+    """Sample a Dirichlet variate by normalizing independent Gamma variates along the last axis."""
+    _check_float(dtype)
+    alpha_shape = core.shape(alpha)
+    if not alpha_shape:
+        raise ValueError("dirichlet alpha must have at least one dimension")
+    requested = () if shape is None else _shape(shape)
+    output_shape = requested + alpha_shape
+    samples = gamma(key, alpha, output_shape)
+    return _out(core.array(samples / core.sum(samples, axis=-1, keepdims=True), dtype=F32))
+
+
+def poisson(key: Key, lam: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
+    """Sample Poisson counts by inverting the cumulative probability recurrence."""
+    out_dtype = np.dtype(np.int32 if dtype is None else dtype)
+    if out_dtype.kind not in "iu":
+        raise TypeError("the dtype of poisson must be an integer type")
+    sample_shape = tuple(np.broadcast_shapes(core.shape(lam), () if shape is None else _shape(shape)))
+    rate = core.broadcast_to(_f32(lam), sample_shape)
+    uniform_sample = uniform(key, sample_shape)
+    probability = core.exp(-rate)
+    cumulative = probability
+    count = core.zeros(sample_shape, dtype=np.int32)
+    inverted = (rate > 0) & (uniform_sample <= cumulative)
+    # Inversion is exact for moderate rates; cap the static recurrence to keep graphs manageable.
+    for value in range(1, 257):
+        probability = probability * rate / np.float32(value)
+        cumulative = cumulative + probability
+        hit = (rate > 0) & ~inverted & (uniform_sample <= cumulative)
+        count = core.where(hit, np.int32(value), count)
+        inverted = inverted | hit
+    # PTRS transformed rejection handles rates whose mass is far above the inversion cap.
+    high_rate = rate >= np.float32(30.0)
+    root_rate = core.sqrt(rate)
+    b = np.float32(0.931) + np.float32(2.53) * root_rate
+    a = np.float32(-0.059) + np.float32(0.02483) * b
+    inverse_alpha = np.float32(1.1239) + np.float32(1.1328) / (b - np.float32(3.4))
+    squeeze = np.float32(0.9277) - np.float32(3.6224) / (b - np.float32(2.0))
+    accepted = core.zeros(sample_shape, dtype=np.bool_)
+    for attempt in range(16):
+        u = uniform(fold_in(key, 1000 + attempt), sample_shape) - np.float32(0.5)
+        v = uniform(fold_in(key, 1100 + attempt), sample_shape)
+        us = np.float32(0.5) - core.abs(u)
+        candidate = core.floor((np.float32(2.0) * a / core.maximum(us, np.float32(1e-7)) + b) * u + rate + np.float32(0.43))
+        fast = (us >= np.float32(0.07)) & (v <= squeeze)
+        eligible = (candidate >= 0) & ~((us < np.float32(0.013)) & (v > us))
+        safe_candidate = core.maximum(candidate, np.float32(0.0))
+        safe_rate = core.maximum(rate, np.float32(1e-30))
+        log_acceptance = core.log(core.maximum(v * inverse_alpha / (a / (us * us) + b), np.float32(1e-30)))
+        log_probability = -rate + safe_candidate * core.log(safe_rate) - core._gammaln(safe_candidate + np.float32(1.0))
+        take = high_rate & ~accepted & eligible & (fast | (log_acceptance <= log_probability))
+        candidate_i32 = core.array(safe_candidate, dtype=np.int32)
+        count = core.where(take, candidate_i32, count)
+        accepted = accepted | (high_rate & eligible & (fast | (log_acceptance <= log_probability)))
+    count = core.where(rate == 0, np.int32(0), count)
+    count = core.where(rate < 0, np.int32(-1), count)
+    result = count.astype(out_dtype) if not isinstance(count, Traced) else core._cast(count, out_dtype)
+    return _out(result)
+
+
 # ---------------------------------------------------------------- discrete distributions
 
 
@@ -434,16 +538,35 @@ def choice(key: Key, a: ArrayLike, shape: ShapeLike = (), replace: bool = True, 
     else:
         population_size = core.shape(population)[axis]
     if not replace:
-        if p is not None:
-            raise NotImplementedError("choice does not yet support replace=False with p")
         if axis % builtins.max(population_ndim, 1) != 0:
             raise NotImplementedError("choice only supports axis=0")
         draws = int(np.prod(shape))
         if draws > population_size:
             raise ValueError(f"Cannot take a larger sample (size {draws}) than population (size {population_size}) "
                              "when 'replace=False'")
-        # Like JAX: the first `draws` entries of a permutation.
-        picked = permutation(key, population_size if population_ndim == 0 else population)[:draws]
+        if p is None:
+            # Like JAX: the first `draws` entries of a permutation.
+            picked = permutation(key, population_size if population_ndim == 0 else population)[:draws]
+        else:
+            weights = _f32(p)
+            if core.shape(weights) != (population_size,):
+                raise ValueError(f"p must have shape ({population_size},), got {core.shape(weights)}")
+            if not isinstance(weights, Traced):
+                weight_values = np.asarray(weights)
+                if np.any(weight_values < 0) or not np.isfinite(weight_values).all() or weight_values.sum() <= 0:
+                    raise ValueError("p must contain finite nonnegative values with a positive sum")
+                if np.count_nonzero(weight_values) < draws:
+                    raise ValueError("Cannot take a sample larger than the number of nonzero probabilities when 'replace=False'")
+            scores = core.where(weights > 0, core.log(core.where(weights > 0, weights, np.float32(1.0))), np.float32(-np.inf))
+            scores = scores + gumbel(key, (population_size,))
+            if isinstance(scores, Traced):
+                graph = core._graph.current
+                values, indices = graph.fresh(), graph.fresh()
+                graph.nodes.append(("TopK", [scores.name, graph.const([draws], core.I64)], [values, indices],
+                                    {"axis": -1, "largest": 1, "sorted": 1}))
+                picked = core._cast(Traced(indices, (draws,), core.I64), core.I32)
+            else:
+                picked = np.argsort(-np.asarray(scores), kind="stable")[:draws].astype(np.int32)
         return core.reshape(picked, shape + tuple(core.shape(population)[1:]))
     # Without weights draw uniform indices; with weights use inverse-CDF sampling.
     if p is None:
