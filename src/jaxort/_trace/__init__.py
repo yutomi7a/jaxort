@@ -175,7 +175,40 @@ from ._primitives import (  # noqa: F401
     shape,
 )
 from ._products import _batched_matmul, cov, dot, matmul, outer, vdot  # noqa: F401
-from ._reductions import all, any, argmax, argmin, bincount, cumsum, max, mean, min, prod, std, sum, var  # noqa: F401
+from ._reductions import (  # noqa: F401
+    all,
+    amax,
+    amin,
+    any,
+    argmax,
+    argmin,
+    average,
+    bincount,
+    count_nonzero,
+    cumprod,
+    cumsum,
+    cumulative_prod,
+    cumulative_sum,
+    max,
+    mean,
+    min,
+    nanargmax,
+    nanargmin,
+    nancumprod,
+    nancumsum,
+    nanmax,
+    nanmean,
+    nanmin,
+    nanprod,
+    nanstd,
+    nansum,
+    nanvar,
+    prod,
+    ptp,
+    std,
+    sum,
+    var,
+)
 from ._select import nan_to_num, where  # noqa: F401
 from ._shaping import (  # noqa: F401
     array,

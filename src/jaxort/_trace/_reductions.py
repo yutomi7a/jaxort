@@ -10,10 +10,10 @@ import numpy as np
 from . import _graph
 from ._arithmetic import equal
 from ._array import Traced, _as_constant
-from ._elementwise import sqrt
+from ._elementwise import isnan, maximum, sqrt
 from ._primitives import _binary, _cast, _normalize_axes
 from ._select import where
-from ._shaping import expand_dims, ravel, reshape
+from ._shaping import array, broadcast_to, concatenate, expand_dims, moveaxis, ravel, reshape
 from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32, _WIDENED
 
 
@@ -159,3 +159,193 @@ def prod(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: N
         a = a.astype(dtype)
     result = _reduce("ReduceProd", a, axis, keepdims)  # prod_i a_i over the reduced axes
     return result if dtype is None else result.astype(dtype)
+
+
+amax, amin = max, min  # aliases, as in JAX
+
+
+def ptp(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = False) -> Array:
+    """Range of the values, max - min."""
+    if not isinstance(a, Traced):
+        return _as_constant(np.ptp(a, axis=axis, keepdims=keepdims))
+    return max(a, axis, keepdims) - min(a, axis, keepdims)
+
+
+def count_nonzero(a: ArrayLike, axis: Axis = None, keepdims: bool = False) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.count_nonzero(a, axis=axis, keepdims=keepdims).astype(np.int32))
+    return sum(a != 0, axis, keepdims)  # the number of True values, an int32
+
+
+# Cumulative product. ONNX has no CumProd, so the products are formed in log2(n) rounds: in round k each element is
+# multiplied by the one 2^k places before it (Hillis and Steele). Zeros, signs and gradients need no special case, but the
+# order of the multiplications differs from the sequential one: if a partial product overflows to inf and a zero comes
+# before it, the result is nan where JAX (which stays at 0 after the zero) gives 0.
+def _cumulative_product(x: Traced, dim: int) -> Traced:
+    from ._indexing import pad  # _indexing imports this module
+    size = x.shape[dim]
+    shift = 1
+    while shift < size:
+        kept = x[(slice(None),) * dim + (slice(0, size - shift),)]
+        padding = [(0, 0)] * x.ndim
+        padding[dim] = (shift, 0)
+        x = x * pad(kept, padding, constant_values=1)  # y_i = x_i x_{i - shift}, and x_i alone for i < shift
+        shift *= 2
+    return x
+
+
+def cumprod(a: ArrayLike, axis: int | None = None, dtype: DTypeLike | None = None, out: None = None) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.cumprod(a, axis=axis, dtype=dtype))
+    if dtype is not None:
+        a = a.astype(dtype)
+    if axis is None:
+        a = cast(Traced, reshape(a, (-1,)))
+        axis = 0
+    return _cumulative_product(_cast(a, I32) if a.dtype == BOOL else a, axis % a.ndim)  # bool -> int32 as in JAX
+
+
+def _nan_filled(a: Traced, fill: float) -> Traced:
+    return a if a.dtype.kind != "f" else cast(Traced, where(isnan(a), fill, a))  # integers and booleans have no nan
+
+
+def nancumsum(a: ArrayLike, axis: int | None = None, dtype: DTypeLike | None = None, out: None = None) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.nancumsum(a, axis=axis, dtype=dtype))
+    return cumsum(_nan_filled(a, 0.0), axis) if dtype is None else cumsum(_nan_filled(a, 0.0), axis).astype(dtype)
+
+
+def nancumprod(a: ArrayLike, axis: int | None = None, dtype: DTypeLike | None = None, out: None = None) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.nancumprod(a, axis=axis, dtype=dtype))
+    return cumprod(_nan_filled(a, 1.0), axis, dtype)
+
+
+# The array API forms: the axis is required for arrays with more than one axis, and the sum may start from zero.
+def _cumulative(function: Callable[..., Array], identity: int, x: ArrayLike, axis: int | None, dtype: DTypeLike | None,
+                include_initial: bool) -> Array:
+    x = array(x)
+    if axis is None:
+        if x.ndim != 1:
+            raise ValueError(f"axis must be specified for arrays with {x.ndim} dimensions")
+        axis = 0
+    result = function(x, axis=axis, dtype=dtype)
+    if not include_initial:
+        return result
+    initial_shape = tuple(1 if index == axis % x.ndim else size for index, size in enumerate(x.shape))
+    return concatenate([np.full(initial_shape, identity, dtype=result.dtype), result], axis=axis)
+
+
+def cumulative_sum(x: ArrayLike, /, *, axis: int | None = None, dtype: DTypeLike | None = None, include_initial: bool = False) -> Array:
+    return _cumulative(lambda value, axis, dtype: cumsum(value, axis) if dtype is None else cumsum(value, axis).astype(dtype), 0, x, axis, dtype, include_initial)
+
+
+def cumulative_prod(x: ArrayLike, /, *, axis: int | None = None, dtype: DTypeLike | None = None, include_initial: bool = False) -> Array:
+    return _cumulative(cumprod, 1, x, axis, dtype, include_initial)
+
+
+def nansum(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.nansum(a, axis=axis, dtype=dtype, keepdims=keepdims))
+    return sum(_nan_filled(a, 0.0), axis, keepdims) if dtype is None else sum(_nan_filled(a, 0.0), axis, keepdims).astype(dtype)
+
+
+def nanprod(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.nanprod(a, axis=axis, dtype=dtype, keepdims=keepdims))
+    return prod(_nan_filled(a, 1.0), axis, dtype, keepdims=keepdims)
+
+
+def nanmean(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False) -> Array:
+    """Mean of the values that are not nan; nan for a slice of nans."""
+    if not isinstance(a, Traced):
+        return _as_constant(np.nanmean(a, axis=axis, dtype=dtype, keepdims=keepdims))
+    if a.dtype.kind != "f":
+        return mean(a, axis, keepdims)
+    count = sum(~isnan(a), axis, keepdims)  # n = number of values that are not nan
+    return nansum(a, axis, keepdims=keepdims) / count
+
+
+def nanvar(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, ddof: int = 0, keepdims: bool = False) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(np.nanvar(a, axis=axis, dtype=dtype, ddof=ddof, keepdims=keepdims))
+    if a.dtype.kind != "f":
+        return var(a, axis, keepdims, ddof)
+    deviation = cast(Traced, where(isnan(a), 0.0, a - nanmean(a, axis, keepdims=True)))  # nan entries add nothing
+    count = sum(~isnan(a), axis, keepdims)
+    return sum(deviation * deviation, axis, keepdims) / maximum(count - ddof, 0)  # sum d_i^2 / (n - ddof)
+
+
+def nanstd(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, ddof: int = 0, keepdims: bool = False) -> Array:
+    return sqrt(nanvar(a, axis, dtype, out, ddof, keepdims))
+
+
+def _nan_extremum(numpy_func: Callable[..., Any], reducer: Callable[..., Array], fill: float, a: ArrayLike, axis: Axis, keepdims: bool) -> Array:
+    if not isinstance(a, Traced):
+        return _as_constant(numpy_func(a, axis=axis, keepdims=keepdims))
+    if a.dtype.kind != "f":
+        return reducer(a, axis, keepdims)
+    nans = isnan(a)
+    # nans are replaced by -inf (for max) so they never win; a slice of only nans stays nan
+    return where(all(nans, axis, keepdims), np.nan, reducer(where(nans, fill, a), axis, keepdims))
+
+
+def nanmax(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = False) -> Array:
+    return _nan_extremum(np.nanmax, max, -np.inf, a, axis, keepdims)
+
+
+def nanmin(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = False) -> Array:
+    return _nan_extremum(np.nanmin, min, np.inf, a, axis, keepdims)
+
+
+def _nan_arg_extremum(numpy_func: Callable[..., Any], reducer: Callable[..., Array], fill: float, a: ArrayLike, axis: int | None,
+                      keepdims: bool) -> Array:
+    if not isinstance(a, Traced):
+        values = np.asarray(a)
+        if values.dtype.kind != "f":
+            return _as_constant(numpy_func(values, axis=axis, keepdims=keepdims))
+        nans = np.isnan(values)  # NumPy raises for a slice of only nans; JAX gives -1
+        result = numpy_func(np.where(nans, fill, values), axis=axis, keepdims=keepdims)
+        return _as_constant(np.where(np.all(nans, axis=axis, keepdims=keepdims), -1, result))
+    if a.dtype.kind != "f":
+        return reducer(a, axis, keepdims)
+    nans = isnan(a)
+    # as JAX: -1 for a slice of only nans
+    return where(all(nans, axis, keepdims), -1, reducer(where(nans, fill, a), axis, keepdims))
+
+
+def nanargmax(a: ArrayLike, axis: int | None = None, out: None = None, keepdims: bool = False) -> Array:
+    return _nan_arg_extremum(np.argmax, argmax, -np.inf, a, axis, keepdims)
+
+
+def nanargmin(a: ArrayLike, axis: int | None = None, out: None = None, keepdims: bool = False) -> Array:
+    return _nan_arg_extremum(np.argmin, argmin, np.inf, a, axis, keepdims)
+
+
+def average(a: ArrayLike, axis: Axis = None, weights: ArrayLike | None = None, returned: bool = False, keepdims: bool = False) -> Array | tuple[Array, Array]:
+    """Weighted mean. `weights` has the shape of `a`, or is a vector as long as `a` along `axis`."""
+    if not isinstance(a, Traced) and not isinstance(weights, Traced):
+        result = np.average(a, axis=axis, weights=weights, returned=returned, keepdims=keepdims)
+        return cast("tuple[Array, Array]", tuple(_as_constant(part) for part in result)) if returned else _as_constant(result)
+    a = array(a)
+    if weights is None:
+        average_value = mean(a, axis, keepdims=keepdims)
+        if not returned:
+            return average_value
+        count = int(np.prod([a.shape[dim] for dim in _normalize_axes(a, axis)])) if isinstance(a, Traced) else a.size
+        return average_value, broadcast_to(np.float32(count), np.shape(average_value) if not isinstance(average_value, Traced) else average_value.shape)
+    weights = array(weights).astype(F32)
+    if weights.shape != a.shape:
+        if axis is None:
+            raise ValueError("Axis must be specified when shapes of a and weights differ.")
+        if not isinstance(axis, (int, np.integer)):
+            raise ValueError("Tuple axis is not supported when shapes of a and weights differ.")
+        if weights.ndim != 1:
+            raise ValueError("1D weights expected when shapes of a and weights differ.")
+        if weights.shape[0] != a.shape[int(axis)]:
+            raise ValueError("Length of weights not compatible with specified axis.")
+        weights = moveaxis(broadcast_to(weights, (a.ndim - 1) * (1,) + weights.shape), -1, int(axis))
+    weights_sum = sum(weights, axis, keepdims=keepdims)
+    average_value = sum(a * weights, axis, keepdims=keepdims) / weights_sum  # sum(w a) / sum(w)
+    shape = average_value.shape if isinstance(average_value, Traced) else np.shape(average_value)
+    return (average_value, broadcast_to(weights_sum, shape)) if returned else average_value
