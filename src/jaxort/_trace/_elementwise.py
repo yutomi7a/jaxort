@@ -8,7 +8,7 @@ import numpy as np
 
 from . import _graph
 from ._array import Traced, _as_constant
-from ._primitives import _binary, _cast, _first_traced, _promote, _stop_gradient, _unary
+from ._primitives import _binary, _cast, _first_traced, _promote, _stop_gradient, _unary, _with_vjp
 from ._select import where
 from ._shaping import array
 from ._types import Array, ArrayLike, BOOL, F32, I32, _NamedFunction
@@ -112,6 +112,22 @@ def expm1(x: ArrayLike) -> Array:
 
 # sin x, cos x, sign x in {-1, 0, 1} (nan for nan)
 sin, cos, sign = _ufunc(np.sin, "Sin"), _ufunc(np.cos, "Cos"), _ufunc(np.sign, "Sign")
+
+# 1 / sqrt(x) for the derivatives of the inverse trigonometric functions. Its own derivative is JAX's -rsqrt(x) / (2 x), which
+# is -inf at x = 0 (the second derivative of arcsin at 1), where the derivative of 1 / sqrt(x) by the chain rule is nan.
+def _rsqrt(x: ArrayLike) -> Array:
+    traced = cast(Traced, x)  # the derivative rules call it on traced values
+    return _with_vjp(1.0 / sqrt(_stop_gradient(traced)), [traced], lambda cotangent: [cotangent * -0.5 * _rsqrt(traced) / traced])
+
+
+# The other trigonometric and hyperbolic functions, one ONNX node each (the derivatives are in _ad/_rules.py).
+tan, sinh, cosh = _ufunc(np.tan, "Tan"), _ufunc(np.sinh, "Sinh"), _ufunc(np.cosh, "Cosh")
+arcsin = asin = _ufunc(np.arcsin, "Asin")  # in [-pi/2, pi/2]; nan outside [-1, 1]
+arccos = acos = _ufunc(np.arccos, "Acos")  # in [0, pi]; nan outside [-1, 1]
+arctan = atan = _ufunc(np.arctan, "Atan")  # in (-pi/2, pi/2)
+arcsinh = asinh = _ufunc(np.arcsinh, "Asinh")
+arccosh = acosh = _ufunc(np.arccosh, "Acosh")  # nan below 1
+arctanh = atanh = _ufunc(np.arctanh, "Atanh")  # +-inf at +-1, nan outside
 
 
 def square(x: ArrayLike) -> Array:

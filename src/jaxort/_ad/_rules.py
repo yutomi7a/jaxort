@@ -266,6 +266,17 @@ _RULES: dict[str, Rule] = {
     "Abs": _unary(lambda operand, result, cotangent: core.where(operand >= 0, cotangent, -cotangent)),
     "Sin": _unary(lambda operand, result, cotangent: cotangent * core.cos(operand)),
     "Cos": _unary(lambda operand, result, cotangent: -cotangent * core.sin(operand)),
+    # Written as in JAX (rsqrt(1 - x^2), rsqrt((x - 1)(x + 1)), ...) so that the values at +-1, also of the second
+    # derivative (-inf, not -inf * 0 = nan), agree with it.
+    "Tan": _unary(lambda operand, result, cotangent: cotangent * (1.0 + result * result)),
+    "Sinh": _unary(lambda operand, result, cotangent: cotangent * core.cosh(operand)),
+    "Cosh": _unary(lambda operand, result, cotangent: cotangent * core.sinh(operand)),
+    "Asin": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt(1.0 - operand * operand)),
+    "Acos": _unary(lambda operand, result, cotangent: -cotangent * core._rsqrt(1.0 - operand * operand)),
+    "Atan": _unary(lambda operand, result, cotangent: cotangent / (1.0 + operand * operand)),
+    "Asinh": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt(operand * operand + 1.0)),
+    "Acosh": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt((operand - 1.0) * (operand + 1.0))),
+    "Atanh": _unary(lambda operand, result, cotangent: (1.0 / (1.0 + operand)) * (cotangent / (1.0 - operand))),
     "ReduceSum": _vjp_reduce_sum, "ReduceMax": _vjp_reduce_minmax, "ReduceMin": _vjp_reduce_minmax,
     "ReduceLogSumExp": _vjp_logsumexp, "ReduceProd": _vjp_reduce_prod,
     "Reshape": _vjp_reshape, "Unsqueeze": _vjp_reshape, "Squeeze": _vjp_reshape,

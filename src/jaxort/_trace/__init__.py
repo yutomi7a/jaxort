@@ -64,10 +64,24 @@ from ._arithmetic import (  # noqa: F401
 )
 from ._control import _loop, _to_traced  # noqa: F401
 from ._elementwise import (  # noqa: F401
+    _rsqrt,
     abs,
+    acos,
+    acosh,
+    arccos,
+    arccosh,
+    arcsin,
+    arcsinh,
+    arctan,
+    arctanh,
+    asin,
+    asinh,
+    atan,
+    atanh,
     ceil,
     clip,
     cos,
+    cosh,
     errstate,
     exp,
     expm1,
@@ -86,8 +100,10 @@ from ._elementwise import (  # noqa: F401
     round,
     sign,
     sin,
+    sinh,
     sqrt,
     square,
+    tan,
     tanh,
 )
 from ._graph import Graph  # noqa: F401
