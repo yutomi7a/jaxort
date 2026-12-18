@@ -84,3 +84,30 @@ def test_loop_is_one_onnx_node():
 def test_carry_shape_change_is_an_error():
     with pytest.raises(TypeError):
         jaxort.jit(lambda factor: jaxort_lax.fori_loop(0, 3, lambda index, vec: jnp.stack([vec, vec]), factor))(np.float32(1.0))
+
+
+# A loop body must return its state with the structure it was given.
+@pytest.mark.parametrize("what, loop", [
+    ("scan: carry", lambda value: jaxort_lax.scan(lambda carry, _: ((carry, carry), None), value, None, length=3)),
+    ("fori_loop: value", lambda value: jaxort_lax.fori_loop(0, 3, lambda index, state: (state, state), value)),
+    ("while_loop: value", lambda value: jaxort_lax.while_loop(lambda state: state < 3, lambda state: (state, state), value)),
+])
+def test_loop_structure_change_is_an_error(what, loop):
+    with pytest.raises(TypeError, match=f"{what} structure changed"):
+        jaxort.jit(loop)(np.float32(1.0))
+
+
+# A state without arrays gives nothing to record: the loops run in Python, outside jit and inside a trace.
+@pytest.mark.parametrize("jit", [False, True])
+def test_loops_without_array_state(jit):
+    visited = []
+
+    def loops(state):
+        jaxort_lax.fori_loop(2, 5, lambda index, value: (visited.append(int(index)), value)[1], state)
+        keep_going = iter([True, True, False])
+        jaxort_lax.while_loop(lambda value: next(keep_going), lambda value: (visited.append("while"), value)[1], state)
+        jaxort_lax.scan(lambda carry, _: (visited.append("scan"), (carry, None))[1], state, None, length=2)
+        return state
+
+    (jaxort.jit(loops) if jit else loops)(())
+    assert visited == [2, 3, 4, "while", "while", "scan", "scan"]

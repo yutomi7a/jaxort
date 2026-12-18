@@ -6,6 +6,7 @@ compute both branches and select with `where` (same as a vmapped JAX cond). With
 """
 from __future__ import annotations
 
+import builtins
 from collections.abc import Callable, Sequence
 from typing import Any, cast
 
@@ -13,7 +14,7 @@ import numpy as np
 
 from . import _trace as core
 from ._trace import Array, ArrayLike, ConstArray, DTypeLike, ShapeLike, Traced
-from ._tree import tree_flatten, tree_leaves, tree_map
+from ._tree import PyTreeDef, tree_flatten, tree_leaves, tree_map
 
 __all__ = ["cond", "fori_loop", "map", "scan", "select", "stop_gradient", "switch", "while_loop"]
 
@@ -39,6 +40,14 @@ def _has_leaves(*trees: Any) -> bool:
     return any(len(tree_leaves(tree)) for tree in trees)
 
 
+# A loop body must hand its state to the next iteration with the same structure.
+def _next_leaves(state: Any, treedef: PyTreeDef, what: str) -> list[Any]:
+    leaves, new_treedef = tree_flatten(state)
+    if new_treedef != treedef:
+        raise TypeError(f"{what} structure changed: {treedef} -> {new_treedef}")
+    return leaves
+
+
 # ---------------------------------------------------------------- scan
 
 
@@ -58,10 +67,8 @@ def scan(f: Callable[[Any, Any], tuple[Any, Any]], init: Any, xs: Any = None, le
 
     # Outside a trace: compile the whole loop. Without any array inputs, or without a batch
     # reference, simply run it in Python.
-    if core._graph.current is None:
-        if _has_leaves(init, xs):
-            return _auto_jit(lambda carry_in, xs_in: scan(f, carry_in, xs_in, length, reverse), init, xs)
-        return _scan_python(f, init, xs, length, reverse)
+    if core._graph.current is None and _has_leaves(init, xs):
+        return _auto_jit(lambda carry_in, xs_in: scan(f, carry_in, xs_in, length, reverse), init, xs)
     batch_ref = _ref(init, xs)
     if batch_ref is None:
         return _scan_python(f, init, xs, length, reverse)
@@ -78,9 +85,7 @@ def scan(f: Callable[[Any, Any], tuple[Any, Any]], init: Any, xs: Any = None, le
         index = (length - 1 - iteration) if reverse else iteration
         step_input = xs_treedef.unflatten([_index(sequence, index) for sequence in xs_leaves])
         carry, step_output = f(carry_treedef.unflatten(carries_in), step_input)
-        new_carries, new_treedef = tree_flatten(carry)
-        if new_treedef != carry_treedef:
-            raise TypeError(f"scan: carry structure changed: {carry_treedef} -> {new_treedef}")
+        new_carries = _next_leaves(carry, carry_treedef, "scan: carry")
         y_leaves, y_treedef = tree_flatten(step_output)
         ys_treedefs.append(y_treedef)
         return new_carries, y_leaves
@@ -131,19 +136,16 @@ def fori_loop(lower: ArrayLike, upper: ArrayLike, body_fun: Callable[[Any, Any],
     concrete = not isinstance(lower, Traced) and not isinstance(upper, Traced)
     if concrete:
         start, stop = int(lower), int(upper)
-        num_iters = builtins_max(stop - start, 0)
-        if core._graph.current is None:
-            if _has_leaves(init_val):
-                return _auto_jit(lambda initial: fori_loop(start, stop, body_fun, initial), init_val)
-            value = init_val
-            for index in range(start, stop):
-                value = body_fun(np.int32(index), value)
-            return value
+        num_iters = builtins.max(stop - start, 0)
+        if core._graph.current is None and _has_leaves(init_val):
+            return _auto_jit(lambda initial: fori_loop(start, stop, body_fun, initial), init_val)
         batch_ref = _ref(init_val)
         if batch_ref is None:
+            # Inside a trace the index is a jnp constant, outside a NumPy scalar.
+            as_index = np.int32 if core._graph.current is None else lambda index: core._as_constant(np.int32(index))
             value = init_val
             for index in range(start, stop):
-                value = body_fun(core._as_constant(np.int32(index)), value)
+                value = body_fun(as_index(index), value)
             return value
         if num_iters == 0:
             return init_val
@@ -152,10 +154,8 @@ def fori_loop(lower: ArrayLike, upper: ArrayLike, body_fun: Callable[[Any, Any],
 
         # The loop counter starts at 0, so add the lower bound.
         def body(iteration: Traced, carries_in: list[Traced]) -> tuple[list[Any], list[Any]]:
-            new_leaves, new_treedef = tree_flatten(body_fun(iteration + start, treedef.unflatten(carries_in)))
-            if new_treedef != treedef:
-                raise TypeError(f"fori_loop: value structure changed: {treedef} -> {new_treedef}")
-            return new_leaves, []
+            state = body_fun(iteration + start, treedef.unflatten(carries_in))
+            return _next_leaves(state, treedef, "fori_loop: value"), []
 
         final, _ = core._loop(num_iters, carries, body)
         return treedef.unflatten(final)
@@ -173,19 +173,10 @@ def fori_loop(lower: ArrayLike, upper: ArrayLike, body_fun: Callable[[Any, Any],
     return while_loop(cond_fun, while_body, (lower, upper, init_val))[2]
 
 
-# The builtin max, saved because this module defines its own `max` further down.
-builtins_max = max
-
-
 def while_loop(cond_fun: Callable[[Any], ArrayLike], body_fun: Callable[[Any], Any], init_val: Any) -> Any:
     """Repeat `val = body_fun(val)` while `cond_fun(val)` is true."""
-    if core._graph.current is None:
-        if _has_leaves(init_val):
-            return _auto_jit(lambda initial: while_loop(cond_fun, body_fun, initial), init_val)
-        value = init_val
-        while bool(cond_fun(value)):
-            value = body_fun(value)
-        return value
+    if core._graph.current is None and _has_leaves(init_val):
+        return _auto_jit(lambda initial: while_loop(cond_fun, body_fun, initial), init_val)
     batch_ref = _ref(init_val)
     if batch_ref is None:
         value = init_val
@@ -201,10 +192,7 @@ def while_loop(cond_fun: Callable[[Any], ArrayLike], body_fun: Callable[[Any], A
         return core._to_traced(core.array(result, dtype=bool) if not isinstance(result, Traced) else result, batch_ref)
 
     def body(iteration: Traced, carries_in: list[Traced]) -> tuple[list[Any], list[Any]]:
-        new_leaves, new_treedef = tree_flatten(body_fun(treedef.unflatten(carries_in)))
-        if new_treedef != treedef:
-            raise TypeError(f"while_loop: value structure changed: {treedef} -> {new_treedef}")
-        return new_leaves, []
+        return _next_leaves(body_fun(treedef.unflatten(carries_in)), treedef, "while_loop: value"), []
 
     final, _ = core._loop(None, carries, body, while_cond=cond)
     return treedef.unflatten(final)
