@@ -131,7 +131,8 @@ The tests compare against real JAX, bit for bit where possible.
 ```python
 import micropip
 await micropip.install("jaxort-0.3.1-py3-none-any.whl")   # URL of the wheel
-await micropip.install("memo-lang==1.3.3", deps=False)     # memo-lang declares a dependency on jax, hence deps=False
+micropip.add_mock_package("jax", "0.4.30")                # an empty jax, for memo-lang's dependency on it
+await micropip.install("memo-lang==1.3.3")
 import jaxort
 await jaxort.init_web()   # load onnxruntime-web now (otherwise on the first computation)
 jaxort.install()
