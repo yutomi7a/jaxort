@@ -64,11 +64,17 @@ def test_at_set():
     assert_tree_close(original, np.zeros(3, dtype=np.float32), exact=True)  # not modified in place
 
 
-def test_at_on_traced_values_is_rejected():
-    with pytest.raises(NotImplementedError):
-        jaxort.jit(lambda x: x.at[0].set(1.0))(jnp.zeros(2))
-    with pytest.raises(NotImplementedError):
-        jaxort.jit(lambda x: jnp.zeros(2).at[0].set(x))(1.0)
+def test_at_on_traced_values():
+    assert_tree_close(jaxort.jit(lambda x: x.at[0].set(1.0))(jnp.zeros(2)), np.array([1, 0], dtype=np.float32), exact=True)
+    assert_tree_close(jaxort.jit(lambda x: jnp.zeros(2).at[0].set(x))(1.0), np.array([1, 0], dtype=np.float32), exact=True)
+
+
+# A traced mask has a length known only at run time; a float index is not an index.
+def test_at_set_rejects_traced_masks_and_float_indices():
+    with pytest.raises(NotImplementedError, match="boolean mask"):
+        jaxort.jit(lambda x: x.at[x > 0].set(1.0))(jnp.zeros(2))
+    with pytest.raises(TypeError, match="integers"):
+        jaxort.jit(lambda x, i: x.at[i].set(1.0))(jnp.zeros(2), np.float32(1))
 
 
 # JAX returns a 0-d array for a single element; code such as memo's print_table relies on `.item()`.

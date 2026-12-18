@@ -46,6 +46,10 @@ CASES = {
                             np_.pad(x, 1, mode="reflect"), np_.pad(x, 1, mode="symmetric"), np_.pad(x, 2, mode="wrap")), FLOATS),
     "diag": (lambda np_, x: (np_.diag(x), np_.diag(x, 1), np_.diag(x[0]), np_.diag(x[0], -2)), FLOATS),
     "triangle": (lambda np_, x: (np_.tril(x), np_.triu(x, 1), np_.triu(x > 0)), FLOATS),
+    # x.at[key].set(values) with a static key and a traced array and values (NumPy arrays have no .at, hence asarray)
+    "at_set": (lambda np_, x: (np_.asarray(x).at[1].set(x[0]), np_.asarray(x).at[:, 1].set(-1.0), np_.asarray(x).at[0, 2].set(x[1, 0] * 2),
+                               np_.asarray(x).at[np.array([1, 1, 0])].set(x[0]), np_.asarray(x).at[..., ::2].set(x[:, :1]),
+                               np_.asarray(x).at[1:, 5:].set(7.0), np_.asarray(x).at[np.array([True, False])].set(x[1] + 1)), FLOATS),
     "diff": (lambda np_, x: (np_.diff(x), np_.diff(x, n=2), np_.diff(x, axis=0), np_.diff(x, prepend=0, append=x[:, :1])), FLOATS),
 }
 
@@ -146,11 +150,63 @@ def test_traced_indices_and_shift():
                       jax.vmap(lambda x, i: func(jax.numpy, x, i))(values, indices))
 
 
+# x.at[index].set(values) with traced indices: negative ones count from the end, and an index out of range drops the update.
+AT_ROW_INDICES = np.array([[1, -1], [0, 5], [-3, 2], [-4, 0]], dtype=np.int32)
+AT_FUNCTIONS = {
+    "row": lambda module, x, i, j: (module.asarray(x).at[i[0]].set(x[1] * 3), module.asarray(x).at[i[0]].set(-1.0)),
+    "element": lambda module, x, i, j: module.asarray(x).at[i[0], i[1]].set(x[0, 0] * 5),
+    "element_static_column": lambda module, x, i, j: module.asarray(x).at[i[0], 1].set(9.0),
+    "several_rows": lambda module, x, i, j: module.asarray(x).at[i].set(x[0] + 1),
+    "several_rows_distinct_values": lambda module, x, i, j: module.asarray(x).at[i[:1]].set(x[1:]),
+    "constant_array": lambda module, x, i, j: module.zeros(4).at[i[0]].set(x[0, 0]),
+    "integer_array": lambda module, x, i, j: module.arange(4).at[i[1]].set(j),
+}
+
+
+@pytest.mark.parametrize("name", sorted(AT_FUNCTIONS))
+def test_at_set_traced_index(name):
+    function = AT_FUNCTIONS[name]
+    index = np.int32(2)
+    for row_indices in AT_ROW_INDICES:
+        arguments = (FLOATS, row_indices, index)
+        expected = function(jax.numpy, *arguments)
+        assert_tree_close(jaxort.jit(lambda x, i, j: function(jnp, x, i, j))(*arguments), expected, exact=True)
+    stacked = (np.stack([FLOATS, OTHER] * 2), AT_ROW_INDICES, np.array([3, 1, 0, 2], dtype=np.int32))
+    assert_tree_close(jaxort.vmap(lambda x, i, j: function(jnp, x, i, j))(*stacked),
+                      jax.vmap(lambda x, i, j: function(jax.numpy, x, i, j))(*stacked), exact=True)
+
+
+# With repeated indices the last update wins (JAX leaves the order open, but this is what it does on CPU).
+def test_at_set_repeated_index_takes_the_last_update():
+    updates = np.array([[1.0], [2.0], [3.0]], dtype=np.float32)
+    got = jaxort.jit(lambda x, i, u: jnp.asarray(x).at[i].set(u))(FLOATS, np.array([1, 0, 1], dtype=np.int32), updates)
+    np.testing.assert_array_equal(got, np.array([[2.0] * 3, [3.0] * 3], dtype=np.float32))
+
+
+# The gradient reaches both the array (zero where it was overwritten) and the values (summed over a repeated index).
+def test_at_set_grad():
+    def loss(module, x, values, i):
+        updated = module.asarray(x).at[i].set(values)
+        return module.sum(updated * updated * module.arange(1, 7, dtype=np.float32).reshape(2, 3))
+    values = np.array([0.5, -2.0, 3.0], dtype=np.float32)
+    for index in (0, -1, 1, 5):
+        expected = jax.grad(lambda x, v: loss(jax.numpy, x, v, np.int32(index)), argnums=(0, 1))(FLOATS, values)
+        got = jaxort.grad(lambda x, v, i: loss(jnp, x, v, i), argnums=(0, 1))(FLOATS, values, np.int32(index))
+        assert_tree_close(got, expected, tol=1e-5)
+
+
+def test_at_set_errors():
+    with pytest.raises(NotImplementedError, match="slices and traced indices"):
+        jaxort.jit(lambda x, i: x.at[i, 1:].set(0.0))(FLOATS, np.int32(0))
+    with pytest.raises(IndexError, match="too many indices"):
+        jaxort.jit(lambda x, i: x.at[i, 0, 0].set(0.0))(FLOATS, np.int32(0))
+
+
 # Differentiable cases: reuse those above and add operator and traced-index variants.
 GRAD_CASES = {
     name: CASES[name][0]
     for name in ("pow", "prod", "full", "linspace", "ravel", "flip", "roll", "repeat", "tile", "split", "take",
-                 "take_out_of_bounds", "pad", "diag", "diff")
+                 "take_out_of_bounds", "pad", "diag", "diff", "at_set")
 }
 GRAD_CASES["triangle"] = lambda np_, x: (np_.tril(x), np_.triu(x, 1))
 GRAD_CASES["operators"] = lambda np_, x: (np_.add(x, OTHER), np_.subtract(OTHER, x), np_.multiply(x, x), np_.divide(OTHER, x),

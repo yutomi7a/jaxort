@@ -22,7 +22,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | array type | `numpy.ndarray` subclass outside transformations |
 | methods of traced values | [a subset](arrays.md#methods-of-traced-arrays); use the `jnp` function |
 | most `jnp` functions | [constants only](../reference/coverage.md#jaxnumpy) |
-| `.at[...]` | only `set`, only on constants, out of bounds raises |
+| `.at[...]` | only `set`; with constants only, out of bounds raises (JAX drops the update); a traced index cannot be mixed with a slice |
 | traced index with a slice, `x[:, i]` | not supported |
 | traced index out of bounds | onnxruntime error (JAX clamps) |
 | `jnp.dot` on traced values | 1-D and 2-D only (use `@` for stacks of matrices) |

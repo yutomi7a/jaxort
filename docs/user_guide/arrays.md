@@ -94,17 +94,21 @@ the end in both.
 
 ## Updating arrays
 
-`x.at[key].set(values)` works on constant arrays only, and is the only `.at` operation:
+`x.at[key].set(values)` is the only `.at` operation. It works on constants and on traced values:
 
 ```python
 ones_at_start = jnp.zeros(3).at[0].set(1.0)
-```
 
-Inside a traced function, build the result with `jnp.where`:
-
-```python
 def set_element(v, index, value):
-    return jnp.where(jnp.arange(v.shape[0]) == index, value, v)
+    return v.at[index].set(value)
 
 updated = jax.jit(set_element)(jnp.zeros(3), 1, 5.0)     # [0. 5. 0.]
 ```
+
+The key, the array and the values may each be traced. As in JAX, a negative traced index counts from the end and an update
+whose traced index is out of range is dropped. Several updates to one element keep the last one. A traced index cannot be
+mixed with a slice (`x.at[i, 1:]`); use `jnp.where` with a mask there. With constants only, an index out of bounds raises
+`IndexError`.
+
+The update is recorded as `where` over the elements, so it costs O(size of `x`) per update and is differentiable with
+respect to both `x` and `values`.

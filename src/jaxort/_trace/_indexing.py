@@ -8,10 +8,11 @@ from typing import Any, cast
 import numpy as np
 
 from . import _graph
-from ._arithmetic import add, greater_equal, less, logical_or, mod, subtract
+from ._arithmetic import add, equal, greater_equal, less, logical_and, logical_or, mod, multiply, subtract
 from ._array import Traced, _as_constant
 from ._elementwise import clip
 from ._primitives import _batch_const, _cast, _contains_traced, _first_traced, _normalize_axes, ndim, shape
+from ._reductions import any as _any, argmax
 from ._select import where
 from ._shaping import array, broadcast_to, concatenate, ravel, reshape
 from ._types import (
@@ -20,6 +21,7 @@ from ._types import (
     Axis,
     BOOL,
     ConstantLike,
+    I32,
     I64,
     ShapeLike,
     _NamedFunction,
@@ -340,3 +342,63 @@ def diff(a: ArrayLike, n: int = 1, axis: int = -1, prepend: ArrayLike | None = N
         # (Delta x)_i = x_{i+1} - x_i; applied n times gives Delta^n x
         a = upper != lower if a.dtype == BOOL else upper - lower
     return a
+
+
+def _at_set(x: ArrayLike, key: Any, values: ArrayLike) -> Array:
+    """`x.at[key].set(values)` when `x`, an index or `values` is traced. The result is built from `where`, gathers and
+    `take`, so vmap and gradients (with respect to `x` and `values`) come for free.
+
+    A static key is resolved with NumPy. With a traced index, the key must hold only integers (as for `x[key]`), and an
+    index outside the axis is dropped, as in JAX. If several updates hit one element, the last one wins."""
+    x = array(x)
+    keys = key if isinstance(key, tuple) else (key,)
+    shape_of_x = tuple(x.shape)
+    values = values.astype(x.dtype) if isinstance(values, Traced) else np.asarray(values).astype(x.dtype)  # JAX casts to x's dtype
+    if not builtins.any(isinstance(entry, Traced) for entry in keys):
+        # positions[i] = row-major position of the element that update i writes
+        size = int(np.prod(shape_of_x))
+        positions = np.asarray(np.arange(size).reshape(shape_of_x)[key])
+        if positions.size == 0:
+            return x
+        flat_updates = ravel(broadcast_to(values, positions.shape))
+        # source[p] = the update that writes position p (the last one for a repeated position); touched[p] = whether any does
+        source = np.zeros(size, np.int64)
+        source[positions.ravel()] = np.arange(positions.size)
+        touched = np.zeros(size, np.bool_)
+        touched[positions.ravel()] = True
+        picked = _gather_positions(flat_updates, source) if isinstance(flat_updates, Traced) else flat_updates[source]
+        return reshape(where(touched, picked, ravel(x)), shape_of_x)  # y = x except y[touched] = updates[source[touched]]
+    if len(keys) > len(shape_of_x):
+        raise IndexError("too many indices")
+    sizes, rest = shape_of_x[:len(keys)], shape_of_x[len(keys):]
+    flat_index: ArrayLike | None = None
+    valid: ArrayLike | None = None
+    for entry, dim_size in zip(keys, sizes):
+        if isinstance(entry, slice) or entry is None or entry is Ellipsis:
+            raise NotImplementedError("mixing slices and traced indices")
+        if isinstance(entry, Traced) and entry.dtype == BOOL:
+            raise NotImplementedError("a traced boolean mask as an index: its length is only known at run time, use jnp.where")
+        if isinstance(entry, Traced) and entry.dtype.kind not in "iu":
+            raise TypeError(f"indices must be integers, not {entry.dtype}")
+        index = _cast(entry, I64) if isinstance(entry, Traced) else np.asarray(entry).astype(np.int64)
+        index = where(less(index, 0), add(index, dim_size), index)  # i < 0 -> i + d
+        in_range = logical_and(greater_equal(index, 0), less(index, dim_size))
+        valid = in_range if valid is None else logical_and(valid, in_range)
+        flat_index = index if flat_index is None else add(multiply(flat_index, dim_size), index)  # row-major over the indexed axes
+    num_slots = int(np.prod(sizes))  # S = d_0 ... d_{k-1}
+    # the loop ran at least once: some key entry is traced. An update with an index out of range matches no slot.
+    flat_index = where(cast("ArrayLike", valid), cast("ArrayLike", flat_index), -1)
+    index_shape = shape(flat_index)
+    num_updates = int(np.prod(index_shape))  # J
+    updates = reshape(broadcast_to(values, index_shape + rest), (num_updates,) + rest)
+    # match[j, s] = update j writes slot s
+    match = cast(Traced, equal(reshape(flat_index, (num_updates, 1)), np.arange(num_slots, dtype=np.int64)[None]))
+    if num_updates == 1:
+        touched, picked = reshape(match, (num_slots,)), updates
+    else:
+        touched = _any(match, axis=0)
+        # the last update that hits each slot: J - 1 - (first hit in the reversed order)
+        last = (num_updates - 1) - argmax(_cast(cast(Traced, flip(match, 0)), I32), axis=0)
+        picked = take(updates, last, axis=0, mode="clip")  # (S, *rest)
+    touched = reshape(touched, (num_slots,) + (1,) * len(rest))
+    return reshape(where(touched, picked, reshape(x, (num_slots,) + rest)), shape_of_x)

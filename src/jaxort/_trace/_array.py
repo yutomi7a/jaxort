@@ -89,7 +89,7 @@ class ConstArray(np.ndarray):
 class _At:
     """`x.at`: indexing it picks the elements to update."""
 
-    def __init__(self, array: ConstArray) -> None:
+    def __init__(self, array: Array) -> None:
         self.array = array
 
     def __getitem__(self, key: Any) -> _AtIndex:
@@ -97,18 +97,19 @@ class _At:
 
 
 class _AtIndex:
-    """`x.at[key]`. Only `set` on constant arrays is supported."""
+    """`x.at[key]`. Only `set` is supported."""
 
-    def __init__(self, array: ConstArray, key: Any) -> None:
+    def __init__(self, array: Array, key: Any) -> None:
         self.array, self.key = array, key
 
-    def set(self, values: ConstantLike) -> ConstArray:
-        """Return a copy of the array with the elements at `key` replaced. Unlike JAX, which drops
-        out-of-bounds updates, an index out of bounds raises IndexError."""
+    def set(self, values: ArrayLike) -> Array:
+        """Return a copy of the array with the elements at `key` replaced. With constants only, an index out of bounds
+        raises IndexError, unlike JAX, which drops the update. With a traced array, index or value, the update is
+        recorded (see _at_set), and a traced index out of bounds is dropped as in JAX."""
         keys = self.key if isinstance(self.key, tuple) else (self.key,)
-        if _first_traced(*keys, *tree_leaves(values)) is not None:
-            raise NotImplementedError(".at[...].set with a traced index or value is not supported yet")
-        result = np.array(self.array)
+        if _first_traced(self.array, *keys, *tree_leaves(values)) is not None:
+            return _at_set(self.array, self.key, values)
+        result = np.array(cast(ConstArray, self.array))
         result[self.key] = values  # y = x except y[key] = values
         return result.view(ConstArray)
 
@@ -177,8 +178,8 @@ class Traced:
         return permute_dims(self)  # x^T: all axes reversed
 
     @property
-    def at(self) -> NoReturn:
-        raise NotImplementedError(".at[...] on a traced value is not supported yet")
+    def at(self) -> _At:
+        return _At(self)
 
     def squeeze(self, axis: Axis = None) -> Array:
         return squeeze(self, axis)
@@ -278,7 +279,7 @@ from ._arithmetic import (  # noqa: E402
     subtract,
 )
 from ._elementwise import abs, negative  # noqa: E402
-from ._indexing import _gather_const, _gather_positions, _gather_traced  # noqa: E402
+from ._indexing import _at_set, _gather_const, _gather_positions, _gather_traced  # noqa: E402
 from ._primitives import _binary, _bitwise, _cast, _first_traced, _shift, _unary  # noqa: E402
 from ._products import matmul  # noqa: E402
 from ._reductions import _reduce, mean  # noqa: E402
