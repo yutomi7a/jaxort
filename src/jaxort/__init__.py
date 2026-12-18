@@ -19,7 +19,7 @@ from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
 # Keep in sync with the version in pyproject.toml.
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 __all__ = [
     "STATS",
     "Array",
