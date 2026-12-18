@@ -27,7 +27,7 @@ both. Other generator implementations (`impl=`) are not available.
 
 | Functions | Agreement |
 |---|---|
-| `split`, `fold_in`, `bits`, `randint`, `categorical`, `choice`, `permutation`, `uniform` on `[0, 1)` | bit for bit |
+| `split`, `fold_in`, `bits`, `randint`, `categorical`, `choice`, `permutation`, `shuffle`, `uniform` on `[0, 1)` | bit for bit |
 | `normal` and the other continuous distributions | within about 2e-5 |
 | `uniform(minval=..., maxval=...)` | within a few ulp |
 
@@ -38,8 +38,11 @@ The last row comes from XLA fusing a multiply and an add on some CPUs, which jax
 
 `bernoulli`, `categorical`, `cauchy`, `choice`, `exponential`, `gumbel` (`mode='low'`), `laplace`, `logistic`,
 `multivariate_normal` (`method='cholesky'`), `normal`, `permutation`, `rademacher`, `randint`, `truncated_normal`,
-`uniform`.
+`uniform`, `shuffle`.
 
-Not available yet: `gamma`, `beta`, `dirichlet`, `poisson`, `binomial`, `shuffle` and others (see
+Not available yet: `gamma`, `beta`, `dirichlet`, `poisson`, `binomial` and others (see
 [API coverage](../reference/coverage.md#jaxrandom)). Also `choice(replace=False)` with `p`, and `choice` along an
 axis other than 0.
+
+`shuffle` was removed from JAX. jaxort keeps it with the old behaviour: every lane along the axis is shuffled
+independently, the same as `permutation(key, x, axis, independent=True)`.

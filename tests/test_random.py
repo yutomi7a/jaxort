@@ -81,6 +81,24 @@ def test_vmap_over_keys():
     assert_tree_close(got, jax.vmap(lambda key: real_random.normal(key, (3,)))(keys), tol=2e-5)
 
 
+# jax.random.shuffle no longer exists; it was _shuffle, which is permutation(independent=True).
+@pytest.mark.parametrize("shape, axis", [((12,), 0), ((12,), -1), ((3, 4), 0), ((3, 4), 1), ((3, 4), -1),
+                                         ((2, 3, 4), 0), ((2, 3, 4), 1), ((2, 3, 4), 2), ((1, 5), 1), ((0, 4), 1)])
+def test_shuffle(shape, axis):
+    value = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    key = np.asarray(real_random.PRNGKey(7))
+    shuffle = lambda k, x: jaxort_random.shuffle(k, x, axis=axis)
+    expected = lambda k, x: real_random.permutation(k, x, axis=axis, independent=True)
+    assert_tree_close(shuffle(key, value), expected(key, value), exact=True)
+    assert_tree_close(jaxort.jit(shuffle)(key, value), jax.jit(expected)(key, value), exact=True)
+
+
+def test_shuffle_is_independent_per_lane():
+    value = np.tile(np.arange(8, dtype=np.int32)[:, None], (1, 6))
+    result = np.asarray(jaxort_random.shuffle(np.asarray(real_random.PRNGKey(3)), value))
+    assert len({tuple(column) for column in result.T}) > 1  # not one permutation shared by every column
+
+
 @pytest.mark.parametrize("shape, axis", [((3, 4), 1), ((3, 4), -2), ((2, 3, 4), 1), ((2, 3, 4), 2)])
 @pytest.mark.parametrize("independent", [False, True])
 def test_permutation_axis(shape, axis, independent):
@@ -89,6 +107,14 @@ def test_permutation_axis(shape, axis, independent):
     permutation = lambda impl: lambda k, x: impl.permutation(k, x, axis=axis, independent=independent)
     assert_tree_close(permutation(jaxort_random)(key, value), permutation(real_random)(key, value), exact=True)
     assert_tree_close(jaxort.jit(permutation(jaxort_random))(key, value), jax.jit(permutation(real_random))(key, value), exact=True)
+
+
+def test_shuffle_errors():
+    key = np.asarray(real_random.PRNGKey(0))
+    with pytest.raises(ValueError, match="at least one dimension"):
+        jaxort_random.shuffle(key, np.float32(1))
+    with pytest.raises(ValueError, match="out of bounds"):
+        jaxort_random.shuffle(key, np.zeros((2, 3), np.float32), axis=2)
 
 
 # The seed and the distribution parameters can themselves be arguments of a jitted function.

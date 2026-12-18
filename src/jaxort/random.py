@@ -40,6 +40,7 @@ __all__ = [
     "rademacher",
     "randint",
     "split",
+    "shuffle",
     "truncated_normal",
     "uniform",
     "wrap_key_data",
@@ -518,3 +519,17 @@ def permutation(key: Key, x: ArrayLike, axis: int = 0, independent: bool = False
         return _shuffle(key, x, axis)
     indices = _shuffle(key, np.arange(core.shape(x)[axis], dtype=np.int32), 0)
     return core.take(x if isinstance(x, Traced) else np.asarray(x), indices, axis=axis)
+
+
+def shuffle(key: Key, x: ArrayLike, axis: int = 0) -> Array:
+    """Shuffle each lane of x along an axis independently, like the removed ``jax.random.shuffle``.
+
+    Equal to ``permutation(key, x, axis, independent=True)``. For a 1-D array that is the plain permutation.
+    """
+    ndim = core.ndim(x)
+    if ndim == 0:
+        raise ValueError("random.shuffle requires an array with at least one dimension")
+    if not -ndim <= axis < ndim:
+        raise ValueError(f"axis {axis} is out of bounds for an array of dimension {ndim}")
+    return _shuffle(key, x, axis % ndim)
+

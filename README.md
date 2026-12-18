@@ -91,7 +91,7 @@ def leapfrog(q, p):
   per-iteration values are recomputed and gradients flow through a reverse loop.
 - **`jax.random`**: JAX's threefry2x32 (the `jax_threefry_partitionable=True` layout) computed with uint32 operations.
   `PRNGKey` / `key`, `key_data`, `wrap_key_data`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
-  `categorical`, `choice` (`replace=False` only without `p`), `permutation`, `rademacher`, `normal`,
+  `categorical`, `choice` (`replace=False` only without `p`), `permutation`, `shuffle`, `rademacher`, `normal`,
   `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy` and `multivariate_normal`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the same thing.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` become ONNX Loop (outside `jit` the loop is still one
   model). `cond`, `switch` and `select` with a traced predicate compute every branch and select, like vmapped JAX; with
@@ -167,7 +167,7 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
   is set by a Python number is unrolled when tracing and can be differentiated.
 - `x.at[...]` has only `set`. A traced index cannot be combined with a slice.
 - `vmap` supports only `in_axes` of 0 or None and `out_axes` of 0.
-- Not yet in `jax.random`: `shuffle`, `gamma`, `beta`, `dirichlet`, `poisson`, and `choice(replace=False)` with `p`.
+- Not yet in `jax.random`: `gamma`, `beta`, `dirichlet`, `poisson`, and `choice(replace=False)` with `p`.
 - Some `jax.numpy` functions cannot be used on traced values. Untraced values fall back to NumPy. In `jnp.linalg` these
   include `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values (`ord=2`, `-2`, `'nuc'`).
 - The gradient of `det` at an exactly singular matrix is NaN (JAX's cofactor rule keeps it finite).
