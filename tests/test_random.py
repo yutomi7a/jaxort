@@ -81,6 +81,16 @@ def test_vmap_over_keys():
     assert_tree_close(got, jax.vmap(lambda key: real_random.normal(key, (3,)))(keys), tol=2e-5)
 
 
+@pytest.mark.parametrize("shape, axis", [((3, 4), 1), ((3, 4), -2), ((2, 3, 4), 1), ((2, 3, 4), 2)])
+@pytest.mark.parametrize("independent", [False, True])
+def test_permutation_axis(shape, axis, independent):
+    value = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    key = np.asarray(real_random.PRNGKey(11))
+    permutation = lambda impl: lambda k, x: impl.permutation(k, x, axis=axis, independent=independent)
+    assert_tree_close(permutation(jaxort_random)(key, value), permutation(real_random)(key, value), exact=True)
+    assert_tree_close(jaxort.jit(permutation(jaxort_random))(key, value), jax.jit(permutation(real_random))(key, value), exact=True)
+
+
 # The seed and the distribution parameters can themselves be arguments of a jitted function.
 def test_traced_seed_and_params():
     got = jaxort.jit(lambda seed_value: jaxort_random.normal(jaxort_random.PRNGKey(seed_value), (4,)))(np.int32(5))

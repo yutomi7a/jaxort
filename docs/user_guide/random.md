@@ -41,5 +41,5 @@ The last row comes from XLA fusing a multiply and an add on some CPUs, which jax
 `uniform`.
 
 Not available yet: `gamma`, `beta`, `dirichlet`, `poisson`, `binomial`, `shuffle` and others (see
-[API coverage](../reference/coverage.md#jaxrandom)). Also `choice(replace=False)` with `p`, and `choice` or
-`permutation` along an axis other than 0.
+[API coverage](../reference/coverage.md#jaxrandom)). Also `choice(replace=False)` with `p`, and `choice` along an
+axis other than 0.

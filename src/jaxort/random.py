@@ -463,38 +463,58 @@ def choice(key: Key, a: ArrayLike, shape: ShapeLike = (), replace: bool = True, 
 
 
 def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
-    """Stable ascending argsort of a 1-D uint32 array, as int32 indices.
+    """Stable ascending argsort of uint32 keys along the last axis, as int32 indices.
 
     Traced keys use TopK on the int64 composite key * n + position, so equal keys keep their order like JAX's stable sort.
     """
     if not isinstance(sort_keys, Traced):
-        return np.argsort(np.asarray(sort_keys), kind="stable").astype(np.int32)
+        return np.argsort(np.asarray(sort_keys), axis=-1, kind="stable").astype(np.int32)
     graph = core._graph.current
-    (size,) = sort_keys.shape
+    size = sort_keys.shape[-1]
     wide = graph.op("Cast", [sort_keys.name], to=7)  # int64
-    positions = graph.const(np.arange(size, dtype=np.int64)[None, :])
+    positions = graph.const(np.arange(size, dtype=np.int64))
     composite = graph.op("Add", [graph.op("Mul", [wide, graph.const(np.int64(size))]), positions])
     values, indices = graph.fresh(), graph.fresh()
     graph.nodes.append(("TopK", [composite, graph.const([size], core.I64)], [values, indices],
                         {"axis": -1, "largest": 0, "sorted": 1}))
-    return core._cast(Traced(indices, (size,), core.I64), core.I32)
+    return core._cast(Traced(indices, sort_keys.shape, core.I64), core.I32)
+
+
+def _shuffle(key: Key, x: ArrayLike, axis: int) -> Array:
+    """Shuffle every lane of x along `axis` independently, like JAX's private `_shuffle`.
+
+    Like JAX: ceil(3 * log(size) / log(2**32 - 1)) rounds of a stable sort along the axis, keyed on fresh
+    random bits of x's shape (so the bits of a lane depend on where the lane sits in x).
+    """
+    shape = core.shape(x)
+    size = int(np.prod(shape))
+    num_rounds = int(np.ceil(3 * np.log(max(1, size)) / np.log(np.iinfo(np.uint32).max)))
+    if num_rounds == 0:
+        return core.array(x)
+    # Carry the positions through the rounds and gather x once at the end.
+    order: ArrayLike = np.ascontiguousarray(np.broadcast_to(
+        np.arange(shape[axis], dtype=np.int32), tuple(np.delete(shape, axis)) + (shape[axis],)))
+    for _ in range(num_rounds):
+        keys = split(key)
+        key, subkey = keys[0], keys[1]
+        sort_keys = core.moveaxis(_bits32(subkey, shape), axis, -1)
+        order = core.take_along_axis(order, _stable_argsort_u32(sort_keys), axis=-1)
+    return core.take_along_axis(x if isinstance(x, Traced) else np.asarray(x), core.moveaxis(order, -1, axis), axis=axis)
 
 
 def permutation(key: Key, x: ArrayLike, axis: int = 0, independent: bool = False) -> Array:
     """Shuffle x along an axis (or return a shuffled arange(x) for an int x), matching JAX bit for bit.
 
-    Like JAX: ceil(3 * log(n) / log(2**32 - 1)) rounds of a stable sort keyed on fresh random bits.
-    Only the default independent=False on axis 0 is supported.
+    With independent=True every lane along the axis gets its own permutation; otherwise all lanes share one.
     """
-    if independent or axis != 0:
-        raise NotImplementedError("permutation only supports axis=0 and independent=False")
-    size = int(cast(int, x)) if core.ndim(x) == 0 else core.shape(x)[0]  # a scalar x is a concrete size
-    order = np.arange(size, dtype=np.int32)
-    num_rounds = int(np.ceil(3 * np.log(max(1, size)) / np.log(np.iinfo(np.uint32).max)))
-    for _ in range(num_rounds):
-        keys = split(key)
-        key, subkey = keys[0], keys[1]
-        order = core.take(order, _stable_argsort_u32(_bits32(subkey, (size,))), axis=0)
     if core.ndim(x) == 0:
-        return _out(order)
-    return core.take(x if isinstance(x, Traced) else np.asarray(x), order, axis=0)
+        # A scalar x is a concrete size.
+        return _out(_shuffle(key, np.arange(int(cast(int, x)), dtype=np.int32), 0))
+    ndim = core.ndim(x)
+    if not -ndim <= axis < ndim:
+        raise ValueError(f"axis {axis} is out of bounds for an array of dimension {ndim}")
+    axis %= ndim
+    if independent or ndim == 1:
+        return _shuffle(key, x, axis)
+    indices = _shuffle(key, np.arange(core.shape(x)[axis], dtype=np.int32), 0)
+    return core.take(x if isinstance(x, Traced) else np.asarray(x), indices, axis=axis)
