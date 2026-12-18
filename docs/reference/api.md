@@ -38,6 +38,18 @@ operators (`add`, `mul`, `exp`, `eq`, `shift_left`, ...), `div` and `rem` (which
 
 `lax.full`, `lax.full_like` and `lax.iota` build constants: their fill value and sizes cannot be traced.
 
+### `jax.random` distributions
+
+| Signature | Notes |
+|---|---|
+| [`gamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.gamma.html) | Gamma with unit scale; float32 by default. |
+| [`beta(key, a, b, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.beta.html) | Beta distribution; float32 by default. |
+| [`dirichlet(key, alpha, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.dirichlet.html) | Normalizes Gamma samples along the final axis. |
+| [`poisson(key, lam, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.poisson.html) | Integer counts; int32 by default. |
+| [`choice(key, a, shape=(), replace=True, p=None, axis=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.choice.html) | Weighted `replace=False` is supported for a one-dimensional probability vector along axis 0. |
+
+The new samplers target the distributions, but their individual samples are not expected to match JAX for the same key.
+
 ## jaxort only
 
 These have no counterpart in JAX.
