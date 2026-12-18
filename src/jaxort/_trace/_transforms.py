@@ -117,86 +117,97 @@ def vmap(f: Callable[..., Any], in_axes: int | None | Sequence[int | None] = 0, 
             raise ValueError(f"vmap: mapped axis sizes differ: {sorted(sizes)}")
         batch_size = sizes.pop()
 
-        def rebuild(values: Iterable[Any]) -> list[Any]:
+        def apply(values: Iterable[Any]) -> Any:
+            """Call f on a flat list of leaves, rebuilt into the trees of the arguments."""
             values_iter, trees = iter(values), []
             for treedef in treedefs:
                 trees.append(treedef.unflatten([next(values_iter) for _ in range(treedef.num_leaves)]))
-            return trees
+            return f(*trees)
 
         batch_ref = _first_traced(*leaves)
         if batch_ref is None and _graph.current is not None:
             batch_ref = _graph.current.batch_ref
-        # Case 1: vmap inside a trace. Merge the mapped axis into B (B -> B * batch_size), call f
-        # once on the folded values, then split the two axes apart again in the outputs.
         if _graph.current is not None and batch_ref is not None:
-            new_leaves = list(leaves)
-
-            def fold(name: str, shape: Sequence[int]) -> str:
-                """(B, batch_size, *shape) -> (B * batch_size, *shape)."""
-                if 0 not in shape:
-                    return _graph.current.op("Reshape", [name, _graph.current.const([-1] + list(shape), I64)])
-                size = _graph.current.op("Shape", [name], start=0, end=1)
-                size = _graph.current.op("Mul", [size, _graph.current.const([batch_size], I64)])
-                return _reshape_empty(name, size, shape)
-
-            for index in mapped_indices:
-                # (batch, *shape) per batch element -> (B * batch, *shape): the mapped axis joins B.
-                value = leaves[index]
-                if not isinstance(value, Traced):
-                    value = _batch_const(np.asarray(value), batch_ref)
-                dims = list(value.shape[1:])
-                # (B, n, *s) -> (B * n, *s), row b * n + k = x[b, k]
-                new_leaves[index] = Traced(fold(value.name, dims), dims, value.dtype)
-            for index, arg in enumerate(leaves):
-                # unmapped traced values are repeated along the new axis
-                if not mapped[index] and isinstance(arg, Traced):
-                    # (B, *s) -> (B, 1, *s)
-                    unsqueezed = Traced(_graph.current.op("Unsqueeze", [arg.name, _graph.current.const([1], I64)]), (1,) + arg.shape, arg.dtype)
-                    repeats = _graph.current.const([1, batch_size] + [1] * arg.ndim, I64)
-                    # (B, 1, *s) -> (B, n, *s)
-                    expanded = Traced(_graph.current.op("Expand", [unsqueezed.name, repeats]), (batch_size,) + arg.shape, arg.dtype)
-                    # (B, n, *s) -> (B * n, *s): row b * n + k = x[b]
-                    new_leaves[index] = Traced(fold(expanded.name, arg.shape), arg.shape, arg.dtype)
-            saved_batch_ref, _graph.current.batch_ref = _graph.current.batch_ref, new_leaves[mapped_indices[0]]
-            try:
-                output = f(*rebuild(new_leaves))
-            finally:
-                _graph.current.batch_ref = saved_batch_ref
-            # Split B * batch back into (B, batch). Outputs that do not depend on the inputs are
-            # broadcast along the mapped axis.
-            output_leaves, output_treedef = tree_flatten(output)
-            reshaped = []
-            for value_out in output_leaves:
-                if isinstance(value_out, Traced):
-                    split_shape = (batch_size,) + value_out.shape
-                    # (B * n, *s) -> (B, n, *s), the inverse of the fold above
-                    if 0 in split_shape:
-                        size = _graph.current.op("Shape", [batch_ref.name], start=0, end=1)  # B of the outer level
-                        split = _reshape_empty(value_out.name, size, split_shape)
-                    else:
-                        split = _graph.current.op("Reshape", [value_out.name, _graph.current.const([-1, *split_shape], I64)])
-                    reshaped.append(Traced(split, split_shape, value_out.dtype))
-                else:
-                    # constant c -> (n, *s) with every row c
-                    reshaped.append(broadcast_to(_as_constant(value_out), (batch_size,) + np.shape(value_out)))
-            return output_treedef.unflatten(reshaped)
-        # all mapped arguments are concrete: record f with batch size `batch_size` and compute it right away with onnxruntime
-        with _graph.recording(Graph()) as recorded:
-            new_leaves, inputs, feeds = list(leaves), [], {}
-            for position, index in enumerate(mapped_indices):
-                np_array = np.asarray(leaves[index])
-                dtype = _canonical_dtype(np_array.dtype)
-                name = f"m{position}"
-                # the mapped axis n is the batch axis B itself
-                new_leaves[index] = Traced(name, np_array.shape[1:], dtype)
-                inputs.append((name, dtype, list(np_array.shape[1:])))
-                feeds[name] = np.ascontiguousarray(np_array.astype(dtype))
-            _graph.current.batch_ref = new_leaves[mapped_indices[0]]
-            output_leaves, output_treedef = tree_flatten(f(*rebuild(new_leaves)))
-        session, constant_outputs = _run_graph(recorded, inputs, output_leaves, feeds)
-        results = _results(session, constant_outputs, feeds, batch_size)
-        return output_treedef.unflatten([_as_constant(result) for result in results])
+            return _vmap_traced(apply, leaves, mapped_indices, batch_size, batch_ref)
+        return _vmap_concrete(apply, leaves, mapped_indices, batch_size)
     return vmapped
+
+
+def _fold_mapped_axis(name: str, dims: Sequence[int], batch_size: int) -> str:
+    """(B, batch_size, *dims) -> (B * batch_size, *dims)."""
+    if 0 not in dims:
+        return _graph.current.op("Reshape", [name, _graph.current.const([-1] + list(dims), I64)])
+    size = _graph.current.op("Shape", [name], start=0, end=1)
+    size = _graph.current.op("Mul", [size, _graph.current.const([batch_size], I64)])
+    return _reshape_empty(name, size, dims)
+
+
+def _vmap_traced(apply: Callable[[list[Any]], Any], leaves: Sequence[Any], mapped_indices: Sequence[int], batch_size: int,
+                 batch_ref: Traced) -> Any:
+    """vmap inside a trace: merge the mapped axis into B (B -> B * batch_size), call f once on the
+    folded values, then split the two axes apart again in the outputs."""
+    new_leaves = list(leaves)
+    for index in mapped_indices:
+        # (batch, *shape) per batch element -> (B * batch, *shape): the mapped axis joins B.
+        value = leaves[index]
+        if not isinstance(value, Traced):
+            value = _batch_const(np.asarray(value), batch_ref)
+        dims = list(value.shape[1:])
+        # (B, n, *s) -> (B * n, *s), row b * n + k = x[b, k]
+        new_leaves[index] = Traced(_fold_mapped_axis(value.name, dims, batch_size), dims, value.dtype)
+    for index, arg in enumerate(leaves):
+        # unmapped traced values are repeated along the new axis
+        if index not in mapped_indices and isinstance(arg, Traced):
+            # (B, *s) -> (B, 1, *s)
+            unsqueezed = Traced(_graph.current.op("Unsqueeze", [arg.name, _graph.current.const([1], I64)]), (1,) + arg.shape, arg.dtype)
+            repeats = _graph.current.const([1, batch_size] + [1] * arg.ndim, I64)
+            # (B, 1, *s) -> (B, n, *s)
+            expanded = Traced(_graph.current.op("Expand", [unsqueezed.name, repeats]), (batch_size,) + arg.shape, arg.dtype)
+            # (B, n, *s) -> (B * n, *s): row b * n + k = x[b]
+            new_leaves[index] = Traced(_fold_mapped_axis(expanded.name, arg.shape, batch_size), arg.shape, arg.dtype)
+    saved_batch_ref, _graph.current.batch_ref = _graph.current.batch_ref, new_leaves[mapped_indices[0]]
+    try:
+        output = apply(new_leaves)
+    finally:
+        _graph.current.batch_ref = saved_batch_ref
+    # Split B * batch back into (B, batch). Outputs that do not depend on the inputs are
+    # broadcast along the mapped axis.
+    output_leaves, output_treedef = tree_flatten(output)
+    reshaped = []
+    for value_out in output_leaves:
+        if isinstance(value_out, Traced):
+            split_shape = (batch_size,) + value_out.shape
+            # (B * n, *s) -> (B, n, *s), the inverse of the fold above
+            if 0 in split_shape:
+                size = _graph.current.op("Shape", [batch_ref.name], start=0, end=1)  # B of the outer level
+                split = _reshape_empty(value_out.name, size, split_shape)
+            else:
+                split = _graph.current.op("Reshape", [value_out.name, _graph.current.const([-1, *split_shape], I64)])
+            reshaped.append(Traced(split, split_shape, value_out.dtype))
+        else:
+            # constant c -> (n, *s) with every row c
+            reshaped.append(broadcast_to(_as_constant(value_out), (batch_size,) + np.shape(value_out)))
+    return output_treedef.unflatten(reshaped)
+
+
+def _vmap_concrete(apply: Callable[[list[Any]], Any], leaves: Sequence[Any], mapped_indices: Sequence[int], batch_size: int) -> Any:
+    """vmap with concrete mapped arguments: record f with batch size `batch_size` and compute it right
+    away with onnxruntime."""
+    with _graph.recording(Graph()) as recorded:
+        new_leaves, inputs, feeds = list(leaves), [], {}
+        for position, index in enumerate(mapped_indices):
+            np_array = np.asarray(leaves[index])
+            dtype = _canonical_dtype(np_array.dtype)
+            name = f"m{position}"
+            # the mapped axis n is the batch axis B itself
+            new_leaves[index] = Traced(name, np_array.shape[1:], dtype)
+            inputs.append((name, dtype, list(np_array.shape[1:])))
+            feeds[name] = np.ascontiguousarray(np_array.astype(dtype))
+        _graph.current.batch_ref = new_leaves[mapped_indices[0]]
+        output_leaves, output_treedef = tree_flatten(apply(new_leaves))
+    session, constant_outputs = _run_graph(recorded, inputs, output_leaves, feeds)
+    results = _results(session, constant_outputs, feeds, batch_size)
+    return output_treedef.unflatten([_as_constant(result) for result in results])
 
 
 def _strip(value: np.ndarray) -> ConstArray:
