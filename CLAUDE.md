@@ -80,9 +80,10 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - Commit messages are in English: a short imperative subject, then a body saying what was wrong
   (with a concrete number or example) and how it is fixed. End with a `Co-Authored-By: Claude` trailer.
 - Code comments, docstrings, error messages and docs are English only.
-- Every push carries a new version number. End the series of commits with a separate "Bump the version to X.Y.Z" commit
-  (minor for new features, patch for fixes) that changes `pyproject.toml`, `src/jaxort/__init__.py`, `uv.lock` and the
-  wheel file names in `README.md` and `docs/user_guide/browser.md`; `grep -rn <old version>` finds any other place.
+- Bump the version only for a release, and only when the user asks for one. A push does not need a new version number.
+  A release is a separate "Bump the version to X.Y.Z" commit (minor for new features, patch for fixes) that changes
+  `pyproject.toml`, `src/jaxort/__init__.py`, `uv.lock` and the wheel file names in `README.md` and
+  `docs/user_guide/browser.md`; `grep -rn <old version>` finds any other place.
 - Do not push. Stop after committing and report the diff summary and test results.
 - Never force-push or rewrite published history.
 
