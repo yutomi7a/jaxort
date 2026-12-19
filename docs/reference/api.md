@@ -42,13 +42,15 @@ operators (`add`, `mul`, `exp`, `eq`, `shift_left`, ...), `div` and `rem` (which
 
 | Signature | Notes |
 |---|---|
-| [`gamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.gamma.html) | Gamma with unit scale; float32 by default. |
+| [`gamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.gamma.html) | Gamma with unit scale, one while loop for all elements; float32 by default. `method='exact'` only; no gradient with respect to `a`. |
+| [`loggamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.loggamma.html) | Logarithm of a Gamma sample, accurate for small `a`. |
 | [`beta(key, a, b, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.beta.html) | Beta distribution; float32 by default. |
 | [`dirichlet(key, alpha, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.dirichlet.html) | Normalizes Gamma samples along the final axis. |
 | [`poisson(key, lam, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.poisson.html) | Integer counts; int32 by default. |
 | [`choice(key, a, shape=(), replace=True, p=None, axis=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.choice.html) | Weighted `replace=False` is supported for a one-dimensional probability vector along axis 0, and matches JAX bit for bit. |
 
-The new samplers target the distributions, but their individual samples are not expected to match JAX for the same key.
+`gamma`, `loggamma`, `beta` and `dirichlet` use JAX's algorithm and keys, so their samples agree with JAX's to about 2e-5.
+`poisson` targets the distribution, but its individual samples are not expected to match JAX for the same key.
 
 ## jaxort only
 

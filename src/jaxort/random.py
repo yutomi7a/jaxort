@@ -29,6 +29,7 @@ __all__ = [
     "categorical",
     "cauchy",
     "choice",
+    "dirichlet",
     "exponential",
     "fold_in",
     "gamma",
@@ -36,10 +37,10 @@ __all__ = [
     "key",
     "key_data",
     "laplace",
+    "loggamma",
     "logistic",
     "multivariate_normal",
     "normal",
-    "dirichlet",
     "poisson",
     "rademacher",
     "randint",
@@ -227,9 +228,14 @@ def uniform(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, min
     """Uniform on [minval, maxval). Like JAX, the top 23 random bits fill the float32 mantissa."""
     _check_float(dtype)
     out_shape = _shape(shape)
-    minval, maxval = _f32(minval), _f32(maxval)
+    samples = _uniform_from_bits(_bits32(key, out_shape), _f32(minval), _f32(maxval))
+    return core.broadcast_to(samples, out_shape) if core.shape(samples) != out_shape else _out(samples)
+
+
+def _uniform_from_bits(random_bits: U32Array, minval: Traced | np.ndarray | np.float32, maxval: Traced | np.ndarray | np.float32) -> Array:
+    """Turn uint32 random bits into floats on [minval, maxval), the way JAX does."""
     # Keep the top 23 bits -> integer in [0, 2^23) -> float in [0, 1).
-    mantissa_bits = _bits32(key, out_shape) >> 9
+    mantissa_bits = random_bits >> 9
     floats = core._cast(mantissa_bits, F32) if isinstance(mantissa_bits, Traced) else np.asarray(mantissa_bits).astype(np.float32)
     floats = floats * np.float32(2.0 ** -23)
     # Scale into [minval, maxval); the maximum guards against rounding below minval.
@@ -239,8 +245,7 @@ def uniform(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, min
     with np.errstate(over="ignore", invalid="ignore"):
         width = maxval - minval
         scaled = core.where(core.isfinite(width), _fma(floats, width, minval), np.float32(np.nan))
-        samples = core.maximum(minval, scaled)
-    return core.broadcast_to(samples, out_shape) if core.shape(samples) != out_shape else _out(samples)
+        return _out(core.maximum(minval, scaled))
 
 
 def _fma(factor: ArrayLike, multiplier: ArrayLike, addend: ArrayLike) -> Traced | np.ndarray:
@@ -273,14 +278,20 @@ def _erfinv(value: Array) -> Array:
     return core.where(core.abs(value) == float32(1.0), value * float32(np.inf), poly * value)
 
 
+# The next float above -1, so that erfinv never sees -1 exactly.
+_NORMAL_LOWER_BOUND = np.nextafter(np.float32(-1.0), np.float32(0.0))
+
+
+def _normal_from_uniform(uniform_samples: Array) -> Array:
+    """Standard normal from uniform samples on (-1, 1): sqrt(2) * erfinv."""
+    return _out(np.float32(np.sqrt(2)) * _erfinv(uniform_samples))
+
+
 def normal(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
     """Standard normal. As in JAX, transforms a uniform sample on (-1, 1) with sqrt(2)*erfinv."""
     _check_float(dtype)
-    # The next float above -1, so that erfinv never sees -1 exactly.
-    lower_bound = np.nextafter(np.float32(-1.0), np.float32(0.0))
     with np.errstate(all="ignore"):
-        uniform_samples = uniform(key, shape, None, lower_bound, 1.0)
-        return _out(np.float32(np.sqrt(2)) * _erfinv(uniform_samples))
+        return _normal_from_uniform(uniform(key, shape, None, _NORMAL_LOWER_BOUND, 1.0))
 
 
 def truncated_normal(key: Key, lower: ArrayLike, upper: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
@@ -364,56 +375,182 @@ def multivariate_normal(key: Key, mean: ArrayLike, cov: ArrayLike, shape: ShapeL
     return _out(mean + core.squeeze(product, -1))
 
 
-def gamma(key: Key, a: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
-    """Sample a Gamma(shape=a, scale=1) variate with Marsaglia and Tsang rejection sampling."""
+def _check_sample_shape(name: str, shape: tuple[int, ...] | None, *parameter_shapes: tuple[int, ...]) -> tuple[int, ...]:
+    """The sample shape: `shape`, which every parameter shape must broadcast to (the default is their broadcast)."""
+    if shape is None:
+        return tuple(np.broadcast_shapes(*parameter_shapes))
+    try:
+        broadcast = tuple(np.broadcast_shapes(shape, *parameter_shapes))
+    except ValueError:
+        broadcast = None
+    if broadcast != shape:
+        raise ValueError(f"{name} parameter shapes must be broadcast-compatible with shape argument, and the result of "
+                         f"broadcasting the shapes must equal the shape argument, but got result {broadcast} for shape "
+                         f"argument {shape}.")
+    return shape
+
+
+def _check_exact(name: str, method: str) -> None:
+    if method != "exact":
+        raise NotImplementedError(f"{name} only supports method='exact'")
+
+
+def _words_per_key(key0: U32Array, key1: U32Array, counter: int) -> tuple[U32Array, U32Array]:
+    """Child `counter` of every key (key0[i], key1[i]): what `split` gives for that index, for many keys at once."""
+    return _threefry2x32(key0, key1, _u32(0), _u32(counter))
+
+
+def _uniform_per_key(key0: U32Array, key1: U32Array) -> Array:
+    """One uniform sample on [0, 1) from every key: the same bits as `uniform(key, ())`."""
+    bits0, bits1 = _threefry2x32(key0, key1, _u32(0), _u32(0))
+    return _uniform_from_bits(bits0 ^ bits1, np.float32(0.0), np.float32(1.0))
+
+
+def _normal_per_key(key0: U32Array, key1: U32Array) -> Array:
+    """One standard normal sample from every key: the same bits as `normal(key, ())`."""
+    bits0, bits1 = _threefry2x32(key0, key1, _u32(0), _u32(0))
+    with np.errstate(all="ignore"):
+        return _normal_from_uniform(_uniform_from_bits(bits0 ^ bits1, _NORMAL_LOWER_BOUND, np.float32(1.0)))
+
+
+def _gamma_samples(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
+    """Marsaglia and Tsang rejection sampling of Gamma(alpha) (or its logarithm) for a flat vector of alphas.
+
+    Follows `jax._src.random._gamma_one` step by step: element i gets the key `split(key, N)[i]`, an outer loop
+    redraws (x, v, u) until the sample is accepted, and an inner loop redraws x until v = 1 + c x > 0. JAX runs one
+    pair of while loops per element; here one ONNX Loop runs until every element is done, and an element that
+    is done keeps its state (see `_loop`), so each element consumes exactly the keys it would in JAX.
+    """
+    count = core.shape(alpha)[0]
+    graph = core._graph.current
+    assert graph is not None and graph.batch_ref is not None
+    batch_ref = graph.batch_ref
+    one, zero = np.float32(1.0), np.float32(0.0)
+
+    def constant(value: float) -> Traced:
+        return core._to_traced(np.full((count,), value, np.float32), batch_ref)
+
+    def carried(value: ArrayLike) -> Traced:
+        return core._to_traced(value, batch_ref)
+
+    key0, key1 = _halves(key)
+    counter_high, counter_low = _iota_2x32((count,))
+    element_key0, element_key1 = _threefry2x32(key0, key1, counter_high, counter_low)
+    # `key, subkey = split(key)`: the loops use the first child, the final boost uses the second.
+    loop_key0, loop_key1 = _words_per_key(element_key0, element_key1, 0)
+    boost_key0, boost_key1 = _words_per_key(element_key0, element_key1, 1)
+
+    # For alpha < 1 sample Gamma(alpha + 1) and multiply by Uniform() ** (1 / alpha) afterwards.
+    boost_mask = alpha >= one
+    boosted_alpha = core.where(boost_mask, alpha, alpha + one)
+    d = boosted_alpha - np.float32(1.0 / 3.0)
+    c = np.float32(1.0 / 3.0) / core.sqrt(d)
+
+    def rejected(state: Sequence[Traced]) -> Traced:
+        _, _, x_squared, v, u = state
+        # The squeeze test and the log test both fail.
+        return (u >= one - np.float32(0.0331) * (x_squared * x_squared)) & \
+               (core.log(u) >= x_squared * np.float32(0.5) + d * ((one - v) + core.log(v)))
+
+    def outer_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+        key_word0, key_word1 = state[0], state[1]
+        # `key, x_key, u_key = split(key, 3)`
+        next0, next1 = _words_per_key(key_word0, key_word1, 0)
+        x_key0, x_key1 = _words_per_key(key_word0, key_word1, 1)
+        u_key0, u_key1 = _words_per_key(key_word0, key_word1, 2)
+
+        def inner_body(_iteration: Traced, inner: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+            # `key, subkey = split(key); x = normal(subkey); v = 1 + x * c`
+            inner_next0, inner_next1 = _words_per_key(inner[0], inner[1], 0)
+            sub0, sub1 = _words_per_key(inner[0], inner[1], 1)
+            x = _normal_per_key(sub0, sub1)
+            return [inner_next0, inner_next1, x, one + x * c], []
+
+        inner_final, _ = core._loop(None, [carried(x_key0), carried(x_key1), constant(0.0), constant(-1.0)], inner_body,
+                                    while_cond=lambda inner: inner[3] <= zero)
+        x, v = inner_final[2], inner_final[3]
+        return [next0, next1, x * x, (v * v) * v, _uniform_per_key(u_key0, u_key1)], []
+
+    # The initial state makes `rejected` true, so the body runs at least once.
+    final, _ = core._loop(None, [carried(loop_key0), carried(loop_key1), constant(0.0), constant(1.0), constant(2.0)],
+                          outer_body, while_cond=rejected)
+    v = final[3]
+    boost_bits0, boost_bits1 = _threefry2x32(boost_key0, boost_key1, _u32(0), _u32(0))
+    boost_uniform = _uniform_from_bits(boost_bits0 ^ boost_bits1, zero, one)
+    if log_space:
+        log_samples = core.log1p(-boost_uniform)  # -exponential(subkey)
+        # Only elements with alpha < 1 use the reciprocal, so masking it changes nothing. It keeps `Mul(x, Div(1, alpha))` out of
+        # the graph: onnxruntime's DivMulFusion and Identity elimination together make such a model fail to load.
+        inverse_alpha = core.where(boost_mask, zero, one / alpha)
+        log_boost = core.where(boost_mask | (log_samples == zero), zero, log_samples * inverse_alpha)
+        return _out((core.log(d) + core.log(v)) + log_boost)
+    boost = core.where(boost_mask, one, (one - boost_uniform) ** (one / alpha))
+    return _out((d * v) * boost)
+
+
+@core.jit
+def _gamma_samples_eager(key: Key, alpha: Array) -> Array:
+    return _gamma_samples(key, alpha, False)
+
+
+@core.jit
+def _loggamma_samples_eager(key: Key, alpha: Array) -> Array:
+    return _gamma_samples(key, alpha, True)
+
+
+def _gamma(key: Key, a: ArrayLike, shape: ShapeLike | None, dtype: DTypeLike | None, method: str, log_space: bool, name: str) -> Array:
     _check_float(dtype)
-    sample_shape = tuple(np.broadcast_shapes(core.shape(a), () if shape is None else _shape(shape)))
+    _check_exact(name, method)
+    _check_key(key)
+    a_shape = tuple(core.shape(a))
+    sample_shape = _check_sample_shape(name, None if shape is None else _shape(shape), a_shape)
     alpha = core.broadcast_to(_f32(a), sample_shape)
-    working_alpha = core.where(alpha < 1, alpha + np.float32(1.0), alpha)
-    adjusted = core.maximum(working_alpha, np.float32(1.0 / 3.0)) - np.float32(1.0 / 3.0)
-    d = adjusted
-    c = np.float32(1.0) / core.sqrt(np.float32(9.0) * d)
-    accepted = core.zeros(sample_shape, dtype=np.bool_)
-    result = core.zeros(sample_shape, dtype=np.float32)
-    # A fixed number of attempts keeps the traced graph static; 32 is ample for float32 inputs.
-    attempt_keys = split(key, 32)
-    for attempt in range(32):
-        subkey = attempt_keys[attempt]
-        normal_sample = normal(subkey, sample_shape)
-        uniform_sample = uniform(fold_in(key, attempt + 32), sample_shape)
-        one_plus = np.float32(1.0) + c * normal_sample
-        v = one_plus * one_plus * one_plus
-        safe_v = core.maximum(v, np.float32(np.finfo(np.float32).tiny))
-        valid = (one_plus > 0) & ((uniform_sample < np.float32(1.0) - np.float32(0.0331) * normal_sample ** 4)
-                                  | (core.log(uniform_sample) < np.float32(0.5) * normal_sample ** 2 + d * (np.float32(1.0) - v + core.log(safe_v))))
-        take = (~accepted) & valid
-        result = core.where(take, d * v, result)
-        accepted = accepted | valid
-    # For alpha < 1, use Gamma(a+1) U**(1/a); invalid nonpositive alpha returns NaN as JAX does.
-    boost = core.exp(core.log(uniform(fold_in(key, 64), sample_shape)) / core.maximum(alpha, np.float32(1e-30)))
-    result = core.where(alpha < 1, result * boost, result)
-    return _out(core.array(core.where((alpha > 0) & accepted, result, np.float32(np.nan)), dtype=F32))
+    if math.prod(sample_shape) == 0:
+        return _out(core.zeros(sample_shape, dtype=np.float32))
+    flat = core.reshape(alpha, (-1,))
+    if core._graph.current is None:
+        samples = (_loggamma_samples_eager if log_space else _gamma_samples_eager)(key, flat)
+    else:
+        samples = _gamma_samples(key, flat, log_space)
+    return _out(core.reshape(samples, sample_shape))
 
 
-def beta(key: Key, a: ArrayLike, b: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
-    """Sample a Beta(a, b) variate as the ratio of independent Gamma variates."""
+def gamma(key: Key, a: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *, method: str = "exact") -> Array:
+    """Sample Gamma(a, scale=1) like JAX: Marsaglia and Tsang rejection sampling with the same keys."""
+    return _gamma(key, a, shape, dtype, method, False, "gamma")
+
+
+def loggamma(key: Key, a: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *, method: str = "exact") -> Array:
+    """Sample log(Gamma(a, scale=1)); accurate for samples near 0 (small `a`)."""
+    return _gamma(key, a, shape, dtype, method, True, "loggamma")
+
+
+def beta(key: Key, a: ArrayLike, b: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *,
+         method: str = "exact") -> Array:
+    """Sample Beta(a, b) as a ratio of two log-gamma samples, as JAX does."""
     _check_float(dtype)
-    sample_shape = tuple(np.broadcast_shapes(core.shape(a), core.shape(b), () if shape is None else _shape(shape)))
-    first = gamma(fold_in(key, 0), a, sample_shape)
-    second = gamma(fold_in(key, 1), b, sample_shape)
-    return _out(core.array(first / (first + second), dtype=F32))
+    _check_exact("beta", method)
+    sample_shape = _check_sample_shape("beta", None if shape is None else _shape(shape), tuple(core.shape(a)), tuple(core.shape(b)))
+    key_a, key_b = split(key)
+    log_gamma_a = loggamma(key_a, a, sample_shape)
+    log_gamma_b = loggamma(key_b, b, sample_shape)
+    # Compute gamma_a / (gamma_a + gamma_b) without losing precision.
+    log_max = core.maximum(log_gamma_a, log_gamma_b)
+    scaled_a = core.exp(log_gamma_a - log_max)
+    scaled_b = core.exp(log_gamma_b - log_max)
+    return _out(scaled_a / (scaled_a + scaled_b))
 
 
 def dirichlet(key: Key, alpha: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
-    """Sample a Dirichlet variate by normalizing independent Gamma variates along the last axis."""
+    """Sample Dirichlet(alpha) as the softmax of log-gamma samples along the last axis, as JAX does."""
     _check_float(dtype)
-    alpha_shape = core.shape(alpha)
+    alpha_shape = tuple(core.shape(alpha))
     if not alpha_shape:
-        raise ValueError("dirichlet alpha must have at least one dimension")
-    requested = () if shape is None else _shape(shape)
-    output_shape = requested + alpha_shape
-    samples = gamma(key, alpha, output_shape)
-    return _out(core.array(samples / core.sum(samples, axis=-1, keepdims=True), dtype=F32))
+        raise ValueError(f"dirichlet requires alpha.ndim >= 1, got alpha.ndim == {len(alpha_shape)}")
+    batch_shape = _check_sample_shape("dirichlet", None if shape is None else _shape(shape), alpha_shape[:-1])
+    log_gamma_samples = loggamma(key, alpha, batch_shape + alpha_shape[-1:])
+    unnormalized = core.exp(log_gamma_samples - core.max(log_gamma_samples, axis=-1, keepdims=True))
+    return _out(unnormalized / core.sum(unnormalized, axis=-1, keepdims=True))
 
 
 def poisson(key: Key, lam: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:

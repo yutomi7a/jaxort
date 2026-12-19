@@ -56,9 +56,10 @@ The tests compare jaxort with real JAX, bit for bit where possible.
 
 - **Bit for bit**: the integer random functions and `uniform` on `[0, 1)`; float powers with a known integer exponent
   (`x ** 2`, `jnp.power(x, 3)`) in value, gradient and second derivative; `where`, including `-0.0`.
-- **Within rounding**: `normal` and the continuous transforms built from the same uniform samples, usually to about 2e-5.
-- **Distributional agreement**: `gamma`, `beta`, `dirichlet` and `poisson` generate
-  samples from the requested distributions, but do not reproduce JAX's individual samples for the same key.
+- **Within rounding**: `normal`, `gamma`, `loggamma`, `beta`, `dirichlet` and the continuous transforms built from the same
+  uniform samples, usually to about 2e-5.
+- **Distributional agreement**: `poisson` generates samples from the requested
+  distribution, but does not reproduce JAX's individual samples for the same key.
 - **XLA fusions**: XLA sometimes fuses `a * b + c` into one multiply-add, depending on the CPU and on how the
   expression is compiled. jaxort cannot follow that, so such results can differ by a few ulp, and iterative
   computations accumulate it (an HMC chain differs by about 3e-5).

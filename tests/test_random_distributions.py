@@ -19,7 +19,7 @@ def test_gamma_beta_and_dirichlet_samples():
     np.testing.assert_allclose(dirichlet_samples.mean(axis=0), [1 / 6, 2 / 6, 3 / 6], atol=0.025)
 
     batched_alpha = np.array([[1.0, 2.0], [3.0, 4.0]], np.float32)
-    assert np.asarray(random.dirichlet(key, batched_alpha, (5,))).shape == (5, 2, 2)
+    assert np.asarray(random.dirichlet(key, batched_alpha, (5, 2))).shape == (5, 2, 2)
 
 
 def test_poisson_sampling_inversion_and_large_rate():

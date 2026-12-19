@@ -93,7 +93,7 @@ def leapfrog(q, p):
   `PRNGKey` / `key`, `key_data`, `wrap_key_data`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
   `categorical`, `choice` (including weighted `replace=False` for `axis=0`), `permutation`, `shuffle`, `rademacher`,
   `normal`, `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy`, `multivariate_normal`,
-  `gamma`, `beta`, `dirichlet` and `poisson`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the
+  `gamma`, `loggamma`, `beta`, `dirichlet` and `poisson`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the
   same thing. The new samplers match the requested distributions, but not JAX's individual draws for the same key.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` become ONNX Loop (outside `jit` the loop is still one
   model). `cond`, `switch` and `select` with a traced predicate compute every branch and select, like vmapped JAX; with
@@ -118,10 +118,10 @@ The tests compare against real JAX, bit for bit where possible.
 - **Bit for bit**: `split`, `bits`, `randint`, `categorical`, `choice` (also weighted without replacement), `permutation`, and `uniform`
   on `[0, 1)`; float powers with a known integer exponent (`x ** 2`, `jnp.power(x, 3)`), in value, gradient and second
   derivative, because they are recorded as multiplications like `lax.integer_pow`; and `where`, including `-0.0`.
-- **Within rounding**: `normal` and existing continuous transforms match to about 2e-5. Bounded `uniform` can differ
-  from JAX by a few ulp.
-- **Distributional agreement**: `gamma`, `beta`, `dirichlet` and `poisson` sample from the requested
-  distributions but do not match JAX's individual draws for the same key.
+- **Within rounding**: `normal`, `gamma`, `loggamma`, `beta`, `dirichlet` and the other continuous transforms match to
+  about 2e-5. Bounded `uniform` can differ from JAX by a few ulp.
+- **Distributional agreement**: `poisson` samples from the requested distribution but does not match JAX's
+  individual draws for the same key.
 - **Where JAX itself depends on the CPU**: XLA sometimes fuses `a * b + c` into one fused multiply-add (FMA). Whether
   it does depends on the CPU and on how the expression is compiled, and jaxort cannot follow that. So
   `uniform(minval, maxval)` can differ from JAX by a few ulp. When `maxval - minval` is not finite (e.g.

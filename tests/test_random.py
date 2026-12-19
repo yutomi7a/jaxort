@@ -12,6 +12,8 @@ real_random = jax.random
 LOGITS = np.log(np.array([0.1, 0.2, 0.7], np.float32))
 LOGITS2 = np.random.default_rng(0).normal(size=(4, 6)).astype(np.float32)
 PROBABILITIES = np.array([0.1, 0.6, 0.3], np.float32)
+GAMMA_SHAPES = np.array([0.05, 0.3, 0.7, 1.0, 3.0, 25.0, 1e4], np.float32)
+DIRICHLET_ALPHA = np.array([[1.0, 2.0, 3.0], [0.5, 0.5, 4.0]], np.float32)
 WEIGHTS = np.array([0.0, 0.1, 0.3, 0.6, 0.05], np.float32)
 COVARIANCE = np.array([[2.0, 0.5], [0.5, 1.0]], np.float32)
 MEAN = np.array([1.0, -1.0], np.float32)
@@ -51,6 +53,19 @@ CASES = {
     "permutation_array": (lambda random_impl, key: random_impl.permutation(key, np.arange(12, dtype=np.float32).reshape(6, 2)), True),
     "choice_no_replace": (lambda random_impl, key: random_impl.choice(key, 10, (2, 3), replace=False), True),
     "choice_no_replace_array": (lambda random_impl, key: random_impl.choice(key, np.arange(8, dtype=np.float32), (3,), replace=False), True),
+    "gamma": (lambda random_impl, key: random_impl.gamma(key, 2.0, (200,)), False),
+    "gamma_small": (lambda random_impl, key: random_impl.gamma(key, 0.3, (200,)), False),
+    "gamma_shapes": (lambda random_impl, key: random_impl.gamma(key, GAMMA_SHAPES), False),
+    "gamma_broadcast": (lambda random_impl, key: random_impl.gamma(key, GAMMA_SHAPES, (3, 7)), False),
+    "gamma_scalar": (lambda random_impl, key: random_impl.gamma(key, 4.5), False),
+    "loggamma": (lambda random_impl, key: random_impl.loggamma(key, GAMMA_SHAPES, (50, 7)), False),
+    "loggamma_tiny": (lambda random_impl, key: random_impl.loggamma(key, 0.01, (100,)), False),
+    "beta": (lambda random_impl, key: random_impl.beta(key, 2.0, 3.0, (200,)), False),
+    "beta_shapes": (lambda random_impl, key: random_impl.beta(key, GAMMA_SHAPES, GAMMA_SHAPES[::-1].copy()), False),
+    "beta_tiny": (lambda random_impl, key: random_impl.beta(key, 0.01, 0.02, (200,)), False),
+    "dirichlet": (lambda random_impl, key: random_impl.dirichlet(key, DIRICHLET_ALPHA), False),
+    "dirichlet_shape": (lambda random_impl, key: random_impl.dirichlet(key, DIRICHLET_ALPHA[0], (6,)), False),
+    "dirichlet_batch": (lambda random_impl, key: random_impl.dirichlet(key, DIRICHLET_ALPHA, (4, 2)), False),
     "choice_no_replace_p": (lambda random_impl, key: random_impl.choice(key, 5, (3,), replace=False, p=WEIGHTS), True),
     "choice_no_replace_p_array": (lambda random_impl, key: random_impl.choice(key, np.arange(5, dtype=np.float32), (4,), replace=False, p=WEIGHTS), True),
     "split_then_normal": (lambda random_impl, key: random_impl.normal(random_impl.split(key)[1], (10,)), False),
@@ -82,6 +97,34 @@ def test_vmap_over_keys():
     keys = real_random.split(real_random.PRNGKey(3), 4)
     got = jaxort.vmap(lambda key: jaxort_random.normal(key, (3,)))(np.asarray(keys))
     assert_tree_close(got, jax.vmap(lambda key: real_random.normal(key, (3,)))(keys), tol=2e-5)
+
+
+# Parameters outside the domain: JAX gives 0 for a = 0, and NaN for a < 0 or NaN.
+GAMMA_EDGES = np.array([0.0, -1.0, np.nan, np.inf, 1e-30, 1e30, -0.0, 1.0], np.float32)
+
+
+@pytest.mark.parametrize("name", ["gamma", "loggamma"])
+def test_gamma_edge_parameters(name):
+    sample = lambda impl: lambda key, a: getattr(impl, name)(key, a)
+    key = np.asarray(real_random.PRNGKey(5))
+    expected = np.asarray(sample(real_random)(key, GAMMA_EDGES))
+    for got in (sample(jaxort_random)(key, GAMMA_EDGES), jaxort.jit(sample(jaxort_random))(key, GAMMA_EDGES)):
+        np.testing.assert_allclose(np.asarray(got), expected, rtol=2e-5, atol=1e-5, equal_nan=True)
+
+
+def test_gamma_vmap_over_keys_and_shapes():
+    keys = real_random.split(real_random.PRNGKey(3), 5)
+    shapes = GAMMA_SHAPES[:5]
+    got = jaxort.vmap(lambda key, a: jaxort_random.gamma(key, a, (4,)))(np.asarray(keys), shapes)
+    assert_tree_close(got, jax.vmap(lambda key, a: real_random.gamma(key, a, (4,)))(keys, shapes), tol=2e-5)
+
+
+def test_gamma_shape_must_match_parameters():
+    key = np.asarray(real_random.PRNGKey(0))
+    with pytest.raises(ValueError, match="broadcast-compatible with shape"):
+        jaxort_random.gamma(key, np.ones(3, np.float32), (2,))
+    with pytest.raises(ValueError, match="broadcast-compatible with shape"):
+        jaxort_random.dirichlet(key, DIRICHLET_ALPHA, (5,))
 
 
 # jax.random.shuffle no longer exists; it was _shuffle, which is permutation(independent=True).

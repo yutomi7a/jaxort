@@ -30,6 +30,8 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 
 ## Semantics vs JAX
 - `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~2e-5.
+  `gamma` / `loggamma` / `beta` / `dirichlet` run JAX's Marsaglia-Tsang loop per element with JAX's keys (one batched ONNX Loop
+  that freezes finished elements), so they agree with JAX to ~2e-5; `poisson` only matches in distribution.
 - `lax.scan` / `fori_loop` / `while_loop` / `map` → ONNX Loop; outside jit the loop is jitted internally.
 - `cond` / `switch` with a traced predicate evaluate all branches and select with `where`; with a concrete predicate only one branch runs.
 - Float powers with a known integer exponent (`x ** 2`, `jnp.power(x, np.int32(3))`) are multiplications like `lax.integer_pow`,
@@ -42,7 +44,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Not supported yet (roadmap)
 - More `jnp` functions on traced values; `jnp.linalg` `eigh` / `svd` / `qr` / `lstsq`
 - `cond`/`switch` as real ONNX `If`
-- while_loop differentiation (JAX lacks it too; low priority)
+- while_loop differentiation (JAX lacks it too; low priority); so `gamma` has no gradient with respect to `a` (JAX has one)
 - custom_vjp / custom_jvp; devices, sharding, pmap
 - float64 / x64 mode
 - Removing the per-call input copy (~0.5 ms per 1M elements)
