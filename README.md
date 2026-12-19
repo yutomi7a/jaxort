@@ -115,13 +115,13 @@ def leapfrog(q, p):
 
 The tests compare against real JAX, bit for bit where possible.
 
-- **Bit for bit**: `split`, `bits`, `randint`, `categorical`, `choice` with replacement, `permutation`, and `uniform`
+- **Bit for bit**: `split`, `bits`, `randint`, `categorical`, `choice` (also weighted without replacement), `permutation`, and `uniform`
   on `[0, 1)`; float powers with a known integer exponent (`x ** 2`, `jnp.power(x, 3)`), in value, gradient and second
   derivative, because they are recorded as multiplications like `lax.integer_pow`; and `where`, including `-0.0`.
 - **Within rounding**: `normal` and existing continuous transforms match to about 2e-5. Bounded `uniform` can differ
   from JAX by a few ulp.
-- **Distributional agreement**: `gamma`, `beta`, `dirichlet`, `poisson`, and weighted `choice(replace=False)` sample
-  from the requested distributions but do not match JAX's individual draws for the same key.
+- **Distributional agreement**: `gamma`, `beta`, `dirichlet` and `poisson` sample from the requested
+  distributions but do not match JAX's individual draws for the same key.
 - **Where JAX itself depends on the CPU**: XLA sometimes fuses `a * b + c` into one fused multiply-add (FMA). Whether
   it does depends on the CPU and on how the expression is compiled, and jaxort cannot follow that. So
   `uniform(minval, maxval)` can differ from JAX by a few ulp. When `maxval - minval` is not finite (e.g.

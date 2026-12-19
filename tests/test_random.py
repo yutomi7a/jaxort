@@ -12,6 +12,7 @@ real_random = jax.random
 LOGITS = np.log(np.array([0.1, 0.2, 0.7], np.float32))
 LOGITS2 = np.random.default_rng(0).normal(size=(4, 6)).astype(np.float32)
 PROBABILITIES = np.array([0.1, 0.6, 0.3], np.float32)
+WEIGHTS = np.array([0.0, 0.1, 0.3, 0.6, 0.05], np.float32)
 COVARIANCE = np.array([[2.0, 0.5], [0.5, 1.0]], np.float32)
 MEAN = np.array([1.0, -1.0], np.float32)
 
@@ -50,6 +51,8 @@ CASES = {
     "permutation_array": (lambda random_impl, key: random_impl.permutation(key, np.arange(12, dtype=np.float32).reshape(6, 2)), True),
     "choice_no_replace": (lambda random_impl, key: random_impl.choice(key, 10, (2, 3), replace=False), True),
     "choice_no_replace_array": (lambda random_impl, key: random_impl.choice(key, np.arange(8, dtype=np.float32), (3,), replace=False), True),
+    "choice_no_replace_p": (lambda random_impl, key: random_impl.choice(key, 5, (3,), replace=False, p=WEIGHTS), True),
+    "choice_no_replace_p_array": (lambda random_impl, key: random_impl.choice(key, np.arange(5, dtype=np.float32), (4,), replace=False, p=WEIGHTS), True),
     "split_then_normal": (lambda random_impl, key: random_impl.normal(random_impl.split(key)[1], (10,)), False),
 }
 
