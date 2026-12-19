@@ -24,8 +24,8 @@ testpaths = ["tests"]
 
 [tool.ty.analysis]
 # Optional / platform-specific imports: onnxruntime and scipy are extras, pyodide exists only in the browser.
-# test_scripts/ also uses one-off tools that are not project dependencies.
-allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**"]
+# test_scripts/ and demo_scripts/ also use tools that are not project dependencies.
+allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**", "marimo.**", "altair.**"]
 
 [tool.ty.src]
 # Written in the memo DSL, whose annotations and names are not valid Python typing.
