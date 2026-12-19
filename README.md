@@ -173,8 +173,8 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
 - `vmap` supports only `in_axes` of 0 or None and `out_axes` of 0.
 - Some `jax.numpy` functions cannot be used on traced values. Untraced values fall back to NumPy. In `jnp.linalg` these
   include `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values (`ord=2`, `-2`, `'nuc'`).
-- Second derivatives of `gamma`, `loggamma`, `beta` and `dirichlet` samples with respect to their shape parameters are
-  wrong without an error: the first derivative is treated as a constant.
+- Second derivatives of `gamma`, `loggamma`, `beta` and `dirichlet` samples with respect to their shape parameters raise
+  `NotImplementedError`.
 - The gradient of `det` at an exactly singular matrix is NaN (JAX's cofactor rule keeps it finite).
 - No `custom_vjp` / `custom_jvp`, float64 (x64 mode), devices, sharding or `pmap`. `cond` / `switch` with a traced
   predicate evaluate every branch rather than using an ONNX `If`.

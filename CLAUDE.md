@@ -48,8 +48,8 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Not supported yet (roadmap)
 - More `jnp` functions on traced values; `jnp.linalg` `eigh` / `svd` / `qr` / `lstsq`
 - `cond`/`switch` as real ONNX `If`
-- Second derivatives of gamma samples with respect to `a`: the first derivative is treated as a constant, so they are
-  silently wrong (`grad(grad(...))` gives 0, where JAX raises)
+- Second derivatives of gamma samples with respect to `a` (they raise; JAX's `grad(grad(...))` raises too, but its
+  forward-mode `hessian` works)
 - while_loop differentiation (JAX lacks it too; low priority)
 - custom_vjp / custom_jvp; devices, sharding, pmap
 - float64 / x64 mode

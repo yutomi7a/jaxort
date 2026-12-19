@@ -189,6 +189,47 @@ def test_gamma_gradient_scalar_shape_and_vmap():
     assert_tree_close(got, want, tol=2e-4)
 
 
+# The derivative d x / d a has no derivative of its own: differentiating it again must raise, not treat it as a constant.
+SAMPLERS_OF_SHAPE = {
+    "gamma": lambda random_impl, key, a: random_impl.gamma(key, a),
+    "loggamma": lambda random_impl, key, a: random_impl.loggamma(key, a),
+    "beta": lambda random_impl, key, a: random_impl.beta(key, a, 2.0),
+    "dirichlet": lambda random_impl, key, a: random_impl.dirichlet(key, a * np.ones(3, np.float32))[0],
+}
+
+
+@pytest.mark.parametrize("compile_it", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("name", list(SAMPLERS_OF_SHAPE))
+def test_gamma_second_derivative_raises(name, compile_it):
+    key, sampler = np.asarray(real_random.PRNGKey(3)), SAMPLERS_OF_SHAPE[name]
+    with pytest.raises(ValueError, match="Reverse-mode differentiation"):
+        jax.grad(jax.grad(lambda a: sampler(real_random, key, a)))(np.float32(2.0))
+
+    def square(a):
+        return sampler(jaxort_random, key, a) ** 2
+
+    def scanned(a):
+        return jaxort.lax.scan(lambda total, _: (total + square(a), None), np.float32(0.0), None, length=2)[0]
+
+    for second in (jaxort.grad(jaxort.grad(lambda a: sampler(jaxort_random, key, a))), jaxort.hessian(square),
+                   jaxort.grad(jaxort.grad(scanned))):
+        with pytest.raises(NotImplementedError, match="second derivatives of gamma samples"):
+            (jaxort.jit(second) if compile_it else second)(np.float32(2.0))
+
+
+# Second derivatives that do not differentiate d x / d a still work.
+def test_gamma_second_derivatives_in_other_arguments():
+    key = np.asarray(real_random.PRNGKey(3))
+
+    def scaled(random_impl):
+        return lambda a, scale: random_impl.gamma(key, a) * scale ** 3
+
+    point = (np.float32(2.0), np.float32(1.5))
+    assert_tree_close(jaxort.hessian(scaled(jaxort_random), 1)(*point), jax.hessian(scaled(real_random), 1)(*point), tol=2e-4)
+    assert_tree_close(jaxort.grad(jaxort.grad(scaled(jaxort_random), 0), 1)(*point),
+                      jax.grad(jax.grad(scaled(real_random), 0), 1)(*point), tol=2e-4)
+
+
 def test_beta_and_dirichlet_gradients():
     key = np.asarray(real_random.PRNGKey(4))
     beta = lambda impl: lambda a, b: impl.beta(key, a, b, (200,)).sum()

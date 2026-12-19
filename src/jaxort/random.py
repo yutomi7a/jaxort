@@ -414,19 +414,26 @@ def _normal_per_key(key0: U32Array, key1: U32Array) -> Array:
 
 
 def _gamma_samples(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
-    """`_gamma_sample_values`, differentiable with respect to alpha (implicit reparameterization, as in JAX)."""
+    """`_gamma_sample_values`, differentiable once with respect to alpha (implicit reparameterization, as in JAX)."""
     if not isinstance(alpha, Traced):
         return _gamma_sample_values(key, alpha, log_space)
     fixed_alpha = core._stop_gradient(alpha)
     samples = cast(Traced, _gamma_sample_values(key, fixed_alpha, log_space))
+
+    def no_second_derivative(_cotangent: Traced) -> list[ArrayLike | None]:
+        raise NotImplementedError("second derivatives of gamma samples (gamma, loggamma, beta, dirichlet) with respect to "
+                                  "their shape parameters are not supported")
 
     def vjp(cotangent: Traced) -> list[ArrayLike | None]:
         if log_space:
             # d log(x) / da = (dx / da) / x, with x = exp(log x) kept off zero
             positive = core.exp(samples)
             positive = core.where(positive == np.float32(0.0), np.float32(np.finfo(np.float32).tiny), positive)
-            return [cotangent * (_gamma_grad.random_gamma_grad(fixed_alpha, positive) / positive)]
-        return [cotangent * _gamma_grad.random_gamma_grad(fixed_alpha, samples)]
+            derivative = _gamma_grad.random_gamma_grad(fixed_alpha, positive) / positive
+        else:
+            derivative = _gamma_grad.random_gamma_grad(fixed_alpha, samples)
+        # It is computed from values without a gradient path, so without this rule it would pass for a constant.
+        return [cotangent * core._with_vjp(derivative, [alpha], no_second_derivative)]
 
     return core._with_vjp(samples, [alpha], vjp)
 

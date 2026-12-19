@@ -12,7 +12,6 @@ These run without an error but do not do what JAX does. Check for them first.
 | gradient through a traced `lax.cond` / `switch` whose untaken branch has an infinite derivative | finite | **NaN** | [mask the branch input](control_flow.md#gradients-through-a-traced-cond-or-switch) |
 | `static_argnames=` with the argument passed positionally | static | traced | `static_argnums=` |
 | `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
-| `grad(grad(f))` through a `gamma`, `loggamma`, `beta` or `dirichlet` sample, with respect to its shape parameter | raises | **wrong value** | [first derivatives only](random.md#available-distributions) |
 | jitted function called with keyword arguments | compiled | runs uncompiled on NumPy | pass positionally |
 | assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |
 
@@ -36,6 +35,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | `vmap` | `in_axes` 0 or `None`, `out_axes` 0 |
 | Python `if` on a differentiated value | not allowed, even without `jit` |
 | `jacfwd` | computed in reverse mode |
+| `hessian` of a `gamma`, `loggamma`, `beta` or `dirichlet` sample in its shape parameter | [raises](random.md#available-distributions) |
 | `jax.vjp`, `jax.jvp`, `linearize` | not available |
 | `custom_vjp`, `custom_jvp` | not available |
 | `checkpoint` / `remat`, `pure_callback`, `debug`, `make_jaxpr`, `config` | not available |

@@ -58,9 +58,8 @@ It is the implicit reparameterization gradient `dx/da = -(dP/da) / (dP/dx)`, wit
 function, as in JAX's `lax.random_gamma_grad`. It runs a series or a continued fraction (up to 10000 terms) as an ONNX
 Loop, so for `a` in the millions the gradient costs about 0.5 s per 1000 samples.
 
-**Do not take second derivatives with respect to `a`.** The first derivative is treated as a constant, so
-`grad(grad(...))` of a sample returns 0, and a `hessian` through one is wrong, without an error. JAX raises for
-`grad(grad(...))`.
+Second derivatives with respect to `a` raise `NotImplementedError`. In JAX `grad(grad(...))` raises too, but `hessian`,
+which uses forward mode there, works.
 
 `poisson(key, lam, shape=None, dtype=None)` returns integer counts, int32 by default (`method='exact'` only). It runs
 JAX's two loops with JAX's keys: Knuth's algorithm for `lam < 10` and Hormann's transformed rejection above. Both are
