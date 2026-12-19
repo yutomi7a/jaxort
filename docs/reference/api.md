@@ -42,7 +42,7 @@ operators (`add`, `mul`, `exp`, `eq`, `shift_left`, ...), `div` and `rem` (which
 
 | Signature | Notes |
 |---|---|
-| [`gamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.gamma.html) | Gamma with unit scale, one while loop for all elements; float32 by default. `method='exact'` only; differentiable with respect to `a`. |
+| [`gamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.gamma.html) | Gamma with unit scale, one while loop for all elements; float32 by default. `method='exact'` only; differentiable once with respect to `a`. |
 | [`loggamma(key, a, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.loggamma.html) | Logarithm of a Gamma sample, accurate for small `a`. |
 | [`beta(key, a, b, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.beta.html) | Beta distribution; float32 by default. |
 | [`dirichlet(key, alpha, shape=None, dtype=None)`](https://docs.jax.dev/en/latest/_autosummary/jax.random.dirichlet.html) | Normalizes Gamma samples along the final axis. |

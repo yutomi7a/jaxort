@@ -12,6 +12,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | gradient through a traced `lax.cond` / `switch` whose untaken branch has an infinite derivative | finite | **NaN** | [mask the branch input](control_flow.md#gradients-through-a-traced-cond-or-switch) |
 | `static_argnames=` with the argument passed positionally | static | traced | `static_argnums=` |
 | `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
+| `grad(grad(f))` through a `gamma`, `loggamma`, `beta` or `dirichlet` sample, with respect to its shape parameter | raises | **wrong value** | [first derivatives only](random.md#available-distributions) |
 | jitted function called with keyword arguments | compiled | runs uncompiled on NumPy | pass positionally |
 | assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |
 
@@ -21,7 +22,7 @@ These run without an error but do not do what JAX does. Check for them first.
 |---|---|
 | array type | `numpy.ndarray` subclass outside transformations |
 | methods of traced values | [a subset](arrays.md#methods-of-traced-arrays); use the `jnp` function |
-| most `jnp` functions | [constants only](../reference/coverage.md#jaxnumpy) |
+| `jnp` functions not implemented for traced values (`sort`, `median`, `interp`, ...) | [constants only](../reference/coverage.md#jaxnumpy) |
 | `.at[...]` | only `set`; with constants only, out of bounds raises (JAX drops the update); a traced index cannot be mixed with a slice |
 | traced index with a slice, `x[:, i]` | not supported |
 | traced index out of bounds | onnxruntime error (JAX clamps) |

@@ -93,8 +93,10 @@ def leapfrog(q, p):
   `PRNGKey` / `key`, `key_data`, `wrap_key_data`, `split`, `fold_in`, `bits`, `uniform`, `randint`, `bernoulli`,
   `categorical`, `choice` (including weighted `replace=False` for `axis=0`), `permutation`, `shuffle`, `rademacher`,
   `normal`, `truncated_normal`, `exponential`, `gumbel`, `laplace`, `logistic`, `cauchy`, `multivariate_normal`,
-  `gamma`, `loggamma`, `beta`, `dirichlet` and `poisson`. A key is a uint32 array of shape `(2,)`; `jax.random.key` returns the
-  same thing. The new samplers match the requested distributions, but not JAX's individual draws for the same key.
+  `gamma`, `loggamma`, `beta`, `dirichlet` and `poisson`. A key is a uint32 array of shape `(2,)`; `jax.random.key`
+  returns the same thing. Every sampler reproduces JAX's draws for the same key, up to the rounding described
+  [below](#numerical-agreement-with-jax). `gamma`, `loggamma`, `beta` and `dirichlet` can be differentiated once with
+  respect to their shape parameters.
 - **`jax.lax`**: `scan`, `fori_loop`, `while_loop` and `map` become ONNX Loop (outside `jit` the loop is still one
   model). `cond`, `switch` and `select` with a traced predicate compute every branch and select, like vmapped JAX; with
   a concrete predicate only one branch runs. Also `stop_gradient`, `integer_pow`, `rsqrt`, `clamp`, `iota`,
@@ -107,7 +109,7 @@ def leapfrog(q, p):
 - **`jax.scipy.stats`**: `norm`, `binom`, `bernoulli`, `poisson`, `gamma`, `beta`, `expon`, `uniform`, `t`,
   `dirichlet` and `multivariate_normal` (log densities and densities; some also cdf / sf / ppf).
 - **Other modules**: `jax.numpy` (most elementwise, reduction, indexing and shape functions), `jax.nn` (`relu`,
-  `softplus`, `log_sigmoid`, `softmax`, `log_softmax`, `one_hot`), `jax.scipy.special` (`betaln`, `erf`, `expit`,
+  `sigmoid`, `softplus`, `log_sigmoid`, `softmax`, `log_softmax`, `logsumexp`, `one_hot`), `jax.scipy.special` (`betaln`, `erf`, `expit`,
   `factorial`, `gammaln`, `logsumexp`, `xlogy`, `xlog1py`), `jax.tree_util` / `jax.tree`, `jax.typing`.
 - **Dtypes**: float32, int32, int64, uint32 and bool, as in JAX with x64 disabled.
 
@@ -171,6 +173,8 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
 - `vmap` supports only `in_axes` of 0 or None and `out_axes` of 0.
 - Some `jax.numpy` functions cannot be used on traced values. Untraced values fall back to NumPy. In `jnp.linalg` these
   include `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values (`ord=2`, `-2`, `'nuc'`).
+- Second derivatives of `gamma`, `loggamma`, `beta` and `dirichlet` samples with respect to their shape parameters are
+  wrong without an error: the first derivative is treated as a constant.
 - The gradient of `det` at an exactly singular matrix is NaN (JAX's cofactor rule keeps it finite).
 - No `custom_vjp` / `custom_jvp`, float64 (x64 mode), devices, sharding or `pmap`. `cond` / `switch` with a traced
   predicate evaluate every branch rather than using an ONNX `If`.

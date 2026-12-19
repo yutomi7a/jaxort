@@ -27,18 +27,18 @@ jaxort implements a part of `jax.numpy` for traced values. The other names are N
 constants, and raise `NotImplementedError` on traced values.
 
 ```python
-table = jnp.einsum("ij->j", x)       # fine: x is a constant
+ordered = jnp.sort(x)                # fine: x is a constant
 ```
 
 <!-- jaxort only -->
 ```python
-def column_sums_einsum(v):
-    return jnp.einsum("ij->j", v)
+def sort_rows(v):
+    return jnp.sort(v)
 
 try:
-    jax.jit(column_sums_einsum)(x)
+    jax.jit(sort_rows)(x)
 except NotImplementedError as error:
-    message = str(error)             # jnp.einsum on a traced value is not supported yet
+    message = str(error)             # jnp.sort on a traced value is not supported yet
 ```
 
 The full list is in [API coverage](../reference/coverage.md).

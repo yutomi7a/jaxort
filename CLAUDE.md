@@ -12,12 +12,12 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18; Pyodide has no `onnx` package).
 5. The model runs on onnxruntime-web (via Pyodide `run_sync`) or onnxruntime; sessions are cached by model bytes.
 
-## Layout (src/jaxort, ~3k lines)
+## Layout (src/jaxort, ~8k lines)
 - `_trace/` tracing core and the jnp ops; `__init__.py` re-exports what the other modules use (`core.where`, ...)
   - `_array.py` (`Traced`, `ConstArray`), `_graph.py` (the graph being recorded), `_types.py` (aliases, dtypes)
   - `_primitives.py` (casts, broadcasting ops, `_with_vjp`), `_transforms.py` (jit, vmap, eval_shape), `_control.py` (Loop)
   - jnp ops: `_shaping.py`, `_select.py` (`where`), `_elementwise.py`, `_arithmetic.py`, `_reductions.py`,
-    `_products.py`, `_indexing.py`; `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
+    `_products.py`, `_indexing.py`, `_assembly.py` (stacking, splitting, grids, `select`); `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
 - `_ad/` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
   - `_values.py` (value lookup, `_sum_to`), `_rules.py` (one VJP rule per ONNX op), `_loops.py` (Loop differentiation),
     `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian)
@@ -48,6 +48,8 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Not supported yet (roadmap)
 - More `jnp` functions on traced values; `jnp.linalg` `eigh` / `svd` / `qr` / `lstsq`
 - `cond`/`switch` as real ONNX `If`
+- Second derivatives of gamma samples with respect to `a`: the first derivative is treated as a constant, so they are
+  silently wrong (`grad(grad(...))` gives 0, where JAX raises)
 - while_loop differentiation (JAX lacks it too; low priority)
 - custom_vjp / custom_jvp; devices, sharding, pmap
 - float64 / x64 mode
