@@ -51,8 +51,12 @@ sampler as JAX (`method='exact'`; `'approximate'` is not available). Each elemen
 Loop redraws until every element is accepted, so the samples agree with JAX's. `loggamma` is the same in log space.
 `beta(key, a, b, shape=None, dtype=None)` and `dirichlet(key, alpha, shape=None, dtype=None)` build on `loggamma` as
 JAX does. As in JAX, `shape` is the result shape of `gamma` and `beta` (the parameters must broadcast to it), and the
-batch shape of `dirichlet` (the last axis is `alpha`'s). The gradient with respect to `a` is not available yet: the
-sampler is a while loop, which cannot be differentiated.
+batch shape of `dirichlet` (the last axis is `alpha`'s).
+
+The gradient with respect to `a` works, for `gamma`, `loggamma`, `beta` and `dirichlet`, and equals JAX's to about 1e-4.
+It is the implicit reparameterization gradient `dx/da = -(dP/da) / (dP/dx)`, with `P` the regularized incomplete gamma
+function, as in JAX's `lax.random_gamma_grad`. It runs a series or a continued fraction (up to 10000 terms) as an ONNX
+Loop, so for `a` in the millions the gradient costs about 0.5 s per 1000 samples. Second derivatives are not available.
 
 `poisson(key, lam, shape=None, dtype=None)` returns integer counts, int32 by default (`method='exact'` only). It runs
 JAX's two loops with JAX's keys: Knuth's algorithm for `lam < 10` and Hormann's transformed rejection above. Both are

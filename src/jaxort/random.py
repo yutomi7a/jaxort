@@ -17,7 +17,7 @@ from typing import cast
 
 import numpy as np
 
-from . import _linalg
+from . import _gamma_grad, _linalg
 from . import _trace as core
 from ._trace import F32, I32, U32, Array, ArrayLike, DTypeLike, Traced
 
@@ -414,6 +414,24 @@ def _normal_per_key(key0: U32Array, key1: U32Array) -> Array:
 
 
 def _gamma_samples(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
+    """`_gamma_sample_values`, differentiable with respect to alpha (implicit reparameterization, as in JAX)."""
+    if not isinstance(alpha, Traced):
+        return _gamma_sample_values(key, alpha, log_space)
+    fixed_alpha = core._stop_gradient(alpha)
+    samples = cast(Traced, _gamma_sample_values(key, fixed_alpha, log_space))
+
+    def vjp(cotangent: Traced) -> list[ArrayLike | None]:
+        if log_space:
+            # d log(x) / da = (dx / da) / x, with x = exp(log x) kept off zero
+            positive = core.exp(samples)
+            positive = core.where(positive == np.float32(0.0), np.float32(np.finfo(np.float32).tiny), positive)
+            return [cotangent * (_gamma_grad.random_gamma_grad(fixed_alpha, positive) / positive)]
+        return [cotangent * _gamma_grad.random_gamma_grad(fixed_alpha, samples)]
+
+    return core._with_vjp(samples, [alpha], vjp)
+
+
+def _gamma_sample_values(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
     """Marsaglia and Tsang rejection sampling of Gamma(alpha) (or its logarithm) for a flat vector of alphas.
 
     Follows `jax._src.random._gamma_one` step by step: element i gets the key `split(key, N)[i]`, an outer loop

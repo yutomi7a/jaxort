@@ -21,6 +21,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - `_ad/` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
   - `_values.py` (value lookup, `_sum_to`), `_rules.py` (one VJP rule per ONNX op), `_loops.py` (Loop differentiation),
     `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian)
+- `_gamma_grad.py` d(Gamma sample)/d(shape) (`lax.random_gamma_grad`): digamma, an incomplete-gamma series and a continued fraction as ONNX Loops
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
@@ -31,8 +32,10 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Semantics vs JAX
 - `random`: threefry2x32 (partitionable counter layout) using uint32 ops; bit-exact with JAX. `uniform` exact, `normal` within ~2e-5.
   `gamma` / `loggamma` / `beta` / `dirichlet` run JAX's Marsaglia-Tsang loop per element with JAX's keys (one batched ONNX Loop
-  that freezes finished elements), so they agree with JAX to ~2e-5; `poisson` runs JAX's Knuth / PTRS loops on one key stream and is bit-exact up to rates ~100
-  (a few draws differ above ~200: float32 rounding in the acceptance test).
+  that freezes finished elements), so they agree with JAX to ~2e-5. Their gradient with respect to `a` (implicit
+  reparameterization, `_gamma_grad.py`) agrees to ~1e-4 and is more accurate than XLA's float32 for a >= 1e4; samples
+  below 1e-38 are not flushed to zero as XLA does. `poisson` runs JAX's Knuth / PTRS loops on one key stream and is
+  bit-exact up to rates ~100 (a few draws differ above ~200: float32 rounding in the acceptance test).
 - `lax.scan` / `fori_loop` / `while_loop` / `map` → ONNX Loop; outside jit the loop is jitted internally.
 - `cond` / `switch` with a traced predicate evaluate all branches and select with `where`; with a concrete predicate only one branch runs.
 - Float powers with a known integer exponent (`x ** 2`, `jnp.power(x, np.int32(3))`) are multiplications like `lax.integer_pow`,
@@ -45,7 +48,7 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 ## Not supported yet (roadmap)
 - More `jnp` functions on traced values; `jnp.linalg` `eigh` / `svd` / `qr` / `lstsq`
 - `cond`/`switch` as real ONNX `If`
-- while_loop differentiation (JAX lacks it too; low priority); so `gamma` has no gradient with respect to `a` (JAX has one)
+- while_loop differentiation (JAX lacks it too; low priority)
 - custom_vjp / custom_jvp; devices, sharding, pmap
 - float64 / x64 mode
 - Removing the per-call input copy (~0.5 ms per 1M elements)

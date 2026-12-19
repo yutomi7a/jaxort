@@ -163,6 +163,79 @@ def test_poisson_shape_must_broadcast():
         jaxort_random.poisson(key, 1.0, dtype=np.float32)
 
 
+# d sample / d a, the implicit reparameterization gradient JAX defines for gamma and everything built on it.
+GRADIENT_SHAPES = np.array([0.05, 0.3, 0.7, 1.0, 2.5, 10.0, 100.0, 1e3], np.float32)
+GRADIENT_WEIGHTS = np.arange(48, dtype=np.float32).reshape(6, 8) / 10
+
+
+@pytest.mark.parametrize("name", ["gamma", "loggamma"])
+@pytest.mark.parametrize("compile_it", [False, True])
+def test_gamma_gradient(name, compile_it):
+    loss = lambda impl, key, a: (getattr(impl, name)(key, a, (6, 8)) * GRADIENT_WEIGHTS).sum()
+    key = np.asarray(real_random.PRNGKey(4))
+    ours = jax.grad(lambda a: loss(real_random, key, a))(GRADIENT_SHAPES)
+    got = jaxort.grad(lambda a: loss(jaxort_random, key, a))
+    got = (jaxort.jit(got) if compile_it else got)(GRADIENT_SHAPES)
+    assert_tree_close(got, ours, tol=2e-4)
+
+
+def test_gamma_gradient_scalar_shape_and_vmap():
+    key = np.asarray(real_random.PRNGKey(4))
+    assert_tree_close(jaxort.grad(lambda a: jaxort_random.gamma(key, a, (500,)).sum())(np.float32(3.0)),
+                      jax.grad(lambda a: real_random.gamma(key, a, (500,)).sum())(np.float32(3.0)), tol=2e-4)
+    keys = real_random.split(real_random.PRNGKey(4), 3)
+    got = jaxort.vmap(jaxort.grad(lambda k, a: jaxort_random.gamma(k, a), argnums=1), in_axes=(0, None))(np.asarray(keys), np.float32(2.0))
+    want = jax.vmap(jax.grad(lambda k, a: real_random.gamma(k, a), argnums=1), in_axes=(0, None))(keys, np.float32(2.0))
+    assert_tree_close(got, want, tol=2e-4)
+
+
+def test_beta_and_dirichlet_gradients():
+    key = np.asarray(real_random.PRNGKey(4))
+    beta = lambda impl: lambda a, b: impl.beta(key, a, b, (200,)).sum()
+    assert_tree_close(jaxort.grad(beta(jaxort_random), argnums=(0, 1))(np.float32(2.0), np.float32(3.0)),
+                      jax.grad(beta(real_random), argnums=(0, 1))(np.float32(2.0), np.float32(3.0)), tol=2e-4)
+    weights = np.array([[1, 2, 3], [4, 5, 6]], np.float32)
+    dirichlet = lambda impl: lambda a: (impl.dirichlet(key, a) * weights).sum()
+    assert_tree_close(jaxort.grad(dirichlet(jaxort_random))(DIRICHLET_ALPHA), jax.grad(dirichlet(real_random))(DIRICHLET_ALPHA), tol=2e-4)
+
+
+# random_gamma_grad (a, x) over a grid with the edge values: NaN where JAX gives NaN, 0 at x = 0. Where x is far below
+# a (never a sample) and at a = 1e6, XLA's float32 evaluation loses digits (as does ours, the other way round), so the
+# values are only compared elsewhere; the reference test below checks against float64.
+def test_random_gamma_grad_edges():
+    from jaxort import _gamma_grad
+
+    values = np.array([0.0, -1.0, np.nan, np.inf, 1e-30, 1e-5, 0.01, 0.5, 1.0, 2.0, 10.0, 100.0, 1e4, 1e6], np.float32)
+    a, x = (array.ravel() for array in np.meshgrid(values, values, indexing="ij"))
+    expected = np.asarray(jax.lax.random_gamma_grad(a, x))
+    got = np.asarray(jaxort.jit(_gamma_grad.random_gamma_grad)(a, x))
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))
+    comparable = ~np.isnan(expected) & ((a < 100) | ((x >= 0.2 * a) & (a < 1e6)))
+    np.testing.assert_allclose(got[comparable], expected[comparable], rtol=2e-4, atol=0)
+
+
+def test_random_gamma_grad_against_float64():
+    from scipy import special
+
+    from jaxort import _gamma_grad
+
+    # scipy's gammainc is not accurate enough to differentiate for large a; those are compared with JAX above
+    shapes = np.array([0.02, 0.3, 1.0, 2.5, 20.0, 60.0], np.float32)
+    quantiles = np.array([0.001, 0.05, 0.3, 0.5, 0.8, 0.99], np.float64)
+    a = np.repeat(shapes, len(quantiles))
+    x = special.gammaincinv(a.astype(np.float64), np.tile(quantiles, len(shapes))).astype(np.float32).astype(np.float64)
+    keep = x > 1e-30  # float32 underflows below that
+    a, x = a[keep], x[keep]
+    # d x / d a = -(dP / da) / (dP / dx), P regularized lower incomplete gamma, by a central difference in float64
+    step = 1e-6 * a.astype(np.float64)
+    dp_da = (special.gammainc(a + step, x) - special.gammainc(a - step, x)) / (2 * step)
+    density = np.exp((a - 1) * np.log(x) - x - special.gammaln(a))
+    want = -dp_da / density
+    got = np.asarray(jaxort.jit(_gamma_grad.random_gamma_grad)(a, x.astype(np.float32)))
+    assert keep.sum() > 30
+    np.testing.assert_allclose(got, want, rtol=5e-4)
+
+
 def test_gamma_shape_must_match_parameters():
     key = np.asarray(real_random.PRNGKey(0))
     with pytest.raises(ValueError, match="broadcast-compatible with shape"):
