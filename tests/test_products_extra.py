@@ -1,4 +1,4 @@
-"""tensordot, inner, vecdot, kron, cross, trapezoid, corrcoef and einsum against real JAX (values and gradients)."""
+"""matmul, dot, tensordot, inner, vecdot, kron, cross, trapezoid, corrcoef and einsum against real JAX (values and gradients)."""
 import numpy as np
 import pytest
 from _compare import assert_tree_close
@@ -29,6 +29,7 @@ def compare(function, *arguments, tol=1e-5):
 
 
 CASES = {
+    "matmul": (lambda m, a, b: (a @ b, m.matmul(a, b), m.dot(a, b), a @ a.T, a[:1] @ b, a @ b[:, :1], a[:, :1] @ b[:1]), (A, B)),
     "tensordot": (lambda m, a, b, c, d: (m.tensordot(a, b, axes=1), m.tensordot(c, d, axes=([2], [1])), m.tensordot(c, d, axes=([0, 2], [0, 1])),
                                          m.tensordot(a, a, axes=2), m.tensordot(a, b, axes=0), m.tensordot(c, a, axes=(2, 1)),
                                          m.tensordot(a, c, axes=([0, 1], [1, 2]))), (A, B, C, D)),
@@ -76,7 +77,8 @@ def test_einsum_with_constants():
 
 def test_integer_products():
     integers = np.arange(12, dtype=np.int32).reshape(3, 4) - 5
-    for name, function in (("tensordot", lambda m, x: m.tensordot(x, x, axes=([1], [1]))), ("einsum", lambda m, x: m.einsum("ij,kj->ik", x, x)),
+    for name, function in (("matmul", lambda m, x: x @ x.T), ("mixed", lambda m, x: x @ (x.T * m.float32(0.5))),
+                           ("tensordot", lambda m, x: m.tensordot(x, x, axes=([1], [1]))), ("einsum", lambda m, x: m.einsum("ij,kj->ik", x, x)),
                            ("inner", lambda m, x: m.inner(x, x)), ("kron", lambda m, x: m.kron(x, x[:1])), ("cross", lambda m, x: m.cross(x[:, :3], x[::-1, 1:]))):
         got = jaxort.jit(lambda x: function(jnp, x))(integers)
         expected = function(jax.numpy, integers)
@@ -89,12 +91,12 @@ EDGE = np.array([[0.0, -0.0, 1.0, np.inf], [np.nan, 1.0, -1.0, 2.0], [1e20, -1e2
 
 def test_edge_values():
     with np.errstate(all="ignore"):
-        for function in (lambda m, x: m.tensordot(x, x, axes=([1], [1])), lambda m, x: m.einsum("ij,kj->ik", x, x), lambda m, x: m.kron(x, x[:1]),
+        for function in (lambda m, x: x @ x.T, lambda m, x: x.T @ x, lambda m, x: m.tensordot(x, x, axes=([1], [1])), lambda m, x: m.einsum("ij,kj->ik", x, x), lambda m, x: m.kron(x, x[:1]),
                          lambda m, x: m.trapezoid(x), lambda m, x: m.cross(x[:, :3], x[::-1, 1:]), lambda m, x: m.corrcoef(x[:, :3])):
             assert_tree_close(jaxort.jit(lambda x: function(jnp, x))(EDGE), function(jax.numpy, EDGE), tol=1e-5)
 
 
-@pytest.mark.parametrize("name", ["tensordot", "inner", "vecdot", "kron", "cross", "trapezoid", "corrcoef"])
+@pytest.mark.parametrize("name", ["matmul", "tensordot", "inner", "vecdot", "kron", "cross", "trapezoid", "corrcoef"])
 def test_product_gradients(name):
     function, arguments = CASES[name]
 
@@ -117,6 +119,39 @@ def test_einsum_gradients(case):
     # second derivative
     first = operands[0]
     assert_tree_close(jaxort.hessian(lambda x: loss(jnp, x, *operands[1:]))(first), jax.hessian(lambda x: loss(jax.numpy, x, *operands[1:]))(first), tol=1e-3)
+
+
+def test_matrix_product_second_derivative():
+    loss = lambda module, a, b: module.sum(module.sin(a @ b) @ module.ones((5, 2)))
+    for position in (0, 1):
+        got = jaxort.hessian(lambda *values: loss(jnp, *values), argnums=position)(A, B)
+        assert_tree_close(got, jax.hessian(lambda *values: loss(jax.numpy, *values), argnums=position)(A, B), tol=1e-4)
+
+
+# Multiplying and summing would need memory for every product: 4 GB for two 1000 x 1000 matrices.
+@pytest.mark.parametrize("function", [lambda a, b: a @ b, jnp.matmul, jnp.dot, lambda a, b: a @ B, lambda a, b: A @ b],
+                         ids=["operator", "matmul", "dot", "constant_rhs", "constant_lhs"])
+def test_matrix_product_does_not_expand(function):
+    onnx = pytest.importorskip("onnx")
+    ops = [node.op_type for node in onnx.load_from_string(jaxort.jit(function).export_onnx(A, B)).graph.node]
+    assert ops.count("MatMul") == 1
+    assert not {"Mul", "ReduceSum"} & set(ops)
+
+
+def test_matrix_product_without_elements():
+    for a, b in ((A[:, :0], B[:0]), (A[:0], B), (A, B[:, :0])):
+        assert_tree_close(jaxort.jit(lambda x, y: x @ y)(a, b), a @ b, exact=True)
+
+
+# An inner axis of size 1 must not broadcast.
+@pytest.mark.parametrize("dtype", [np.float32, np.int32])
+@pytest.mark.parametrize("shapes", [((2, 3), (4, 5)), ((2, 1), (3, 4)), ((2, 3), (1, 4))], ids=str)
+def test_matrix_product_shape_mismatch(shapes, dtype):
+    a, b = (np.ones(shape, dtype) for shape in shapes)
+    for module, package in ((jax.numpy, jax), (jnp, jaxort)):
+        for function in (module.matmul, module.dot):
+            with pytest.raises(TypeError, match="same shape"):
+                package.jit(function)(a, b)
 
 
 def test_errors():

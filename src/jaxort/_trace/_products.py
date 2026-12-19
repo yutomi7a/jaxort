@@ -16,10 +16,16 @@ from ._types import Array, ArrayLike, ConstantLike, F32
 
 
 def dot(a: ArrayLike, b: ArrayLike) -> Array:
-    """Vector/matrix product (1-D and 2-D only). Written with multiply and sum, so it is differentiable as is."""
+    """Vector/matrix product (1-D and 2-D only). A float32 matrix product is one MatMul, the others multiply and sum."""
     if _first_traced(a, b) is None:
         return _as_constant(np.dot(a, b))
     dtype = _promote(a, b)
+    if ndim(a) == 2 and ndim(b) == 2:
+        # Checked here because multiply and sum would broadcast an inner axis of size 1.
+        if shape(a)[1] != shape(b)[0]:
+            raise TypeError(f"matrix product requires inner dimensions to have the same shape, got {shape(a)} and {shape(b)}")
+        if dtype == F32:
+            return _batched_matmul(a, b)
     return _cast(cast(Traced, _dot(a, b)), dtype)  # result in the promoted dtype of a and b
 
 
@@ -49,8 +55,8 @@ def matmul(a: ArrayLike, b: ArrayLike) -> Array:
 def _batched_matmul(a: ArrayLike, b: ArrayLike) -> Array:
     """a @ b in float32 for operands with at least two axes (the leading axes broadcast), as one ONNX MatMul.
 
-    dot / matmul multiply and sum, which holds every product a[i, j] * b[j, k] in memory; this does not.
-    Used by the linear algebra functions (differentiable through the MatMul rule in _ad).
+    _dot multiplies and sums, which holds every product a[i, j] * b[j, k] in memory; this does not.
+    Differentiable through the MatMul rule in _ad.
     """
     if _first_traced(a, b) is None:
         return _as_constant(np.matmul(np.asarray(cast("ConstantLike", a), np.float32), np.asarray(cast("ConstantLike", b), np.float32)))

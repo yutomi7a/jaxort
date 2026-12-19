@@ -40,6 +40,7 @@ cases.update({
     "take": (lambda x: tuple(jnp.take(x, numpy.array([-4, 1, 3]), axis=1, mode=mode) for mode in ("fill", "clip", "wrap")), floats),
     "take_traced": (lambda x: (jnp.take(x, jnp.argmax(x, axis=1), axis=1), jnp.roll(x, jnp.argmax(x))), floats),
     "pad": (lambda x: (jnp.pad(x, 1, constant_values=3), jnp.pad(x, 1, mode="reflect")), floats),
+    "matmul": (lambda x: (x @ x.T, jnp.dot(x.T, x), x @ jnp.ones((x.shape[1], 2))), floats),
     "triangles": (lambda x: (jnp.diag(x), jnp.diag(x[0]), jnp.tril(x), jnp.triu(x, 1), jnp.diff(x, n=2)), floats),
 })
 # Cases that are also checked with grad.
@@ -59,7 +60,7 @@ cases.update({
     "bool_ops": (lambda x: (jnp.add(x > 0, x > 1), jnp.multiply(x > 0, x > 1), jnp.maximum(x > 0, x > 1), (x > 0) + 1,
                             jnp.less(x > 0, x > 1), jnp.square(x > 0)), floats),
 })
-differentiable = ("float_division", "pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles")
+differentiable = ("float_division", "pow", "prod", "full", "rearrange", "take", "take_traced", "pad", "triangles", "matmul")
 
 
 # A scalar function of all outputs, so that grad can be applied.
