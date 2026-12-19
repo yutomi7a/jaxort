@@ -17,12 +17,7 @@ weights = jax.random.choice(jax.random.fold_in(key, 5), 5, shape=(3,), replace=F
                             p=jnp.array([0.0, 0.1, 0.2, 0.3, 0.4]))
 cells = jax.random.gamma(jax.random.fold_in(key, 7), jnp.array([0.5, 2.0, 9.0]), shape=(4, 3))
 simplex = jax.random.dirichlet(jax.random.fold_in(key, 6), jnp.array([1.0, 2.0, 3.0]), shape=(4,))
-```
-
-<!-- jaxort only -->
-```python
-# poisson draws from the right distribution but not the same numbers as JAX, so the tests do not compare it.
-rates = jax.random.poisson(jax.random.fold_in(key, 4), 3.5, shape=(8,))
+rates = jax.random.poisson(jax.random.fold_in(key, 4), jnp.array([0.5, 3.5, 40.0]), shape=(8, 3))
 ```
 
 ## Keys
@@ -39,8 +34,8 @@ both. Other generator implementations (`impl=`) are not available.
 |---|---|
 | `split`, `fold_in`, `bits`, `randint`, `categorical`, `choice`, `permutation`, `shuffle`, `uniform` on `[0, 1)` | bit for bit |
 | `normal`, `gamma`, `loggamma`, `beta`, `dirichlet` and the other continuous transforms | within about 2e-5 |
+| `poisson` | bit for bit for rates up to about 100; above that a few draws can differ (see below) |
 | `uniform(minval=..., maxval=...)` | within a few ulp |
-| `poisson` | samples from the requested distribution; individual draws do not match JAX |
 
 The bounded-uniform difference comes from XLA fusing a multiply and an add on some CPUs, which jaxort cannot follow.
 When `maxval - minval` is not finite, jaxort returns NaN.
@@ -59,7 +54,12 @@ JAX does. As in JAX, `shape` is the result shape of `gamma` and `beta` (the para
 batch shape of `dirichlet` (the last axis is `alpha`'s). The gradient with respect to `a` is not available yet: the
 sampler is a while loop, which cannot be differentiated.
 
-`poisson(key, lam, shape=None, dtype=None)` returns integer counts, int32 by default. Float samplers return float32.
+`poisson(key, lam, shape=None, dtype=None)` returns integer counts, int32 by default (`method='exact'` only). It runs
+JAX's two loops with JAX's keys: Knuth's algorithm for `lam < 10` and Hormann's transformed rejection above. Both are
+ONNX Loops over the whole array, as in JAX. The acceptance test compares terms of a log probability that grow with
+`lam` (about 1e6 at `lam = 1e5`), so float32 rounding differs from XLA's: up to a few hundred a draw is as in JAX, at
+`lam = 1000` about one in 5000 differs, and at `lam = 1e5` a few percent do. The distribution is the same. Float
+samplers return float32.
 
 `choice(..., replace=False, p=...)` uses weighted sampling without replacement. `p` must be a one-dimensional vector
 with one nonnegative, finite weight per population element, and enough weights must be positive for the requested

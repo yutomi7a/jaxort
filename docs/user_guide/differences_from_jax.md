@@ -54,12 +54,12 @@ Keys are plain `uint32` arrays, only threefry2x32 is available, and some distrib
 
 The tests compare jaxort with real JAX, bit for bit where possible.
 
-- **Bit for bit**: the integer random functions and `uniform` on `[0, 1)`; float powers with a known integer exponent
+- **Bit for bit**: the integer random functions, `poisson` (rates up to about 100) and `uniform` on `[0, 1)`; float powers with a known integer exponent
   (`x ** 2`, `jnp.power(x, 3)`) in value, gradient and second derivative; `where`, including `-0.0`.
 - **Within rounding**: `normal`, `gamma`, `loggamma`, `beta`, `dirichlet` and the continuous transforms built from the same
   uniform samples, usually to about 2e-5.
-- **Distributional agreement**: `poisson` generates samples from the requested
-  distribution, but does not reproduce JAX's individual samples for the same key.
+- **Float32 rounding in acceptance tests**: `poisson` rejection sampling compares log probabilities that reach 1e6, so for
+  rates above a few hundred a few draws differ from JAX's (about 1 in 5000 at 1000, a few percent at 1e5).
 - **XLA fusions**: XLA sometimes fuses `a * b + c` into one multiply-add, depending on the CPU and on how the
   expression is compiled. jaxort cannot follow that, so such results can differ by a few ulp, and iterative
   computations accumulate it (an HMC chain differs by about 3e-5).

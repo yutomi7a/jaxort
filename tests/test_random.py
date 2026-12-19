@@ -14,6 +14,7 @@ LOGITS2 = np.random.default_rng(0).normal(size=(4, 6)).astype(np.float32)
 PROBABILITIES = np.array([0.1, 0.6, 0.3], np.float32)
 GAMMA_SHAPES = np.array([0.05, 0.3, 0.7, 1.0, 3.0, 25.0, 1e4], np.float32)
 DIRICHLET_ALPHA = np.array([[1.0, 2.0, 3.0], [0.5, 0.5, 4.0]], np.float32)
+POISSON_RATES = np.array([0.0, 0.5, 3.0, 9.5, 10.0, 25.0, 100.0], np.float32)
 WEIGHTS = np.array([0.0, 0.1, 0.3, 0.6, 0.05], np.float32)
 COVARIANCE = np.array([[2.0, 0.5], [0.5, 1.0]], np.float32)
 MEAN = np.array([1.0, -1.0], np.float32)
@@ -66,6 +67,14 @@ CASES = {
     "dirichlet": (lambda random_impl, key: random_impl.dirichlet(key, DIRICHLET_ALPHA), False),
     "dirichlet_shape": (lambda random_impl, key: random_impl.dirichlet(key, DIRICHLET_ALPHA[0], (6,)), False),
     "dirichlet_batch": (lambda random_impl, key: random_impl.dirichlet(key, DIRICHLET_ALPHA, (4, 2)), False),
+    "poisson_small": (lambda random_impl, key: random_impl.poisson(key, 3.5, (500,)), True),
+    "poisson_below_ten": (lambda random_impl, key: random_impl.poisson(key, 9.99, (500,)), True),
+    "poisson_ten": (lambda random_impl, key: random_impl.poisson(key, 10.0, (500,)), True),
+    "poisson_rejection": (lambda random_impl, key: random_impl.poisson(key, 40.0, (500,)), True),
+    "poisson_100": (lambda random_impl, key: random_impl.poisson(key, 100.0, (500,)), True),
+    "poisson_rates": (lambda random_impl, key: random_impl.poisson(key, POISSON_RATES), True),
+    "poisson_broadcast": (lambda random_impl, key: random_impl.poisson(key, POISSON_RATES, (30, 7)), True),
+    "poisson_scalar": (lambda random_impl, key: random_impl.poisson(key, 12.5), True),
     "choice_no_replace_p": (lambda random_impl, key: random_impl.choice(key, 5, (3,), replace=False, p=WEIGHTS), True),
     "choice_no_replace_p_array": (lambda random_impl, key: random_impl.choice(key, np.arange(5, dtype=np.float32), (4,), replace=False, p=WEIGHTS), True),
     "split_then_normal": (lambda random_impl, key: random_impl.normal(random_impl.split(key)[1], (10,)), False),
@@ -117,6 +126,41 @@ def test_gamma_vmap_over_keys_and_shapes():
     shapes = GAMMA_SHAPES[:5]
     got = jaxort.vmap(lambda key, a: jaxort_random.gamma(key, a, (4,)))(np.asarray(keys), shapes)
     assert_tree_close(got, jax.vmap(lambda key, a: real_random.gamma(key, a, (4,)))(keys, shapes), tol=2e-5)
+
+
+# Parameters outside the domain: JAX gives 0 for 0 and -1 for negative, NaN and infinite rates.
+@pytest.mark.parametrize("rates", [np.array([0.0, -1.0, np.nan, np.inf, -np.inf, 1e-30, -0.0, 1.0], np.float32)])
+def test_poisson_edge_rates(rates):
+    key = np.asarray(real_random.PRNGKey(5))
+    expected = np.asarray(real_random.poisson(key, rates))
+    np.testing.assert_array_equal(np.asarray(jaxort_random.poisson(key, rates)), expected)
+    np.testing.assert_array_equal(np.asarray(jaxort.jit(jaxort_random.poisson)(key, rates)), expected)
+
+
+def test_poisson_vmap_over_keys_and_rates():
+    keys = real_random.split(real_random.PRNGKey(3), 4)
+    rates = np.array([1.0, 5.0, 12.0, 80.0], np.float32)
+    got = jaxort.vmap(lambda key, rate: jaxort_random.poisson(key, rate, (6,)))(np.asarray(keys), rates)
+    assert_tree_close(got, jax.vmap(lambda key, rate: real_random.poisson(key, rate, (6,)))(keys, rates), exact=True)
+
+
+# For large rates float32 rounding in the acceptance test (the terms of log pmf are about 1e6 at 1e5) can flip a
+# draw, which then differs from JAX's; the distribution is unchanged.
+@pytest.mark.parametrize("rate, tolerated", [(1000.0, 0.005), (3000.0, 0.01), (1e5, 0.15)])
+def test_poisson_large_rate_mostly_matches(rate, tolerated):
+    key = np.asarray(real_random.PRNGKey(2))
+    expected = np.asarray(real_random.poisson(key, np.float32(rate), (4000,)))
+    got = np.asarray(jaxort_random.poisson(key, np.float32(rate), (4000,)))
+    assert np.mean(got != expected) < tolerated
+    assert abs(got.mean() - rate) < 5 * np.sqrt(rate / 4000)
+
+
+def test_poisson_shape_must_broadcast():
+    key = np.asarray(real_random.PRNGKey(0))
+    with pytest.raises(ValueError, match="broadcastable"):
+        jaxort_random.poisson(key, np.ones(3, np.float32), (2,))
+    with pytest.raises(TypeError):
+        jaxort_random.poisson(key, 1.0, dtype=np.float32)
 
 
 def test_gamma_shape_must_match_parameters():

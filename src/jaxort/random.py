@@ -553,52 +553,107 @@ def dirichlet(key: Key, alpha: ArrayLike, shape: ShapeLike | None = None, dtype:
     return _out(unnormalized / core.sum(unnormalized, axis=-1, keepdims=True))
 
 
-def poisson(key: Key, lam: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None) -> Array:
-    """Sample Poisson counts by inverting the cumulative probability recurrence."""
+def _uniform_from_words(key0: U32Array, key1: U32Array, shape: tuple[int, ...]) -> Array:
+    """`uniform(key, shape)` for a key given as its two words (which may be traced scalars)."""
+    counter_high, counter_low = _iota_2x32(shape)
+    bits0, bits1 = _threefry2x32(key0, key1, counter_high, counter_low)
+    return _uniform_from_bits(bits0 ^ bits1, np.float32(0.0), np.float32(1.0))
+
+
+def _poisson_samples(key: Key, lam: Traced | np.ndarray) -> Array:
+    """Poisson counts (int32) for a flat vector of rates, following `jax._src.random._poisson_one_key`.
+
+    JAX draws whole arrays from one key stream: Knuth's algorithm for lam < 10, and Hormann's transformed
+    rejection (PTRS) for larger rates, each as a while loop that runs until no element is active. Elements that
+    are done keep their count, so only the number of iterations depends on the other elements, never a value.
+    The loops here are the same two loops: the key words are scalars, the activity of a whole vector is one
+    `any`, and `_loop` freezes a loop once that is false.
+    """
+    count = core.shape(lam)[0]
+    graph = core._graph.current
+    assert graph is not None and graph.batch_ref is not None
+    batch_ref = graph.batch_ref
+    shape = (count,)
+
+    def carried(value: ArrayLike) -> Traced:
+        return core._to_traced(value, batch_ref)
+
+    key0, key1 = _halves(key)
+    use_knuth = ~core.isfinite(lam) | (lam < np.float32(10.0))
+    knuth_rate = core.where(lam < np.float32(10.0), lam, np.float32(0.0))
+    # The acceptance probability of the rejection sampler is at most 89%, so an unused element never stalls it.
+    rejection_rate = core.where(use_knuth, np.float32(1e5), lam)
+
+    def knuth_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+        next0, next1 = _words_per_key(state[0], state[1], 0)
+        sub0, sub1 = _words_per_key(state[0], state[1], 1)
+        counts = core.where(state[3] > -knuth_rate, state[2] + np.int32(1), state[2])
+        return [next0, next1, counts, state[3] + core.log(_uniform_from_words(sub0, sub1, shape))], []
+
+    knuth_state, _ = core._loop(
+        None, [carried(key0), carried(key1), carried(np.zeros(shape, np.int32)), carried(np.zeros(shape, np.float32))], knuth_body,
+        while_cond=lambda state: core.any(state[3] > -knuth_rate))
+    knuth_counts = knuth_state[2] - np.int32(1)
+
+    log_rate = core.log(rejection_rate)
+    b = np.float32(0.931) + np.float32(2.53) * core.sqrt(rejection_rate)
+    a = np.float32(-0.059) + np.float32(0.02483) * b
+    inverse_alpha = np.float32(1.1239) + np.float32(1.1328) / (b - np.float32(3.4))
+    v_r = np.float32(0.9277) - np.float32(3.6224) / (b - np.float32(2.0))
+
+    def rejection_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+        # `key, subkey_0, subkey_1 = split(key, 3)`
+        next0, next1 = _words_per_key(state[0], state[1], 0)
+        first0, first1 = _words_per_key(state[0], state[1], 1)
+        second0, second1 = _words_per_key(state[0], state[1], 2)
+        u = _uniform_from_words(first0, first1, shape) - np.float32(0.5)
+        v = _uniform_from_words(second0, second1, shape)
+        u_shifted = np.float32(0.5) - core.abs(u)
+        k = core.floor((np.float32(2.0) * a / u_shifted + b) * u + rejection_rate + np.float32(0.43))
+        s = core.log(v * inverse_alpha / (a / (u_shifted * u_shifted) + b))
+        t = -rejection_rate + k * log_rate - core._gammaln(k + np.float32(1.0))
+        accept_squeeze = (u_shifted >= np.float32(0.07)) & (v <= v_r)
+        reject = (k < np.float32(0.0)) | ((u_shifted < np.float32(0.013)) & (v > u_shifted))
+        accept = accept_squeeze | (~reject & (s <= t))
+        return [next0, next1, core.where(accept & ~state[3], k, state[2]), state[3] | accept], []
+
+    rejection_state, _ = core._loop(
+        None, [carried(key0), carried(key1), carried(np.full(shape, -1.0, np.float32)), carried(np.zeros(shape, np.bool_))],
+        rejection_body, while_cond=lambda state: core.any(~state[3]))
+    rejection_counts = core._cast(rejection_state[2], I32)
+
+    counts = core.where(use_knuth, knuth_counts, rejection_counts)
+    return _out(core.where(lam == np.float32(0.0), np.int32(0), counts))
+
+
+@core.jit
+def _poisson_samples_eager(key: Key, lam: Array) -> Array:
+    return _poisson_samples(key, lam)
+
+
+def poisson(key: Key, lam: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *,
+            method: str = "exact") -> Array:
+    """Sample Poisson(lam) counts like JAX: Knuth's algorithm below 10, transformed rejection above, with JAX's keys."""
     out_dtype = np.dtype(np.int32 if dtype is None else dtype)
     if out_dtype.kind not in "iu":
         raise TypeError("the dtype of poisson must be an integer type")
-    sample_shape = tuple(np.broadcast_shapes(core.shape(lam), () if shape is None else _shape(shape)))
+    _check_exact("poisson", method)
+    _check_key(key)
+    lam_shape = tuple(core.shape(lam))
+    sample_shape = lam_shape if shape is None else _shape(shape)
+    try:
+        broadcastable = tuple(np.broadcast_shapes(lam_shape, sample_shape)) == sample_shape
+    except ValueError:
+        broadcastable = False
+    if not broadcastable:
+        raise ValueError(f"lam shape must be broadcastable to shape argument; got lam.shape {lam_shape}, shape {sample_shape}")
     rate = core.broadcast_to(_f32(lam), sample_shape)
-    uniform_sample = uniform(key, sample_shape)
-    probability = core.exp(-rate)
-    cumulative = probability
-    count = core.zeros(sample_shape, dtype=np.int32)
-    inverted = (rate > 0) & (uniform_sample <= cumulative)
-    # Inversion is exact for moderate rates; cap the static recurrence to keep graphs manageable.
-    for value in range(1, 257):
-        probability = probability * rate / np.float32(value)
-        cumulative = cumulative + probability
-        hit = (rate > 0) & ~inverted & (uniform_sample <= cumulative)
-        count = core.where(hit, np.int32(value), count)
-        inverted = inverted | hit
-    # PTRS transformed rejection handles rates whose mass is far above the inversion cap.
-    high_rate = rate >= np.float32(30.0)
-    root_rate = core.sqrt(rate)
-    b = np.float32(0.931) + np.float32(2.53) * root_rate
-    a = np.float32(-0.059) + np.float32(0.02483) * b
-    inverse_alpha = np.float32(1.1239) + np.float32(1.1328) / (b - np.float32(3.4))
-    squeeze = np.float32(0.9277) - np.float32(3.6224) / (b - np.float32(2.0))
-    accepted = core.zeros(sample_shape, dtype=np.bool_)
-    for attempt in range(16):
-        u = uniform(fold_in(key, 1000 + attempt), sample_shape) - np.float32(0.5)
-        v = uniform(fold_in(key, 1100 + attempt), sample_shape)
-        us = np.float32(0.5) - core.abs(u)
-        candidate = core.floor((np.float32(2.0) * a / core.maximum(us, np.float32(1e-7)) + b) * u + rate + np.float32(0.43))
-        fast = (us >= np.float32(0.07)) & (v <= squeeze)
-        eligible = (candidate >= 0) & ~((us < np.float32(0.013)) & (v > us))
-        safe_candidate = core.maximum(candidate, np.float32(0.0))
-        safe_rate = core.maximum(rate, np.float32(1e-30))
-        log_acceptance = core.log(core.maximum(v * inverse_alpha / (a / (us * us) + b), np.float32(1e-30)))
-        log_probability = -rate + safe_candidate * core.log(safe_rate) - core._gammaln(safe_candidate + np.float32(1.0))
-        take = high_rate & ~accepted & eligible & (fast | (log_acceptance <= log_probability))
-        candidate_i32 = core.array(safe_candidate, dtype=np.int32)
-        count = core.where(take, candidate_i32, count)
-        accepted = accepted | (high_rate & eligible & (fast | (log_acceptance <= log_probability)))
-    count = core.where(rate == 0, np.int32(0), count)
-    count = core.where(rate < 0, np.int32(-1), count)
-    result = count.astype(out_dtype) if not isinstance(count, Traced) else core._cast(count, out_dtype)
-    return _out(result)
+    if math.prod(sample_shape) == 0:
+        return _out(core.zeros(sample_shape, dtype=out_dtype))
+    flat = core.reshape(rate, (-1,))
+    counts = _poisson_samples(key, flat) if core._graph.current is not None else _poisson_samples_eager(key, flat)
+    counts = core.reshape(counts, sample_shape)
+    return _out(core._cast(counts, out_dtype) if isinstance(counts, Traced) else np.asarray(counts).astype(out_dtype))
 
 
 # ---------------------------------------------------------------- discrete distributions
