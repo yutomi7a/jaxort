@@ -24,12 +24,13 @@ testpaths = ["tests"]
 
 [tool.ty.analysis]
 # Optional / platform-specific imports: onnxruntime and scipy are extras, pyodide exists only in the browser.
-# test_scripts/ and demo_scripts/ also use tools that are not project dependencies.
-allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**", "marimo.**", "altair.**"]
+# test_scripts/ and demo_scripts/ also use tools that are not project dependencies. jaxort.realjax loads `_jaxlib_wasm`
+# (a WebAssembly build), and its tests take jaxlib's compiled modules (no type stubs) and tests/web/rsa_model.py.
+allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**", "marimo.**", "altair.**", "_jaxlib_wasm", "jaxlib.**", "rsa_model"]
 
 [tool.ty.src]
 # Written in the memo DSL, whose annotations and names are not valid Python typing.
-exclude = ["tests/web/rsa_model.py"]
+exclude = ["tests/web/rsa_model.py", "jaxlib_wasm/"]
 
 [[tool.ty.overrides]]
 include = ["src/jaxort/_trace/*.py"]
