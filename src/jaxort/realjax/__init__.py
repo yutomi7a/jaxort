@@ -7,8 +7,9 @@ for jaxlib in front of the import system, so that `import jax` loads the real JA
   compiled to WebAssembly as the `_jaxlib_wasm` module (see `jaxlib_wasm/` in the repository), and
 - Python stand-ins for the parts of jaxlib that JAX needs while tracing (see `_jaxlib.py`).
 
-Tracing works as in JAX (`jax.make_jaxpr`, `jax.grad`, `jax.vmap`, ...), because it is JAX's own code. Only JAX
-0.12.1 is supported, since JAX requires the exact jaxlib version it was released with.
+Tracing works as in JAX (`jax.make_jaxpr`, `jax.grad`, `jax.vmap`, ...), because it is JAX's own code. Computations
+are exported to ONNX with jax2onnx and run on jaxort's backend (onnxruntime, or onnxruntime-web in Pyodide); see
+`_execute.py`. Only JAX 0.12.1 is supported, since JAX requires the exact jaxlib version it was released with.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import sys
 from types import ModuleType
 from typing import Any
 
-from . import _jaxlib, _stub
+from . import _execute, _jaxlib, _stub
 
 __all__ = ["JAXLIB_VERSION", "install"]
 
@@ -45,4 +46,5 @@ def install(native: Any = None) -> ModuleType:
 
     if jax.__version__ != JAXLIB_VERSION:
         raise ImportError(f"jaxort.realjax supports jax {JAXLIB_VERSION} only, but jax {jax.__version__} is installed")
+    _execute.install()
     return jax

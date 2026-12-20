@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 import sys
 
+import numpy
 import pytest
 
 HERE = pathlib.Path(__file__).parent / "realjax"
@@ -59,3 +60,42 @@ def test_native_without_canonicalize_raises():
     process = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert "lacks the submodules" in process.stdout
 
+
+@pytest.fixture(scope="module")
+def computed():
+    pytest.importorskip("jax2onnx")
+    return _run("run_cases.py", realjax=False), _run("run_cases.py", realjax=True)
+
+
+def _assert_same(got, expected):
+    if isinstance(expected, str):
+        assert got == expected
+    elif isinstance(expected, list):
+        assert isinstance(got, list) and len(got) == len(expected)
+        for got_item, expected_item in zip(got, expected, strict=True):
+            _assert_same(got_item, expected_item)
+    else:
+        assert isinstance(got, dict), got
+        assert (got["dtype"], got["shape"]) == (expected["dtype"], expected["shape"])
+        if expected["dtype"].startswith(("int", "uint", "bool")):
+            assert got["value"] == expected["value"]
+        else:
+            numpy.testing.assert_allclose(got["value"], expected["value"], rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("case", ["jit", "grad", "vmap_grad", "eager_ops", "array_methods", "indexing", "random_jit",
+                                  "random_eager", "random_prngkey", "key_data", "scan_jit", "fori_loop", "cond",
+                                  "logsumexp", "python_float", "asarray_numpy", "device_put", "repr", "repr_weak",
+                                  "str"])
+def test_results_match_jax(computed, case):
+    expected, got = computed
+    _assert_same(got[case], expected[case])
+
+
+def test_memo_matches_jax():
+    pytest.importorskip("jax2onnx")
+    pytest.importorskip("memo")
+    expected, got = _run("memo_cases.py", realjax=False), _run("memo_cases.py", realjax=True)
+    assert got.keys() == expected.keys()
+    for name in expected:
+        numpy.testing.assert_allclose(got[name], expected[name], rtol=1e-5, atol=1e-6, err_msg=name)
