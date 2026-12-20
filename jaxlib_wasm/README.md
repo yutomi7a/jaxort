@@ -6,6 +6,8 @@ configuration state, a few caches, the pretty printer and value canonicalization
 those C++ sources of jaxlib 0.12.1, unchanged except where noted below, into one Pyodide extension module,
 `_jaxlib_wasm`. `jaxort.realjax` uses it to run the real `jax` package in the browser.
 
+This is an unofficial build, not affiliated with or endorsed by Google or the JAX authors.
+
 | Submodule | jaxlib source | Name in JAX |
 |---|---|---|
 | `pytree` | `jaxlib/pytree.cc` | `jaxlib._jax.pytree` |

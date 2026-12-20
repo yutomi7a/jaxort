@@ -249,4 +249,7 @@ uv run --extra test pytest -q --ignore=tests/test_pyodide.py
 
 ## License
 
-MIT.
+MIT, except for [`jaxlib_wasm/`](jaxlib_wasm/README.md): it contains sources of JAX and XLA, some of them modified, under
+the [Apache License 2.0](jaxlib_wasm/LICENSE). The wheel and the source distribution of jaxort do not include them.
+
+jaxort and `_jaxlib_wasm` are unofficial: they are not affiliated with or endorsed by Google or the JAX authors.
