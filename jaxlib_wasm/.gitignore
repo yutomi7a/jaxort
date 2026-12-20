@@ -1,0 +1,5 @@
+toolchain/
+obj/
+*.so
+test/node_modules/
+!lib/
