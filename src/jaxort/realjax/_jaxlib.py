@@ -13,6 +13,7 @@ which JAX's own code accepts.
 """
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 from collections.abc import Callable, Sequence
@@ -37,45 +38,43 @@ CANONICALIZE_NAMES = (
 )
 
 
-class ArgumentSignature:
-    """The cache key of a jit call (`jax_jit.ArgumentSignature`), with jaxlib's hashing and equality rules."""
+class _StaticArgument:
+    """A static argument as part of a cache key. Values of different types are never equal, so 1, 1.0 and True differ."""
 
-    def __init__(self, dynamic_arg_treedefs: tuple[Any, ...], dynamic_arg_names: tuple[str, ...],
-                 static_args: tuple[Any, ...], static_arg_names: tuple[str, ...]) -> None:
-        self.dynamic_arg_treedefs = dynamic_arg_treedefs
-        self.dynamic_arg_names = dynamic_arg_names
-        self.static_args = static_args
-        self.static_arg_names = static_arg_names
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
 
     def __hash__(self) -> int:
-        hashes = []
-        for value in self.static_args:
-            try:
-                hashes.append(hash(value))
-            except TypeError as error:
-                raise ValueError(
-                    "Non-hashable static arguments are not supported. An error occurred while trying to hash an "
-                    f"object of type {type(value)}, {value}. The error was:\n{type(error).__name__}: {error}\n"
-                ) from None
-        return hash((self.dynamic_arg_treedefs, self.dynamic_arg_names, tuple(hashes), self.static_arg_names))
+        try:
+            return hash(self.value)
+        except TypeError as error:
+            raise ValueError(f"jit looks up its cache by the static arguments, so they must be hashable; got "
+                             f"{self.value!r} ({error})") from error
 
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ArgumentSignature):
+        if not isinstance(other, _StaticArgument):
             return NotImplemented
-        if (self.dynamic_arg_treedefs != other.dynamic_arg_treedefs or self.dynamic_arg_names != other.dynamic_arg_names
-                or self.static_arg_names != other.static_arg_names or len(self.static_args) != len(other.static_args)):
+        if self.value is other.value:
+            return True  # as in jaxlib, also for a value that is not equal to itself (nan)
+        if type(self.value) is not type(other.value):
             return False
-        for mine, theirs in zip(self.static_args, other.static_args, strict=True):
-            try:
-                if type(mine) is not type(theirs) or not bool(mine == theirs):
-                    return False
-            except Exception as error:
-                raise ValueError(
-                    "static arguments should be comparable using __eq__.The following error was raised when "
-                    f"comparing two objects of types {type(mine)} and {type(theirs)}. The error was:\n"
-                    f"{type(error).__name__}: {error}"
-                ) from None
-        return True
+        try:
+            return bool(self.value == other.value)
+        except Exception as error:
+            raise ValueError(f"jit cannot tell whether two static arguments of type {type(self.value).__name__} are "
+                             f"equal: {error}") from error
+
+
+@dataclasses.dataclass(frozen=True)
+class ArgumentSignature:
+    """The cache key of a jit call (`jax_jit.ArgumentSignature`): everything but the values of the dynamic arguments."""
+
+    dynamic_arg_treedefs: tuple[Any, ...]
+    dynamic_arg_names: tuple[str, ...]
+    static_args: tuple[_StaticArgument, ...]
+    static_arg_names: tuple[str, ...]
 
 
 def parse_arguments(positional_args: Sequence[Any], keyword_args: Sequence[Any], kwnames: Sequence[str],
@@ -98,14 +97,14 @@ def parse_arguments(positional_args: Sequence[Any], keyword_args: Sequence[Any],
 
     for index, value in enumerate(positional_args):
         if any(index == (number if number >= 0 else number + count) for number in static_argnums):
-            static_args.append(value)
+            static_args.append(_StaticArgument(value))
         else:
             flatten(value)
     dynamic_names, static_names = [], []
     for name, value in sorted(zip(kwnames, keyword_args, strict=True), key=lambda item: item[0]):
         if name in static_argnames:
             static_names.append(name)
-            static_args.append(value)
+            static_args.append(_StaticArgument(value))
         else:
             dynamic_names.append(name)
             flatten(value)

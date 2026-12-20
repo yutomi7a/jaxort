@@ -151,7 +151,8 @@ jaxort.install()
 
 `jaxort.realjax` runs the real `jax` package (0.12.1 only) in Pyodide instead of jaxort's own stand-in. JAX's Python
 code does the tracing and the transformations, so everything JAX can trace works, with JAX's own results and error
-messages. What JAX lacks in the browser is jaxlib; `jaxort.realjax` replaces it with:
+messages (only the `ValueError` for static arguments that cannot be hashed or compared is worded differently).
+What JAX lacks in the browser is jaxlib; `jaxort.realjax` replaces it with:
 
 - `_jaxlib_wasm`, jaxlib's own host-side C++ modules (pytrees, config, caches, pretty printer, value
   canonicalization) compiled for Pyodide 314. Build it with the scripts in [`jaxlib_wasm/`](jaxlib_wasm/README.md).

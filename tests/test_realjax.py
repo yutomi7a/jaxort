@@ -41,11 +41,56 @@ def traced():
 
 
 @pytest.mark.parametrize("case", ["grad", "vmap_grad", "categorical", "split_uniform", "scan", "control_flow",
-                                  "jit_kwargs", "static_traced", "static_argnums", "static_argnames",
-                                  "static_unhashable", "x64", "python_scalars"])
+                                  "jit_kwargs", "static_argnums", "static_argnames",
+                                  "x64", "python_scalars"])
 def test_jaxpr_matches_jax(traced, case):
     expected, got = traced
     assert got[case] == expected[case]
+
+
+@pytest.mark.parametrize("case", ["static_traced", "static_unhashable"])
+def test_unhashable_static_argument_raises_like_jax(traced, case):
+    # The same exception type; the message is jaxort's own.
+    for results in traced:
+        assert results[case].startswith("ValueError: ")
+        assert "hashable" in results[case]
+
+
+class _Incomparable:
+    def __hash__(self):
+        return 0
+
+    def __eq__(self, other):
+        raise RuntimeError("no equality")
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    (1, 1), (1, 2), (1, 1.0), (1, True), (0.0, -0.0), (numpy.nan, numpy.nan), ("a", "a"), ((1, 2), (1, 2)),
+    ((1,), (1.0,)), (None, None), (numpy.float32(1), 1.0), (_Incomparable(), _Incomparable()),
+], ids=str)
+def test_static_arguments_compare_like_jaxlib(first, second):
+    from jaxlib import _jax
+
+    from jaxort.realjax import _jaxlib
+
+    def compare(parse_arguments, *, keyword):
+        def signature(value):
+            args, kwargs, names = ([2.0], [value], ("n",)) if keyword else ([2.0, value], [], ())
+            return parse_arguments(args, kwargs, names, () if keyword else (1,), ("n",) if keyword else (),
+                                   jax.tree_util.default_registry)[0]
+
+        left, right = signature(first), signature(second)
+        try:
+            equal = left == right
+        except ValueError:
+            return "ValueError"
+        if equal:
+            assert hash(left) == hash(right)
+        return equal
+
+    for keyword in (False, True):
+        assert compare(_jaxlib.parse_arguments, keyword=keyword) == compare(_jax.jax_jit.parse_arguments,
+                                                                            keyword=keyword)
 
 
 def test_install_after_jax_import_raises():
