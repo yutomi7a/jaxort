@@ -1,6 +1,6 @@
 """jaxort.realjax in the browser stack: Pyodide 314 + the WebAssembly jaxlib + onnxruntime-web, compared with JAX.
 
-Needs Node.js 22+, `npm install` in tests/web_realjax, and the path of a `_jaxlib_wasm` build (see jaxlib_wasm/) in
+Needs Node.js 22+, `pnpm install` in tests/web_realjax, and the path of a `_jaxlib_wasm` build (see jaxlib_wasm/) in
 the JAXLIB_WASM environment variable. Skipped otherwise. Pyodide installs JAX, jax2onnx and onnx from PyPI.
 """
 import json

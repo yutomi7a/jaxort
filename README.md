@@ -233,7 +233,7 @@ uv run --extra test pytest -q --ignore=tests/test_pyodide.py
   compares them with plain Python.
 - `tests/test_realjax.py` checks `jaxort.realjax` on CPython, with jaxlib's own compiled modules in place of the
   WebAssembly build. Its computation tests also need `uv pip install jax2onnx==0.20.0`.
-  `tests/test_realjax_pyodide.py` runs it in Pyodide 314: `(cd tests/web_realjax && npm install)` and set
+  `tests/test_realjax_pyodide.py` runs it in Pyodide 314: `(cd tests/web_realjax && pnpm install)` and set
   `JAXLIB_WASM` to the path of a `_jaxlib_wasm` build.
 - CI (GitHub Actions, Ubuntu) installs exactly `uv.lock` and runs both. To move to a newer JAX, run
   `uv lock --upgrade-package jax --upgrade-package jaxlib` and commit the lock.
