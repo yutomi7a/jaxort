@@ -214,7 +214,7 @@ class WebBackend(_SessionCache):
         # Arrays cross the Python / JavaScript boundary as raw bytes plus dtype and shape.
         js_feeds = []
         for name, array in feeds.items():
-            array = np.ascontiguousarray(array)
+            array = np.asarray(array, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
             js_feeds.append(to_js([name, _ORT_TYPE[array.dtype], list(array.shape), array.tobytes()]))
         outputs = self._sync(self.helpers.run(key.model_hash, to_js(js_feeds)))
         results = []

@@ -78,3 +78,26 @@ def test_retraced_model_reuses_session(backend):
         jaxort.vmap(lambda value: value * 3 + 0.25)(np.array([1.0, 2.0], np.float32))
         gc.collect()
     assert jaxort.STATS["sessions"] - sessions_before <= 1
+
+
+def test_web_backend_keeps_scalar_inputs_scalar(monkeypatch):
+    # The browser backend sends each input as bytes plus its shape. A 0-d input must keep the shape (): with
+    # np.ascontiguousarray it became (1,), and onnxruntime-web rejected models whose outputs follow the input's shape.
+    import types
+
+    sent = []
+
+    class Helpers:
+        @staticmethod
+        def run(model_hash, feeds):
+            sent.extend(feeds)
+            return []
+
+    monkeypatch.setitem(sys.modules, "pyodide", types.ModuleType("pyodide"))
+    monkeypatch.setitem(sys.modules, "pyodide.ffi", types.SimpleNamespace(to_js=lambda value: value))
+    backend = object.__new__(_runtime.WebBackend)
+    backend.helpers = Helpers()
+    backend._sync = lambda promise: promise
+    backend.run(_runtime._WebSession("model"), {"x": np.array(3, np.float32), "y": np.ones((2, 3), np.float32)[:, ::2]})
+    assert [(name, dims) for name, _, dims, _ in sent] == [("x", []), ("y", [2, 2])]
+    assert sent[1][3] == np.ones((2, 2), np.float32).tobytes()
