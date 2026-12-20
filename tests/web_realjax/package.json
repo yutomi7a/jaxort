@@ -1,0 +1,10 @@
+{
+  "name": "jaxort-realjax-pyodide-check",
+  "private": true,
+  "type": "module",
+  "description": "Run real JAX with jaxort.realjax and the wasm jaxlib on Pyodide 314 + onnxruntime-web (Node.js)",
+  "dependencies": {
+    "onnxruntime-web": "1.31.1",
+    "pyodide": "314.0.8"
+  }
+}
