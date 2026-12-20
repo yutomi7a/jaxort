@@ -446,7 +446,7 @@ void SetStderrThreshold(int severity) {
 
 }  // namespace
 
-void BuildUtilsWasm(nanobind::module_& m) {
+void BuildUtilsWasm(nanobind::module_& m) {  // [wasm build] was NB_MODULE(utils, m)
   nb::object module_name = m.attr("__name__");
   m.attr("safe_map") = nb::steal<nb::object>(
       PyCFunction_NewEx(&safe_map_def, /*self=*/nullptr, module_name.ptr()));

@@ -19,7 +19,7 @@ limitations under the License.
 #include "jaxlib/weakref_lru_cache.h"
 #include "jaxlib/strong_lru_cache.h"
 
-void BuildWeakrefLruCacheWasm(nanobind::module_& m) {
+void BuildWeakrefLruCacheWasm(nanobind::module_& m) {  // [wasm build] was NB_MODULE(weakref_lru_cache, m)
   jax::RegisterWeakrefLruCache(m);
   jax::RegisterStrongLruCache(m);
   jax::WeakKeyWeakValueCache::Register(m);
