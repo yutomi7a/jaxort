@@ -18,7 +18,7 @@ import contextlib
 import functools
 import math
 from collections.abc import Callable, Generator, Iterator, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -125,7 +125,8 @@ def _import_jax2onnx() -> Callable[..., Any]:
         from jax2onnx.plugins import _patching, plugin_system
 
         if not isinstance(_patching.apply_patches, functools.partial):
-            patched = functools.partial(_patches_without_missing_targets, _patching.apply_patches)
+            # Any: type checkers let only jax2onnx's own function be assigned to `apply_patches`.
+            patched = cast(Any, functools.partial(_patches_without_missing_targets, _patching.apply_patches))
             _patching.apply_patches = patched
             plugin_system.apply_patches = patched
         from jax2onnx import to_onnx
