@@ -10,16 +10,16 @@ A key is a uint32 array of shape (2,). `key(seed)` returns the same thing as `PR
 """
 from __future__ import annotations
 
-import builtins
+import functools
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import cast
 
 import numpy as np
 
 from . import _gamma_grad, _linalg
 from . import _trace as core
-from ._trace import F32, I32, U32, Array, ArrayLike, DTypeLike, Traced
+from ._trace import F32, I32, U32, Array, ArrayLike, DTypeLike, ShapeLike, Traced
 
 __all__ = [
     "PRNGKey",
@@ -55,17 +55,23 @@ __all__ = [
 U32Array = Traced | np.ndarray
 # A key: uint32 array of shape (2,).
 Key = Traced | np.ndarray
-ShapeLike = int | Sequence[int]
+# The two words of a key, kept apart. For many keys at once each word is an array with one element per key.
+KeyWords = tuple[U32Array, U32Array]
 
 
 # ---------------------------------------------------------------- threefry2x32
 
 
-def _u32(value: object) -> U32Array:
-    """Convert to uint32 (records a Cast for traced values)."""
+def _astype(value: object, dtype: np.dtype) -> Traced | np.ndarray:
+    """Convert to `dtype` like `ndarray.astype` (records a Cast for traced values)."""
     if isinstance(value, Traced):
-        return core._cast(value, U32)
-    return np.asarray(value).astype(np.uint32)
+        return core._cast(value, dtype)
+    return np.asarray(value).astype(dtype)
+
+
+def _u32(value: object) -> U32Array:
+    """Convert to uint32; negative integers wrap around."""
+    return _astype(value, U32)
 
 
 def _rotl(word: U32Array, distance: int) -> U32Array:
@@ -79,7 +85,7 @@ _ROT = ((13, 15, 26, 6), (17, 29, 16, 24))
 _KS_PARITY = 0x1BD11BDA
 
 
-def _threefry2x32(key0: U32Array, key1: U32Array, word0: U32Array, word1: U32Array) -> tuple[U32Array, U32Array]:
+def _threefry2x32(key0: U32Array, key1: U32Array, word0: U32Array, word1: U32Array) -> KeyWords:
     """Threefry-2x32 with 20 rounds, matching `jax._src.prng.threefry2x32`.
 
     All arguments are uint32 and only need to be broadcast-compatible. Wrap-around on overflow is
@@ -109,7 +115,7 @@ def _iota_2x32(shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
     return (counters >> np.uint64(32)).astype(np.uint32), (counters & np.uint64(0xFFFFFFFF)).astype(np.uint32)
 
 
-def _halves(key: Key) -> tuple[U32Array, U32Array]:
+def _halves(key: Key) -> KeyWords:
     """Split a key into its two uint32 words."""
     _check_key(key)
     return key[0], key[1]
@@ -121,6 +127,22 @@ def _check_key(key: Key) -> None:
     if tuple(shape) != (2,) or np.dtype(dtype) != np.uint32:
         raise TypeError(f"a jax.random key must be a uint32 array of shape (2,) (got shape {tuple(shape)}, dtype {dtype}). "
                         "Use jax.vmap for arrays of keys")
+
+
+def _hash_counters(words: KeyWords, shape: tuple[int, ...] = ()) -> KeyWords:
+    """threefry(key, counter) for the counters 0, 1, 2, ... laid out in `shape`."""
+    return _threefry2x32(*words, *_iota_2x32(shape))
+
+
+def _split_words(words: KeyWords, num: int) -> list[KeyWords]:
+    """`split(key, num)` on key words, as a list of children; splits every key when the words hold many keys."""
+    return [_threefry2x32(*words, _u32(0), _u32(child)) for child in range(num)]
+
+
+def _draw_bits(words: KeyWords, shape: tuple[int, ...] = ()) -> U32Array:
+    """32 random bits per element: XOR of the two threefry output words for each counter."""
+    bits0, bits1 = _hash_counters(words, shape)
+    return bits0 ^ bits1
 
 
 def _shape(shape: ShapeLike) -> tuple[int, ...]:
@@ -138,6 +160,15 @@ def _stack_last(first: U32Array, second: U32Array) -> U32Array:
 
 def _out(value: ArrayLike) -> Array:
     return value if isinstance(value, Traced) else core._as_constant(value)
+
+
+def _broadcast_out(value: ArrayLike, shape: tuple[int, ...]) -> Array:
+    """Broadcast to `shape`, recording nothing when the value already has that shape."""
+    return _out(value) if tuple(core.shape(value)) == shape else core.broadcast_to(value, shape)
+
+
+def _traced_or_numpy(value: ArrayLike) -> Traced | np.ndarray:
+    return value if isinstance(value, Traced) else np.asarray(value)
 
 
 # ---------------------------------------------------------------- keys
@@ -178,42 +209,30 @@ def wrap_key_data(data: ArrayLike, impl: str | None = None) -> Key:
 def split(key: Key, num: ShapeLike = 2) -> U32Array:
     """Split a key into `num` new keys (or an array of keys of shape `num`).
     Each new key is threefry(key, counter) for counters 0 .. num-1."""
-    key0, key1 = _halves(key)
-    counter_high, counter_low = _iota_2x32(_shape(num))
-    bits0, bits1 = _threefry2x32(key0, key1, counter_high, counter_low)
-    return _stack_last(bits0, bits1)
+    return _stack_last(*_hash_counters(_halves(key), _shape(num)))
 
 
 def fold_in(key: Key, data: int | Traced) -> Key:
     """Mix the integer `data` into the key: threefry(key, (0, data))."""
-    key0, key1 = _halves(key)
+    words = _halves(key)
     word = _u32(data)
     if (word.shape if isinstance(word, Traced) else np.shape(word)) != ():
         raise TypeError("fold_in data must be a scalar")
-    bits0, bits1 = _threefry2x32(key0, key1, _u32(0), word)
-    return _stack_last(bits0, bits1)
-
-
-def _bits32(key: Key, shape: tuple[int, ...]) -> U32Array:
-    """32 random bits per element: XOR of the two threefry output words for each counter."""
-    key0, key1 = _halves(key)
-    counter_high, counter_low = _iota_2x32(shape)
-    bits0, bits1 = _threefry2x32(key0, key1, counter_high, counter_low)
-    return bits0 ^ bits1
+    return _stack_last(*_threefry2x32(*words, _u32(0), word))
 
 
 def bits(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> U32Array:
     """Uniform random 32-bit unsigned integers (uint32)."""
     if dtype is not None and np.dtype(dtype) != np.uint32:
         raise NotImplementedError("bits only supports uint32")
-    return _out(_bits32(key, _shape(shape)))
+    return _out(_draw_bits(_halves(key), _shape(shape)))
 
 
 # ---------------------------------------------------------------- continuous distributions
 
 
-# Convert to float32 (records a Cast for traced values).
 def _f32(value: ArrayLike) -> Traced | np.ndarray:
+    """Convert to float32 (records a Cast for traced values)."""
     if isinstance(value, Traced):
         return core._cast(value, F32)
     return np.asarray(value, dtype=np.float32)
@@ -228,16 +247,14 @@ def uniform(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, min
     """Uniform on [minval, maxval). Like JAX, the top 23 random bits fill the float32 mantissa."""
     _check_float(dtype)
     out_shape = _shape(shape)
-    samples = _uniform_from_bits(_bits32(key, out_shape), _f32(minval), _f32(maxval))
-    return core.broadcast_to(samples, out_shape) if core.shape(samples) != out_shape else _out(samples)
+    samples = _uniform_from_bits(_draw_bits(_halves(key), out_shape), _f32(minval), _f32(maxval))
+    return _broadcast_out(samples, out_shape)
 
 
 def _uniform_from_bits(random_bits: U32Array, minval: Traced | np.ndarray | np.float32, maxval: Traced | np.ndarray | np.float32) -> Array:
     """Turn uint32 random bits into floats on [minval, maxval), the way JAX does."""
     # Keep the top 23 bits -> integer in [0, 2^23) -> float in [0, 1).
-    mantissa_bits = random_bits >> 9
-    floats = core._cast(mantissa_bits, F32) if isinstance(mantissa_bits, Traced) else np.asarray(mantissa_bits).astype(np.float32)
-    floats = floats * np.float32(2.0 ** -23)
+    floats = _astype(random_bits >> 9, F32) * np.float32(2.0 ** -23)
     # Scale into [minval, maxval); the maximum guards against rounding below minval.
     # An infinite or NaN width (e.g. minval=-3e38, maxval=3e38, or an infinite bound) gives NaN everywhere,
     # like JAX: XLA compiles (x - 1) * width + minval with x in [1, 2) as fma(x, width, -width) + minval,
@@ -312,15 +329,15 @@ def truncated_normal(key: Key, lower: ArrayLike, upper: ArrayLike, shape: ShapeL
         return _out(core.clip(samples, clip_lower, clip_upper))
 
 
-# Inverse CDF of a uniform sample.
 def exponential(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
+    """Inverse CDF of a uniform sample."""
     _check_float(dtype)
     uniform_samples = uniform(key, shape)
     return _out(-core.log1p(-uniform_samples))
 
 
-# -log(-log(u)) with u in [tiny, 1) so that the logs stay finite.
 def gumbel(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, mode: str | None = None) -> Array:
+    """-log(-log(u)) with u in [tiny, 1) so that the logs stay finite."""
     _check_float(dtype)
     if mode not in (None, "low"):
         raise NotImplementedError("gumbel only supports mode='low'")
@@ -329,22 +346,22 @@ def gumbel(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None, mode
     return _out(-core.log(-core.log(uniform_samples)))
 
 
-# Inverse CDF: sign(u) * log1p(-|u|) for u uniform on (-1, 1).
 def laplace(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
+    """Inverse CDF: sign(u) * log1p(-|u|) for u uniform on (-1, 1)."""
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, -1.0 + np.finfo(np.float32).epsneg, 1.0)
     return _out(core.sign(uniform_samples) * core.log1p(-core.abs(uniform_samples)))
 
 
-# Inverse CDF: logit of a uniform sample.
 def logistic(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
+    """Inverse CDF: logit of a uniform sample."""
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, np.finfo(np.float32).tiny, 1.0)
     return _out(core.log(uniform_samples) - core.log1p(-uniform_samples))
 
 
-# Inverse CDF: tan(pi * (u - 0.5)).
 def cauchy(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
+    """Inverse CDF: tan(pi * (u - 0.5))."""
     _check_float(dtype)
     uniform_samples = uniform(key, shape, None, np.finfo(np.float32).eps, 1.0)
     angle = np.float32(np.pi) * (uniform_samples - np.float32(0.5))
@@ -375,6 +392,9 @@ def multivariate_normal(key: Key, mean: ArrayLike, cov: ArrayLike, shape: ShapeL
     return _out(mean + core.squeeze(product, -1))
 
 
+# ---------------------------------------------------------------- rejection samplers (gamma family, poisson)
+
+
 def _check_sample_shape(name: str, shape: tuple[int, ...] | None, *parameter_shapes: tuple[int, ...]) -> tuple[int, ...]:
     """The sample shape: `shape`, which every parameter shape must broadcast to (the default is their broadcast)."""
     if shape is None:
@@ -395,25 +415,48 @@ def _check_exact(name: str, method: str) -> None:
         raise NotImplementedError(f"{name} only supports method='exact'")
 
 
-def _words_per_key(key0: U32Array, key1: U32Array, counter: int) -> tuple[U32Array, U32Array]:
-    """Child `counter` of every key (key0[i], key1[i]): what `split` gives for that index, for many keys at once."""
-    return _threefry2x32(key0, key1, _u32(0), _u32(counter))
+def _draw_uniform(words: KeyWords, shape: tuple[int, ...] = ()) -> Array:
+    """`uniform(key, shape)` on key words. With the default shape, one sample from every key."""
+    return _uniform_from_bits(_draw_bits(words, shape), np.float32(0.0), np.float32(1.0))
 
 
-def _uniform_per_key(key0: U32Array, key1: U32Array) -> Array:
-    """One uniform sample on [0, 1) from every key: the same bits as `uniform(key, ())`."""
-    bits0, bits1 = _threefry2x32(key0, key1, _u32(0), _u32(0))
-    return _uniform_from_bits(bits0 ^ bits1, np.float32(0.0), np.float32(1.0))
-
-
-def _normal_per_key(key0: U32Array, key1: U32Array) -> Array:
+def _draw_normal(words: KeyWords) -> Array:
     """One standard normal sample from every key: the same bits as `normal(key, ())`."""
-    bits0, bits1 = _threefry2x32(key0, key1, _u32(0), _u32(0))
     with np.errstate(all="ignore"):
-        return _normal_from_uniform(_uniform_from_bits(bits0 ^ bits1, _NORMAL_LOWER_BOUND, np.float32(1.0)))
+        return _normal_from_uniform(_uniform_from_bits(_draw_bits(words), _NORMAL_LOWER_BOUND, np.float32(1.0)))
 
 
-def _gamma_samples(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
+def _carries(*values: ArrayLike) -> list[Traced]:
+    """Initial carries of a Loop: concrete values become traced values with a batch axis."""
+    batch_ref = core._graph.current.batch_ref
+    assert batch_ref is not None, "loop recorded outside a trace"
+    return [core._to_traced(value, batch_ref) for value in values]
+
+
+# Draws one sample per element of a flat float32 vector of distribution parameters.
+FlatSampler = Callable[[Key, Array], Array]
+
+
+def _jit_outside_trace(sampler: FlatSampler) -> FlatSampler:
+    """Make a sampler that records Loops callable outside a trace as well, by jitting it there."""
+    jitted = core.jit(sampler)
+
+    @functools.wraps(sampler)
+    def dispatch(key: Key, parameter: Array) -> Array:
+        return (jitted if core._graph.current is None else sampler)(key, parameter)
+
+    return dispatch
+
+
+def _sample_elementwise(sampler: FlatSampler, key: Key, parameter: ArrayLike, shape: tuple[int, ...], dtype: np.dtype) -> Array:
+    """Broadcast `parameter` to `shape` and draw one sample for each element."""
+    broadcast = core.broadcast_to(_f32(parameter), shape)
+    if math.prod(shape) == 0:
+        return _out(core.zeros(shape, dtype=dtype))
+    return core.reshape(sampler(key, core.reshape(broadcast, (-1,))), shape)
+
+
+def _differentiable_gamma(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
     """`_gamma_sample_values`, differentiable once with respect to alpha (implicit reparameterization, as in JAX)."""
     if not isinstance(alpha, Traced):
         return _gamma_sample_values(key, alpha, log_space)
@@ -439,69 +482,20 @@ def _gamma_samples(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Arr
 
 
 def _gamma_sample_values(key: Key, alpha: Traced | np.ndarray, log_space: bool) -> Array:
-    """Marsaglia and Tsang rejection sampling of Gamma(alpha) (or its logarithm) for a flat vector of alphas.
+    """Sample Gamma(alpha) (or its logarithm) for a flat vector of alphas, following `jax._src.random._gamma_one`.
 
-    Follows `jax._src.random._gamma_one` step by step: element i gets the key `split(key, N)[i]`, an outer loop
-    redraws (x, v, u) until the sample is accepted, and an inner loop redraws x until v = 1 + c x > 0. JAX runs one
-    pair of while loops per element; here one ONNX Loop runs until every element is done, and an element that
-    is done keeps its state (see `_loop`), so each element consumes exactly the keys it would in JAX.
+    Element i gets the key `split(key, N)[i]`, so each element consumes exactly the keys it would in JAX.
     """
-    count = core.shape(alpha)[0]
-    graph = core._graph.current
-    assert graph is not None and graph.batch_ref is not None
-    batch_ref = graph.batch_ref
     one, zero = np.float32(1.0), np.float32(0.0)
-
-    def constant(value: float) -> Traced:
-        return core._to_traced(np.full((count,), value, np.float32), batch_ref)
-
-    def carried(value: ArrayLike) -> Traced:
-        return core._to_traced(value, batch_ref)
-
-    key0, key1 = _halves(key)
-    counter_high, counter_low = _iota_2x32((count,))
-    element_key0, element_key1 = _threefry2x32(key0, key1, counter_high, counter_low)
     # `key, subkey = split(key)`: the loops use the first child, the final boost uses the second.
-    loop_key0, loop_key1 = _words_per_key(element_key0, element_key1, 0)
-    boost_key0, boost_key1 = _words_per_key(element_key0, element_key1, 1)
+    loop_key, boost_key = _split_words(_hash_counters(_halves(key), tuple(core.shape(alpha))), 2)
 
     # For alpha < 1 sample Gamma(alpha + 1) and multiply by Uniform() ** (1 / alpha) afterwards.
     boost_mask = alpha >= one
     boosted_alpha = core.where(boost_mask, alpha, alpha + one)
     d = boosted_alpha - np.float32(1.0 / 3.0)
-    c = np.float32(1.0 / 3.0) / core.sqrt(d)
-
-    def rejected(state: Sequence[Traced]) -> Traced:
-        _, _, x_squared, v, u = state
-        # The squeeze test and the log test both fail.
-        return (u >= one - np.float32(0.0331) * (x_squared * x_squared)) & \
-               (core.log(u) >= x_squared * np.float32(0.5) + d * ((one - v) + core.log(v)))
-
-    def outer_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
-        key_word0, key_word1 = state[0], state[1]
-        # `key, x_key, u_key = split(key, 3)`
-        next0, next1 = _words_per_key(key_word0, key_word1, 0)
-        x_key0, x_key1 = _words_per_key(key_word0, key_word1, 1)
-        u_key0, u_key1 = _words_per_key(key_word0, key_word1, 2)
-
-        def inner_body(_iteration: Traced, inner: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
-            # `key, subkey = split(key); x = normal(subkey); v = 1 + x * c`
-            inner_next0, inner_next1 = _words_per_key(inner[0], inner[1], 0)
-            sub0, sub1 = _words_per_key(inner[0], inner[1], 1)
-            x = _normal_per_key(sub0, sub1)
-            return [inner_next0, inner_next1, x, one + x * c], []
-
-        inner_final, _ = core._loop(None, [carried(x_key0), carried(x_key1), constant(0.0), constant(-1.0)], inner_body,
-                                    while_cond=lambda inner: inner[3] <= zero)
-        x, v = inner_final[2], inner_final[3]
-        return [next0, next1, x * x, (v * v) * v, _uniform_per_key(u_key0, u_key1)], []
-
-    # The initial state makes `rejected` true, so the body runs at least once.
-    final, _ = core._loop(None, [carried(loop_key0), carried(loop_key1), constant(0.0), constant(1.0), constant(2.0)],
-                          outer_body, while_cond=rejected)
-    v = final[3]
-    boost_bits0, boost_bits1 = _threefry2x32(boost_key0, boost_key1, _u32(0), _u32(0))
-    boost_uniform = _uniform_from_bits(boost_bits0 ^ boost_bits1, zero, one)
+    v = _marsaglia_tsang(loop_key, d)
+    boost_uniform = _draw_uniform(boost_key)
     if log_space:
         log_samples = core.log1p(-boost_uniform)  # -exponential(subkey)
         # Only elements with alpha < 1 use the reciprocal, so masking it changes nothing. It keeps `Mul(x, Div(1, alpha))` out of
@@ -513,41 +507,69 @@ def _gamma_sample_values(key: Key, alpha: Traced | np.ndarray, log_space: bool) 
     return _out((d * v) * boost)
 
 
-@core.jit
-def _gamma_samples_eager(key: Key, alpha: Array) -> Array:
-    return _gamma_samples(key, alpha, False)
+def _marsaglia_tsang(words: KeyWords, d: Array) -> Traced:
+    """Marsaglia and Tsang rejection sampling: the accepted v of every element, where d * v ~ Gamma(d + 1/3).
+
+    An outer loop redraws (x, v, u) until the sample is accepted, and an inner loop redraws x until
+    v = 1 + c x > 0. JAX runs one pair of while loops per element; here one ONNX Loop runs until every element
+    is done, and an element that is done keeps its state (see `_loop`).
+    """
+    one, zero = np.float32(1.0), np.float32(0.0)
+    c = np.float32(1.0 / 3.0) / core.sqrt(d)
+
+    def filled(value: float) -> np.ndarray:
+        return np.full(core.shape(d), value, np.float32)
+
+    def rejected(state: Sequence[Traced]) -> Traced:
+        _, _, x_squared, v, u = state
+        # The squeeze test and the log test both fail.
+        return (u >= one - np.float32(0.0331) * (x_squared * x_squared)) & \
+               (core.log(u) >= x_squared * np.float32(0.5) + d * ((one - v) + core.log(v)))
+
+    def outer_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+        next_key, x_key, u_key = _split_words((state[0], state[1]), 3)
+
+        def inner_body(_iteration: Traced, inner: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+            inner_next_key, normal_key = _split_words((inner[0], inner[1]), 2)
+            x = _draw_normal(normal_key)
+            return [*inner_next_key, x, one + x * c], []
+
+        inner_final, _ = core._loop(None, _carries(*x_key, filled(0.0), filled(-1.0)), inner_body,
+                                    while_cond=lambda inner: inner[3] <= zero)
+        x, v = inner_final[2], inner_final[3]
+        return [*next_key, x * x, (v * v) * v, _draw_uniform(u_key)], []
+
+    # The initial state makes `rejected` true, so the body runs at least once.
+    final, _ = core._loop(None, _carries(*words, filled(0.0), filled(1.0), filled(2.0)), outer_body, while_cond=rejected)
+    return final[3]
 
 
-@core.jit
-def _loggamma_samples_eager(key: Key, alpha: Array) -> Array:
-    return _gamma_samples(key, alpha, True)
+@_jit_outside_trace
+def _gamma_samples(key: Key, alpha: Array) -> Array:
+    return _differentiable_gamma(key, alpha, log_space=False)
 
 
-def _gamma(key: Key, a: ArrayLike, shape: ShapeLike | None, dtype: DTypeLike | None, method: str, log_space: bool, name: str) -> Array:
+@_jit_outside_trace
+def _loggamma_samples(key: Key, alpha: Array) -> Array:
+    return _differentiable_gamma(key, alpha, log_space=True)
+
+
+def _gamma(name: str, sampler: FlatSampler, key: Key, a: ArrayLike, shape: ShapeLike | None, dtype: DTypeLike | None, method: str) -> Array:
     _check_float(dtype)
     _check_exact(name, method)
     _check_key(key)
-    a_shape = tuple(core.shape(a))
-    sample_shape = _check_sample_shape(name, None if shape is None else _shape(shape), a_shape)
-    alpha = core.broadcast_to(_f32(a), sample_shape)
-    if math.prod(sample_shape) == 0:
-        return _out(core.zeros(sample_shape, dtype=np.float32))
-    flat = core.reshape(alpha, (-1,))
-    if core._graph.current is None:
-        samples = (_loggamma_samples_eager if log_space else _gamma_samples_eager)(key, flat)
-    else:
-        samples = _gamma_samples(key, flat, log_space)
-    return _out(core.reshape(samples, sample_shape))
+    sample_shape = _check_sample_shape(name, None if shape is None else _shape(shape), tuple(core.shape(a)))
+    return _sample_elementwise(sampler, key, a, sample_shape, F32)
 
 
 def gamma(key: Key, a: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *, method: str = "exact") -> Array:
     """Sample Gamma(a, scale=1) like JAX: Marsaglia and Tsang rejection sampling with the same keys."""
-    return _gamma(key, a, shape, dtype, method, False, "gamma")
+    return _gamma("gamma", _gamma_samples, key, a, shape, dtype, method)
 
 
 def loggamma(key: Key, a: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *, method: str = "exact") -> Array:
     """Sample log(Gamma(a, scale=1)); accurate for samples near 0 (small `a`)."""
-    return _gamma(key, a, shape, dtype, method, True, "loggamma")
+    return _gamma("loggamma", _loggamma_samples, key, a, shape, dtype, method)
 
 
 def beta(key: Key, a: ArrayLike, b: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *,
@@ -578,14 +600,8 @@ def dirichlet(key: Key, alpha: ArrayLike, shape: ShapeLike | None = None, dtype:
     return _out(unnormalized / core.sum(unnormalized, axis=-1, keepdims=True))
 
 
-def _uniform_from_words(key0: U32Array, key1: U32Array, shape: tuple[int, ...]) -> Array:
-    """`uniform(key, shape)` for a key given as its two words (which may be traced scalars)."""
-    counter_high, counter_low = _iota_2x32(shape)
-    bits0, bits1 = _threefry2x32(key0, key1, counter_high, counter_low)
-    return _uniform_from_bits(bits0 ^ bits1, np.float32(0.0), np.float32(1.0))
-
-
-def _poisson_samples(key: Key, lam: Traced | np.ndarray) -> Array:
+@_jit_outside_trace
+def _poisson_samples(key: Key, lam: Array) -> Array:
     """Poisson counts (int32) for a flat vector of rates, following `jax._src.random._poisson_one_key`.
 
     JAX draws whole arrays from one key stream: Knuth's algorithm for lam < 10, and Hormann's transformed
@@ -594,66 +610,58 @@ def _poisson_samples(key: Key, lam: Traced | np.ndarray) -> Array:
     The loops here are the same two loops: the key words are scalars, the activity of a whole vector is one
     `any`, and `_loop` freezes a loop once that is false.
     """
-    count = core.shape(lam)[0]
-    graph = core._graph.current
-    assert graph is not None and graph.batch_ref is not None
-    batch_ref = graph.batch_ref
-    shape = (count,)
-
-    def carried(value: ArrayLike) -> Traced:
-        return core._to_traced(value, batch_ref)
-
-    key0, key1 = _halves(key)
+    words = _halves(key)
     use_knuth = ~core.isfinite(lam) | (lam < np.float32(10.0))
     knuth_rate = core.where(lam < np.float32(10.0), lam, np.float32(0.0))
     # The acceptance probability of the rejection sampler is at most 89%, so an unused element never stalls it.
     rejection_rate = core.where(use_knuth, np.float32(1e5), lam)
-
-    def knuth_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
-        next0, next1 = _words_per_key(state[0], state[1], 0)
-        sub0, sub1 = _words_per_key(state[0], state[1], 1)
-        counts = core.where(state[3] > -knuth_rate, state[2] + np.int32(1), state[2])
-        return [next0, next1, counts, state[3] + core.log(_uniform_from_words(sub0, sub1, shape))], []
-
-    knuth_state, _ = core._loop(
-        None, [carried(key0), carried(key1), carried(np.zeros(shape, np.int32)), carried(np.zeros(shape, np.float32))], knuth_body,
-        while_cond=lambda state: core.any(state[3] > -knuth_rate))
-    knuth_counts = knuth_state[2] - np.int32(1)
-
-    log_rate = core.log(rejection_rate)
-    b = np.float32(0.931) + np.float32(2.53) * core.sqrt(rejection_rate)
-    a = np.float32(-0.059) + np.float32(0.02483) * b
-    inverse_alpha = np.float32(1.1239) + np.float32(1.1328) / (b - np.float32(3.4))
-    v_r = np.float32(0.9277) - np.float32(3.6224) / (b - np.float32(2.0))
-
-    def rejection_body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
-        # `key, subkey_0, subkey_1 = split(key, 3)`
-        next0, next1 = _words_per_key(state[0], state[1], 0)
-        first0, first1 = _words_per_key(state[0], state[1], 1)
-        second0, second1 = _words_per_key(state[0], state[1], 2)
-        u = _uniform_from_words(first0, first1, shape) - np.float32(0.5)
-        v = _uniform_from_words(second0, second1, shape)
-        u_shifted = np.float32(0.5) - core.abs(u)
-        k = core.floor((np.float32(2.0) * a / u_shifted + b) * u + rejection_rate + np.float32(0.43))
-        s = core.log(v * inverse_alpha / (a / (u_shifted * u_shifted) + b))
-        t = -rejection_rate + k * log_rate - core._gammaln(k + np.float32(1.0))
-        accept_squeeze = (u_shifted >= np.float32(0.07)) & (v <= v_r)
-        reject = (k < np.float32(0.0)) | ((u_shifted < np.float32(0.013)) & (v > u_shifted))
-        accept = accept_squeeze | (~reject & (s <= t))
-        return [next0, next1, core.where(accept & ~state[3], k, state[2]), state[3] | accept], []
-
-    rejection_state, _ = core._loop(
-        None, [carried(key0), carried(key1), carried(np.full(shape, -1.0, np.float32)), carried(np.zeros(shape, np.bool_))],
-        rejection_body, while_cond=lambda state: core.any(~state[3]))
-    rejection_counts = core._cast(rejection_state[2], I32)
-
+    knuth_counts = _poisson_knuth(words, knuth_rate)
+    rejection_counts = _poisson_rejection(words, rejection_rate)
     counts = core.where(use_knuth, knuth_counts, rejection_counts)
     return _out(core.where(lam == np.float32(0.0), np.int32(0), counts))
 
 
-@core.jit
-def _poisson_samples_eager(key: Key, lam: Array) -> Array:
-    return _poisson_samples(key, lam)
+def _poisson_knuth(words: KeyWords, rate: Array) -> Array:
+    """Knuth's algorithm: count the uniform samples whose running product stays above exp(-rate)."""
+    shape = tuple(core.shape(rate))
+
+    def body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+        key0, key1, counts, log_product = state
+        next_key, uniform_key = _split_words((key0, key1), 2)
+        new_counts = core.where(log_product > -rate, counts + np.int32(1), counts)
+        return [*next_key, new_counts, log_product + core.log(_draw_uniform(uniform_key, shape))], []
+
+    final, _ = core._loop(None, _carries(*words, np.zeros(shape, np.int32), np.zeros(shape, np.float32)), body,
+                          while_cond=lambda state: core.any(state[3] > -rate))
+    return final[2] - np.int32(1)
+
+
+def _poisson_rejection(words: KeyWords, rate: Array) -> Traced:
+    """Hormann's transformed rejection (PTRS), for rates >= 10. The constants are those of the paper, as in JAX."""
+    shape = tuple(core.shape(rate))
+    log_rate = core.log(rate)
+    b = np.float32(0.931) + np.float32(2.53) * core.sqrt(rate)
+    a = np.float32(-0.059) + np.float32(0.02483) * b
+    inverse_alpha = np.float32(1.1239) + np.float32(1.1328) / (b - np.float32(3.4))
+    v_r = np.float32(0.9277) - np.float32(3.6224) / (b - np.float32(2.0))
+
+    def body(_iteration: Traced, state: list[Traced]) -> tuple[list[ArrayLike], list[ArrayLike]]:
+        key0, key1, counts, accepted = state
+        next_key, u_key, v_key = _split_words((key0, key1), 3)
+        u = _draw_uniform(u_key, shape) - np.float32(0.5)
+        v = _draw_uniform(v_key, shape)
+        u_shifted = np.float32(0.5) - core.abs(u)
+        k = core.floor((np.float32(2.0) * a / u_shifted + b) * u + rate + np.float32(0.43))
+        s = core.log(v * inverse_alpha / (a / (u_shifted * u_shifted) + b))
+        t = -rate + k * log_rate - core._gammaln(k + np.float32(1.0))
+        accept_squeeze = (u_shifted >= np.float32(0.07)) & (v <= v_r)
+        reject = (k < np.float32(0.0)) | ((u_shifted < np.float32(0.013)) & (v > u_shifted))
+        accept = accept_squeeze | (~reject & (s <= t))
+        return [*next_key, core.where(accept & ~accepted, k, counts), accepted | accept], []
+
+    final, _ = core._loop(None, _carries(*words, np.full(shape, -1.0, np.float32), np.zeros(shape, np.bool_)), body,
+                          while_cond=lambda state: core.any(~state[3]))
+    return core._cast(final[2], I32)
 
 
 def poisson(key: Key, lam: ArrayLike, shape: ShapeLike | None = None, dtype: DTypeLike | None = None, *,
@@ -672,26 +680,20 @@ def poisson(key: Key, lam: ArrayLike, shape: ShapeLike | None = None, dtype: DTy
         broadcastable = False
     if not broadcastable:
         raise ValueError(f"lam shape must be broadcastable to shape argument; got lam.shape {lam_shape}, shape {sample_shape}")
-    rate = core.broadcast_to(_f32(lam), sample_shape)
-    if math.prod(sample_shape) == 0:
-        return _out(core.zeros(sample_shape, dtype=out_dtype))
-    flat = core.reshape(rate, (-1,))
-    counts = _poisson_samples(key, flat) if core._graph.current is not None else _poisson_samples_eager(key, flat)
-    counts = core.reshape(counts, sample_shape)
-    return _out(core._cast(counts, out_dtype) if isinstance(counts, Traced) else np.asarray(counts).astype(out_dtype))
+    return _out(_astype(_sample_elementwise(_poisson_samples, key, lam, sample_shape, I32), out_dtype))
 
 
 # ---------------------------------------------------------------- discrete distributions
 
 
-# True with probability p.
 def bernoulli(key: Key, p: ArrayLike = 0.5, shape: ShapeLike | None = None) -> Array:
+    """True with probability p."""
     shape = _shape(shape) if shape is not None else tuple(core.shape(p))
     return _out(uniform(key, shape) < _f32(p))
 
 
-# +1 or -1 with equal probability.
 def rademacher(key: Key, shape: ShapeLike = (), dtype: DTypeLike | None = None) -> Array:
+    """+1 or -1 with equal probability."""
     coin_flips = core.array(bernoulli(key, 0.5, shape), dtype=np.int32)
     signs = 2 * coin_flips - 1
     return _out(signs.astype(dtype) if dtype is not None else signs)
@@ -716,6 +718,13 @@ def categorical(key: Key, logits: ArrayLike, axis: int = -1, shape: ShapeLike | 
     return _out(core.argmax(noise + core.broadcast_to(_f32(logits), noise_shape), axis=category_axis))
 
 
+def _int32_bound(value: ArrayLike) -> Traced | np.ndarray:
+    """A bound of `randint` as int32; concrete values are clipped to the int32 range."""
+    if isinstance(value, Traced):
+        return core._cast(value, I32)
+    return np.asarray(np.clip(value, -2**31, 2**31 - 1), np.int32)
+
+
 def randint(key: Key, shape: ShapeLike, minval: ArrayLike, maxval: ArrayLike, dtype: DTypeLike | None = None) -> Array:
     """Integers in [minval, maxval) (as in JAX, takes the remainder of 64 random bits)."""
     if dtype is not None and np.dtype(dtype).kind not in "iu":
@@ -723,11 +732,9 @@ def randint(key: Key, shape: ShapeLike, minval: ArrayLike, maxval: ArrayLike, dt
     # JAX combines two 32-bit draws, as if reducing a 64-bit number modulo the span:
     # (high * 2^32 + low) % span, with every step kept inside uint32.
     shape = _shape(shape)
-    subkeys = split(key)
-    key_high, key_low = subkeys[0], subkeys[1]
-    high_bits, low_bits = _bits32(key_high, shape), _bits32(key_low, shape)
-    minval = core.array(minval, dtype=np.int32) if isinstance(minval, Traced) else np.asarray(np.clip(minval, -2**31, 2**31 - 1), np.int32)
-    maxval = core.array(maxval, dtype=np.int32) if isinstance(maxval, Traced) else np.asarray(np.clip(maxval, -2**31, 2**31 - 1), np.int32)
+    key_high, key_low = split(key)
+    high_bits, low_bits = _draw_bits(_halves(key_high), shape), _draw_bits(_halves(key_low), shape)
+    minval, maxval = _int32_bound(minval), _int32_bound(maxval)
     # multiplier ends up as 2^32 mod span. An empty range (maxval <= minval) returns minval.
     with np.errstate(over="ignore"):
         span = _u32(maxval - minval)
@@ -736,71 +743,71 @@ def randint(key: Key, shape: ShapeLike, minval: ArrayLike, maxval: ArrayLike, dt
         multiplier = np.uint32(2 ** 16) % span
         multiplier = _u32(multiplier * multiplier) % span
         offset = _u32((high_bits % span) * multiplier + (low_bits % span)) % span
-        if isinstance(offset, Traced):
-            signed_offset = core._cast(offset, I32)
-        else:
-            signed_offset = np.asarray(offset).astype(np.int32)
-        samples = minval + signed_offset
-    samples = core.broadcast_to(samples, shape) if tuple(core.shape(samples)) != shape else samples
-    return _out(samples)
+        samples = minval + _astype(offset, I32)
+    return _broadcast_out(samples, shape)
 
 
 def choice(key: Key, a: ArrayLike, shape: ShapeLike = (), replace: bool = True, p: ArrayLike | None = None, axis: int = 0) -> Array:
-    """Choose from a (range(a) if a is an int). replace=False is supported only without weights (p=None)."""
+    """Choose from a (range(a) if a is an int), with or without replacement and optionally with weights p."""
     shape = _shape(shape)
-    population = a if isinstance(a, Traced) else np.asarray(a)
-    population_ndim = core.ndim(population)
-    if population_ndim == 0:
+    population = _traced_or_numpy(a)
+    is_range = core.ndim(population) == 0
+    if is_range:
         population_size = int(cast(np.ndarray, population))  # a concrete int: the population is range(a)
     else:
         population_size = core.shape(population)[axis]
-    if not replace:
-        if axis % builtins.max(population_ndim, 1) != 0:
+        if axis % core.ndim(population) != 0:
             raise NotImplementedError("choice only supports axis=0")
-        draws = int(np.prod(shape))
-        if draws > population_size:
-            raise ValueError(f"Cannot take a larger sample (size {draws}) than population (size {population_size}) "
-                             "when 'replace=False'")
+    if replace:
         if p is None:
-            # Like JAX: the first `draws` entries of a permutation.
-            picked = permutation(key, population_size if population_ndim == 0 else population)[:draws]
+            indices = randint(key, shape, 0, population_size)
         else:
-            weights = _f32(p)
-            if core.shape(weights) != (population_size,):
-                raise ValueError(f"p must have shape ({population_size},), got {core.shape(weights)}")
-            if not isinstance(weights, Traced):
-                weight_values = np.asarray(weights)
-                if np.any(weight_values < 0) or not np.isfinite(weight_values).all() or weight_values.sum() <= 0:
-                    raise ValueError("p must contain finite nonnegative values with a positive sum")
-                if np.count_nonzero(weight_values) < draws:
-                    raise ValueError("Cannot take a sample larger than the number of nonzero probabilities when 'replace=False'")
-            scores = core.where(weights > 0, core.log(core.where(weights > 0, weights, np.float32(1.0))), np.float32(-np.inf))
-            scores = scores + gumbel(key, (population_size,))
-            if isinstance(scores, Traced):
-                graph = core._graph.current
-                values, indices = graph.fresh(), graph.fresh()
-                graph.nodes.append(("TopK", [scores.name, graph.const([draws], core.I64)], [values, indices],
-                                    {"axis": -1, "largest": 1, "sorted": 1}))
-                picked = core._cast(Traced(indices, (draws,), core.I64), core.I32)
-            else:
-                picked = np.argsort(-np.asarray(scores), kind="stable")[:draws].astype(np.int32)
-        return core.reshape(picked, shape + tuple(core.shape(population)[1:]))
-    # Without weights draw uniform indices; with weights use inverse-CDF sampling.
+            indices = _weighted_indices(key, _f32(p), shape)
+        return _out(indices) if is_range else _out(population)[indices]
+    draws = math.prod(shape)
+    if draws > population_size:
+        raise ValueError(f"Cannot take a larger sample (size {draws}) than population (size {population_size}) "
+                         "when 'replace=False'")
     if p is None:
-        indices = randint(key, shape, 0, population_size)
+        # Like JAX: the first `draws` entries of a permutation.
+        picked = permutation(key, population_size if is_range else population)[:draws]
     else:
-        cumulative_p = core.cumsum(_f32(p))
-        thresholds = cumulative_p[-1] * (np.float32(1) - uniform(key, shape))
-        # searchsorted(cumulative_p, thresholds) (side='left'): number of entries in cumulative_p smaller than each threshold
-        indices = core.sum(core.expand_dims(cumulative_p, 0) < core.expand_dims(core.reshape(thresholds, (-1,)), 1), axis=1)
-        indices = core.reshape(core.array(indices, dtype=np.int32), shape)
-    if population_ndim == 0:
-        return _out(indices)
-    if axis % population_ndim != 0:
-        raise NotImplementedError("choice only supports axis=0")
-    if isinstance(population, Traced):
-        return population[indices]
-    return core._as_constant(population)[indices]
+        picked = _weighted_indices_without_replacement(key, _f32(p), population_size, draws)
+    return core.reshape(picked, shape + tuple(core.shape(population)[1:]))
+
+
+def _weighted_indices(key: Key, weights: Traced | np.ndarray, shape: tuple[int, ...]) -> Array:
+    """Indices drawn with probability proportional to `weights`, with replacement (inverse-CDF sampling)."""
+    cumulative = core.cumsum(weights)
+    thresholds = cumulative[-1] * (np.float32(1) - uniform(key, shape))
+    # searchsorted(cumulative, thresholds) (side='left'): number of entries in cumulative smaller than each threshold
+    indices = core.sum(core.expand_dims(cumulative, 0) < core.expand_dims(core.reshape(thresholds, (-1,)), 1), axis=1)
+    return core.reshape(core.array(indices, dtype=np.int32), shape)
+
+
+def _weighted_indices_without_replacement(key: Key, weights: Traced | np.ndarray, size: int, draws: int) -> ArrayLike:
+    """`draws` distinct indices: those with the largest log(weight) + Gumbel noise, as in JAX."""
+    if core.shape(weights) != (size,):
+        raise ValueError(f"p must have shape ({size},), got {core.shape(weights)}")
+    if not isinstance(weights, Traced):
+        if np.any(weights < 0) or not np.isfinite(weights).all() or weights.sum() <= 0:
+            raise ValueError("p must contain finite nonnegative values with a positive sum")
+        if np.count_nonzero(weights) < draws:
+            raise ValueError("Cannot take a sample larger than the number of nonzero probabilities when 'replace=False'")
+    log_weights = core.where(weights > 0, core.log(core.where(weights > 0, weights, np.float32(1.0))), np.float32(-np.inf))
+    scores = log_weights + gumbel(key, (size,))
+    if isinstance(scores, Traced):
+        return _top_k_indices(scores, draws, largest=True)
+    return np.argsort(-np.asarray(scores), kind="stable")[:draws].astype(np.int32)
+
+
+def _top_k_indices(values: Traced, k: int, largest: bool) -> Traced:
+    """int32 indices of the k largest (or smallest) values along the last axis, best first; ties keep their order."""
+    graph = core._graph.current
+    top_values, indices = graph.fresh(), graph.fresh()
+    graph.nodes.append(("TopK", [values.name, graph.const([k], core.I64)], [top_values, indices],
+                        {"axis": -1, "largest": int(largest), "sorted": 1}))
+    return core._cast(Traced(indices, values.shape[:-1] + (k,), core.I64), I32)
 
 
 def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
@@ -812,13 +819,10 @@ def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
         return np.argsort(np.asarray(sort_keys), axis=-1, kind="stable").astype(np.int32)
     graph = core._graph.current
     size = sort_keys.shape[-1]
-    wide = graph.op("Cast", [sort_keys.name], to=7)  # int64
+    wide = core._cast(sort_keys, core.I64)
     positions = graph.const(np.arange(size, dtype=np.int64))
-    composite = graph.op("Add", [graph.op("Mul", [wide, graph.const(np.int64(size))]), positions])
-    values, indices = graph.fresh(), graph.fresh()
-    graph.nodes.append(("TopK", [composite, graph.const([size], core.I64)], [values, indices],
-                        {"axis": -1, "largest": 0, "sorted": 1}))
-    return core._cast(Traced(indices, sort_keys.shape, core.I64), core.I32)
+    composite = graph.op("Add", [graph.op("Mul", [wide.name, graph.const(np.int64(size))]), positions])
+    return _top_k_indices(Traced(composite, sort_keys.shape, core.I64), size, largest=False)
 
 
 def _shuffle(key: Key, x: ArrayLike, axis: int) -> Array:
@@ -836,11 +840,17 @@ def _shuffle(key: Key, x: ArrayLike, axis: int) -> Array:
     order: ArrayLike = np.ascontiguousarray(np.broadcast_to(
         np.arange(shape[axis], dtype=np.int32), tuple(np.delete(shape, axis)) + (shape[axis],)))
     for _ in range(num_rounds):
-        keys = split(key)
-        key, subkey = keys[0], keys[1]
-        sort_keys = core.moveaxis(_bits32(subkey, shape), axis, -1)
+        key, subkey = split(key)
+        sort_keys = core.moveaxis(_draw_bits(_halves(subkey), shape), axis, -1)
         order = core.take_along_axis(order, _stable_argsort_u32(sort_keys), axis=-1)
-    return core.take_along_axis(x if isinstance(x, Traced) else np.asarray(x), core.moveaxis(order, -1, axis), axis=axis)
+    return core.take_along_axis(_traced_or_numpy(x), core.moveaxis(order, -1, axis), axis=axis)
+
+
+def _normalize_axis(axis: int, ndim: int) -> int:
+    """`axis` counted from the front."""
+    if not -ndim <= axis < ndim:
+        raise ValueError(f"axis {axis} is out of bounds for an array of dimension {ndim}")
+    return axis % ndim
 
 
 def permutation(key: Key, x: ArrayLike, axis: int = 0, independent: bool = False) -> Array:
@@ -852,13 +862,11 @@ def permutation(key: Key, x: ArrayLike, axis: int = 0, independent: bool = False
         # A scalar x is a concrete size.
         return _out(_shuffle(key, np.arange(int(cast(int, x)), dtype=np.int32), 0))
     ndim = core.ndim(x)
-    if not -ndim <= axis < ndim:
-        raise ValueError(f"axis {axis} is out of bounds for an array of dimension {ndim}")
-    axis %= ndim
+    axis = _normalize_axis(axis, ndim)
     if independent or ndim == 1:
         return _shuffle(key, x, axis)
     indices = _shuffle(key, np.arange(core.shape(x)[axis], dtype=np.int32), 0)
-    return core.take(x if isinstance(x, Traced) else np.asarray(x), indices, axis=axis)
+    return core.take(_traced_or_numpy(x), indices, axis=axis)
 
 
 def shuffle(key: Key, x: ArrayLike, axis: int = 0) -> Array:
@@ -869,7 +877,5 @@ def shuffle(key: Key, x: ArrayLike, axis: int = 0) -> Array:
     ndim = core.ndim(x)
     if ndim == 0:
         raise ValueError("random.shuffle requires an array with at least one dimension")
-    if not -ndim <= axis < ndim:
-        raise ValueError(f"axis {axis} is out of bounds for an array of dimension {ndim}")
-    return _shuffle(key, x, axis % ndim)
+    return _shuffle(key, x, _normalize_axis(axis, ndim))
 
