@@ -16,6 +16,9 @@ GAMMA_SHAPES = np.array([0.05, 0.3, 0.7, 1.0, 3.0, 25.0, 1e4], np.float32)
 DIRICHLET_ALPHA = np.array([[1.0, 2.0, 3.0], [0.5, 0.5, 4.0]], np.float32)
 POISSON_RATES = np.array([0.0, 0.5, 3.0, 9.5, 10.0, 25.0, 100.0], np.float32)
 WEIGHTS = np.array([0.0, 0.1, 0.3, 0.6, 0.05], np.float32)
+# Values that differ from their positions, so that returning indices instead of values shows.
+POPULATION = np.array([10.0, -0.0, 30.0, np.inf, 50.0], np.float32)
+POPULATION_ROWS = np.arange(100, 110, dtype=np.int32).reshape(5, 2)
 COVARIANCE = np.array([[2.0, 0.5], [0.5, 1.0]], np.float32)
 MEAN = np.array([1.0, -1.0], np.float32)
 
@@ -76,7 +79,8 @@ CASES = {
     "poisson_broadcast": (lambda random_impl, key: random_impl.poisson(key, POISSON_RATES, (30, 7)), True),
     "poisson_scalar": (lambda random_impl, key: random_impl.poisson(key, 12.5), True),
     "choice_no_replace_p": (lambda random_impl, key: random_impl.choice(key, 5, (3,), replace=False, p=WEIGHTS), True),
-    "choice_no_replace_p_array": (lambda random_impl, key: random_impl.choice(key, np.arange(5, dtype=np.float32), (4,), replace=False, p=WEIGHTS), True),
+    "choice_no_replace_p_array": (lambda random_impl, key: random_impl.choice(key, POPULATION, (4,), replace=False, p=WEIGHTS), True),
+    "choice_no_replace_p_rows": (lambda random_impl, key: random_impl.choice(key, POPULATION_ROWS, (2, 2), replace=False, p=WEIGHTS), True),
     "split_then_normal": (lambda random_impl, key: random_impl.normal(random_impl.split(key)[1], (10,)), False),
 }
 
@@ -106,6 +110,19 @@ def test_vmap_over_keys():
     keys = real_random.split(real_random.PRNGKey(3), 4)
     got = jaxort.vmap(lambda key: jaxort_random.normal(key, (3,)))(np.asarray(keys))
     assert_tree_close(got, jax.vmap(lambda key: real_random.normal(key, (3,)))(keys), tol=2e-5)
+
+
+# A traced population and traced weights; the gradient goes to the chosen elements.
+@pytest.mark.parametrize("population", [np.array([1.5, -2.0, 3.0, 4.0, 0.5], np.float32), np.arange(10, dtype=np.float32).reshape(5, 2) + 20])
+def test_weighted_choice_without_replacement_from_traced_population(population):
+    def draw(impl):
+        return lambda values, weights: impl.choice(impl.PRNGKey(7), values, (3,), replace=False, p=weights)
+
+    def loss(impl):
+        return lambda values, weights: (draw(impl)(values, weights) ** 2).sum()
+
+    assert_tree_close(jaxort.jit(draw(jaxort_random))(population, WEIGHTS), jax.jit(draw(real_random))(population, WEIGHTS), exact=True)
+    assert_tree_close(jaxort.grad(loss(jaxort_random))(population, WEIGHTS), jax.grad(loss(real_random))(population, WEIGHTS), exact=True)
 
 
 # Parameters outside the domain: JAX gives 0 for a = 0, and NaN for a < 0 or NaN.

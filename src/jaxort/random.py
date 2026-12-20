@@ -772,7 +772,8 @@ def choice(key: Key, a: ArrayLike, shape: ShapeLike = (), replace: bool = True, 
         # Like JAX: the first `draws` entries of a permutation.
         picked = permutation(key, population_size if is_range else population)[:draws]
     else:
-        picked = _weighted_indices_without_replacement(key, _f32(p), population_size, draws)
+        indices = _weighted_indices_without_replacement(key, _f32(p), population_size, draws)
+        picked = indices if is_range else _out(population)[indices]
     return core.reshape(picked, shape + tuple(core.shape(population)[1:]))
 
 
