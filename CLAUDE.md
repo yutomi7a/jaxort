@@ -25,9 +25,6 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs)
-- `realjax/` (experimental) real JAX without jaxlib: `_stub.py` (import hook, placeholders for jaxlib names),
-  `_jaxlib.py` (replacements: `_jaxlib_wasm` modules + Python stand-ins for jit/pjit, Array, Traceback),
-  `_execute.py` (jaxpr -> jax2onnx -> jaxort's backend, `OrtArray`). C++ sources of `_jaxlib_wasm` in `jaxlib_wasm/`
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
 - Public stand-ins: `numpy` (and `numpy.linalg`), `lax`, `random`, `nn`, `scipy.linalg`, `scipy.special`,
   `scipy.stats` (norm, binom, bernoulli, poisson, gamma, beta, expon, uniform, t, dirichlet, multivariate_normal), `tree`, `tree_util`, `typing`

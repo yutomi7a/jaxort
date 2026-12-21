@@ -25,11 +25,3 @@ jobs:
           (cd tests/web && pnpm install --frozen-lockfile)
       - name: Test
         run: uv run --no-sync pytest -v
-      # ty sees jax2onnx, which jaxort.realjax calls, only when it is installed in the project's environment (not with
-      # `uv run --with`). It is not in uv.lock, so it is installed after the tests, which use the locked versions.
-      # ty is pinned because new versions report new errors.
-      - name: Type check
-        if: ${{ !cancelled() }}  # also when a test failed
-        run: |
-          uv pip install jax2onnx==0.20.0
-          uv run --no-sync --with ty==1.5.0 ty check

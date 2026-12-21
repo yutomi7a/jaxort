@@ -147,34 +147,6 @@ jaxort.install()
 - memo reads the model source, so define models in a file or a marimo / Jupyter cell (strings passed to `exec` do not
   work).
 
-## Experimental: real JAX in the browser (`jaxort.realjax`)
-
-`jaxort.realjax` runs the real `jax` package (0.12.1 only) in Pyodide instead of jaxort's own stand-in. JAX's Python
-code does the tracing and the transformations, so everything JAX can trace works, with JAX's own results and error
-messages (only the `ValueError` for static arguments that cannot be hashed or compared is worded differently).
-What JAX lacks in the browser is jaxlib; `jaxort.realjax` replaces it with:
-
-- `_jaxlib_wasm`, jaxlib's own host-side C++ modules (pytrees, config, caches, pretty printer, value
-  canonicalization) compiled for Pyodide 314. Build it with the scripts in [`jaxlib_wasm/`](jaxlib_wasm/README.md).
-- Python stand-ins for the rest of what JAX needs while tracing (`realjax/_jaxlib.py`); everything that needs XLA
-  is a placeholder.
-
-Computations are exported to ONNX with [jax2onnx](https://github.com/enpasos/jax2onnx) and run on jaxort's backend,
-onnxruntime-web 1.31.1 in the browser (opset 26, for JAX's threefry random bits).
-
-```python
-import micropip, sys
-await micropip.install("jaxort-0.5.0-py3-none-any.whl")
-await micropip.install(["jax==0.12.1", "opt_einsum", "jax2onnx==0.20.0", "onnx==1.23.2", "onnx_ir==1.2.0"], deps=False)
-sys.path.insert(0, "/path/to/folder/with/_jaxlib_wasm")   # _jaxlib_wasm.cpython-314-wasm32-emscripten.so
-import jaxort.realjax
-jax = jaxort.realjax.install()   # from now on `import jax` is the real JAX
-```
-
-Costs compared with jaxort's own stand-in: about 18 MB more to download (JAX, jax2onnx, onnx) and about 7 seconds
-to start (mostly importing jax2onnx). `tests/test_realjax.py` and `tests/test_realjax_pyodide.py` compare traced
-jaxprs and computed values with JAX on jaxlib.
-
 ## Exporting the ONNX model and inspecting the runtime
 
 `export_onnx(*args)` on a jitted function returns the bytes of the model recorded for that argument signature. The
@@ -232,12 +204,8 @@ uv run --extra test pytest -q --ignore=tests/test_pyodide.py
   with float64 NumPy. They also check the ONNX writer, an end-to-end memo model, and session and thread cleanup.
 - `tests/test_pyodide.py` runs the checks in `tests/web/` in Pyodide on onnxruntime-web (Node.js 22 or newer) and
   compares them with plain Python.
-- `tests/test_realjax.py` checks `jaxort.realjax` on CPython, with jaxlib's own compiled modules in place of the
-  WebAssembly build. Its computation tests also need `uv pip install jax2onnx==0.20.0`.
-  `tests/test_realjax_pyodide.py` runs it in Pyodide 314: `(cd tests/web_realjax && pnpm install)` and set
-  `JAXLIB_WASM` to the path of a `_jaxlib_wasm` build.
-- CI (GitHub Actions, Ubuntu) installs exactly `uv.lock` and runs both, and then `ty check` with jax2onnx installed.
-  To move to a newer JAX, run `uv lock --upgrade-package jax --upgrade-package jaxlib` and commit the lock.
+- CI (GitHub Actions, Ubuntu) installs exactly `uv.lock` and runs both. To move to a newer JAX, run
+  `uv lock --upgrade-package jax --upgrade-package jaxlib` and commit the lock.
 
 ## References
 
@@ -250,7 +218,4 @@ uv run --extra test pytest -q --ignore=tests/test_pyodide.py
 
 ## License
 
-MIT, except for [`jaxlib_wasm/`](jaxlib_wasm/README.md): it contains sources of JAX and XLA, some of them modified, under
-the [Apache License 2.0](jaxlib_wasm/LICENSE). The wheel and the source distribution of jaxort do not include them.
-
-jaxort and `_jaxlib_wasm` are unofficial: they are not affiliated with or endorsed by Google or the JAX authors.
+MIT.
