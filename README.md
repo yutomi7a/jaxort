@@ -41,8 +41,8 @@ pip install ".[local]"          # plain Python: jaxort + onnxruntime
 uv build --wheel                # dist/jaxort-0.5.0-py3-none-any.whl, for Pyodide / marimo
 ```
 
-The only hard dependency is NumPy. In plain Python the `local` extra adds onnxruntime. In the browser, onnxruntime-web
-is loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
+The only hard dependency is NumPy (2.0 or newer). In plain Python the `local` extra adds onnxruntime. In the browser,
+onnxruntime-web is loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
 
 ## How it works
 

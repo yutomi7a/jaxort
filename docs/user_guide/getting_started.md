@@ -2,7 +2,7 @@
 
 ## Install
 
-Python 3.12 or newer. From a checkout of the repository:
+Python 3.12 or newer and NumPy 2.0 or newer. From a checkout of the repository:
 
 ```sh
 pip install ".[local]"     # jaxort + onnxruntime

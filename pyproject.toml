@@ -5,7 +5,7 @@ description = "A stand-in for JAX that records JAX code as ONNX and runs it on o
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["numpy"]
+dependencies = ["numpy>=2"]
 
 [project.optional-dependencies]
 # For plain Python (the browser uses onnxruntime-web instead)
