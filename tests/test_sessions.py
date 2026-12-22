@@ -80,6 +80,42 @@ def test_retraced_model_reuses_session(backend):
     assert jaxort.STATS["sessions"] - sessions_before <= 1
 
 
+# A jitted function keeps one session per shape it was traced for. Each session used to keep onnxruntime's CPU memory
+# arena, the buffers of its largest run: calling one function on 100 shapes of (rows, 4096) float32 (80 MB of inputs
+# in all) grew the process by 206 MB, 2.6 times the inputs. Calls with ever new shapes, as in JAX's own test suite,
+# filled the memory that way. Without the arena the growth is 36 MB. The measurement runs in a new process: after
+# other tests, freed memory that the allocator keeps would count as growth too.
+_MEASURE_GROWTH = """
+import gc
+import numpy as np
+import jaxort
+
+def resident_bytes():
+    with open("/proc/self/status") as status:
+        return int(next(line for line in status if line.startswith("VmRSS")).split()[1]) * 1024
+
+function = jaxort.jit(lambda value: jaxort.numpy.sin(value * 2.0))
+function(np.ones((1, 4096), np.float32))
+gc.collect()
+resident_before, input_bytes = resident_bytes(), 0
+for rows in range(2, 102):
+    value = np.full((rows, 4096), 0.25, np.float32)
+    np.testing.assert_allclose(function(value), np.sin(value * 2.0), rtol=1e-6)
+    input_bytes += value.nbytes
+gc.collect()
+print((resident_bytes() - resident_before) / input_bytes)
+"""
+
+
+def test_live_sessions_do_not_keep_their_buffers():
+    if not sys.platform.startswith("linux"):
+        pytest.skip("reads the resident set size from /proc")
+    process = subprocess.run([sys.executable, "-c", _MEASURE_GROWTH], capture_output=True, text=True, check=False)
+    assert process.returncode == 0, process.stderr[-2000:]
+    growth_per_input_byte = float(process.stdout.split()[-1])
+    assert growth_per_input_byte < 1.0
+
+
 def test_web_backend_keeps_scalar_inputs_scalar(monkeypatch):
     # The browser backend sends each input as bytes plus its shape. A 0-d input must keep the shape (): with
     # np.ascontiguousarray it became (1,), and onnxruntime-web rejected models whose outputs follow the input's shape.

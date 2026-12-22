@@ -158,6 +158,10 @@ class PythonBackend(_SessionCache):
     def _create(self, model_hash: str, data: bytes) -> Any:
         options = self.ort.SessionOptions()
         options.log_severity_level = 3
+        # With its CPU memory arena, a session keeps the buffers of its largest run (about twice its output) for as
+        # long as it lives, and a jitted function keeps one session per shape it was traced for. Without the arena,
+        # buffers are freed after each run; run times stay within a few percent.
+        options.enable_cpu_mem_arena = False
         return self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
 
     def run(self, key: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
