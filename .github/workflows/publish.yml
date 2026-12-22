@@ -1,0 +1,76 @@
+name: publish
+
+# Publishes the sdist and the wheel to PyPI when a GitHub release is published, and to TestPyPI when started by hand
+# (Actions > publish > Run workflow). Uses PyPI's trusted publishing: GitHub proves the workflow's identity with an
+# OpenID Connect token, so no API token is stored anywhere. See docs/developer_guide/contributing.md#releases for the
+# one-time setup on pypi.org and test.pypi.org.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The full test suite on the exact commit being published.
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # A release publishes the version its tag names: tag v0.6.0 needs 0.6.0 in pyproject.toml and in
+      # jaxort.__version__. PyPI never accepts a file name twice, so a mistake here cannot be fixed by re-uploading.
+      - if: github.event_name == 'release'
+        name: Check the version against the tag
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          module_version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/jaxort/__init__.py)
+          echo "tag $GITHUB_REF_NAME, pyproject.toml $version, jaxort.__version__ $module_version"
+          test "$GITHUB_REF_NAME" = "v$version" && test "$module_version" = "$version"
+      # Built from this clean checkout: the sdist holds only the paths pyproject.toml names.
+      - run: uv build
+      # Fails if PyPI could not render the README or the metadata is malformed.
+      - run: uvx twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/jaxort
+    permissions:
+      id-token: write  # for trusted publishing; no other job gets it
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    if: github.event_name == 'release'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/jaxort
+    permissions:
+      id-token: write  # for trusted publishing; no other job gets it
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

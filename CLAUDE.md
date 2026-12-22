@@ -94,6 +94,8 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   A release is a separate "Bump the version to X.Y.Z" commit (minor for new features, patch for fixes) that changes
   `pyproject.toml`, `src/jaxort/__init__.py`, `uv.lock` and the wheel file names in `README.md` and
   `docs/user_guide/browser.md`; `grep -rn <old version>` finds any other place.
+  Publishing is the user's step: a GitHub release `vX.Y.Z` runs `.github/workflows/publish.yml` (see
+  `docs/developer_guide/contributing.md#releases`).
 - Do not push. Stop after committing and report the diff summary and test results.
 - Never force-push or rewrite published history.
 

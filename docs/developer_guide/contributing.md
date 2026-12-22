@@ -46,3 +46,21 @@ uv run --group docs zensical serve
   before one that cannot run in the test.
 - `docs/reference/coverage.md` is generated. After adding a function, run
   `uv run --extra test python scripts/gen_coverage.py`; the test fails while the page is out of date.
+
+## Releases
+
+A release is a commit "Bump the version to X.Y.Z" that sets the version in `pyproject.toml`, `src/jaxort/__init__.py`
+and `uv.lock`. Publishing a GitHub release with the tag `vX.Y.Z` on that commit runs `.github/workflows/publish.yml`,
+which runs the full test suite on the commit, checks that the tag matches both versions, builds the sdist and the
+wheel, checks them with `twine check`, and uploads them to PyPI. Starting the workflow by hand (Actions > publish >
+Run workflow) uploads to TestPyPI instead; do that first, since PyPI never accepts the same file name twice, even
+after a release is deleted.
+
+The upload uses PyPI's trusted publishing, so no API token is stored. Set it up once:
+
+1. On GitHub, under Settings > Environments, create the environments `pypi` and `testpypi`. Requiring a reviewer for
+   `pypi` makes every upload wait for an approval.
+2. On [pypi.org](https://pypi.org/manage/account/publishing/) and
+   [test.pypi.org](https://test.pypi.org/manage/account/publishing/), add a pending trusted publisher for the project
+   `jaxort`: owner `yutomi7a`, repository `jaxort`, workflow `publish.yml`, environment `pypi` (on TestPyPI,
+   `testpypi`). The first upload creates the project.
