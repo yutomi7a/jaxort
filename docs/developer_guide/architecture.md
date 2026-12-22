@@ -1,6 +1,6 @@
 # Architecture
 
-jaxort is about 8,000 lines of Python with NumPy as its only hard dependency.
+jaxort is about 8,000 lines of Python. It needs only NumPy, plus onnxruntime outside the browser.
 
 ## Pipeline
 

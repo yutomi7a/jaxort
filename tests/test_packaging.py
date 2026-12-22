@@ -28,3 +28,15 @@ def test_project_page_metadata():
     assert package_metadata.get_all("Classifier")
     for field in ("Author-email", "Maintainer-email"):
         assert package_metadata.get(field) is None
+
+
+# `pip install jaxort` must be able to compute: onnxruntime comes with it in plain Python. Pyodide has no onnxruntime
+# wheel (it uses onnxruntime-web), so micropip must skip it there, or installing jaxort in the browser would fail.
+def test_onnxruntime_outside_the_browser_only():
+    requirements = [Requirement(text) for text in metadata.requires("jaxort") or []]
+    onnxruntime = [requirement for requirement in requirements if requirement.name == "onnxruntime"
+                   and (requirement.marker is None or requirement.marker.evaluate({"extra": ""}))]
+    assert len(onnxruntime) == 1
+    marker = onnxruntime[0].marker
+    assert marker is not None and not marker.evaluate({"sys_platform": "emscripten", "extra": ""})
+    assert marker.evaluate({"sys_platform": "linux", "extra": ""})

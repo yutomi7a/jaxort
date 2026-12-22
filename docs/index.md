@@ -22,7 +22,7 @@ gradient = jax.grad(rms)(jnp.array([3.0, 4.0]))
 - **JAX's API**: `jit`, `grad`, `vmap`, `lax` control flow, `random`, `nn`, `scipy` and pytrees, under the same names.
 - **No source changes for libraries**: `jaxort.install()` makes `import jax` load jaxort.
 - **Same random numbers**: the threefry generator is reproduced bit for bit.
-- **Small**: the only hard dependency is NumPy.
+- **Small**: it needs only NumPy, plus onnxruntime outside the browser.
 - **Inspectable**: most jitted functions can be exported as an ONNX model.
 
 jaxort is a **subset** of JAX. Read [Differences from JAX](user_guide/differences_from_jax.md) before moving existing code

@@ -7,7 +7,9 @@ license = "MIT"
 # A name only: no e-mail address is published.
 authors = [{ name = "yutomi7a" }]
 requires-python = ">=3.12"
-dependencies = ["numpy>=2"]
+# onnxruntime runs the models in plain Python. Pyodide (sys_platform "emscripten") has no onnxruntime wheel and uses
+# onnxruntime-web from JavaScript instead, so micropip skips it there.
+dependencies = ["numpy>=2", "onnxruntime; sys_platform != 'emscripten'"]
 keywords = ["jax", "onnx", "onnxruntime", "pyodide", "webassembly", "autodiff", "memo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -25,8 +27,8 @@ Source = "https://github.com/yutomi7a/jaxort"
 Issues = "https://github.com/yutomi7a/jaxort/issues"
 
 [project.optional-dependencies]
-# For plain Python (the browser uses onnxruntime-web instead)
-local = ["onnxruntime"]
+# Kept so that `pip install jaxort[local]` still works: onnxruntime is now a dependency outside the browser.
+local = ["onnxruntime; sys_platform != 'emscripten'"]
 test = ["onnxruntime", "onnx", "pytest", "scipy", "memo-lang==1.3.3", "jax"]  # jax is only used to compare results
 
 [build-system]
