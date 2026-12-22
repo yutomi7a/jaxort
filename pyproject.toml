@@ -19,6 +19,13 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/jaxort"]
 
+# hatch builds the sdist from the working tree and skips only what .gitignore lists, so an uncommitted file would be
+# published. Name what it contains instead: the package, its tests, what the tests read (the manuals, the site
+# navigation and the coverage-page generator, checked by tests/test_docs.py), and uv.lock, so that the tests compare
+# against the JAX release the coverage page was generated for.
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/docs", "/scripts", "/mkdocs.yml", "/README.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
