@@ -19,22 +19,17 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/jaxort"]
 
-[tool.hatch.build.targets.sdist]
-# Sources of JAX and XLA under the Apache License 2.0, while `license` above says MIT. They are built from the repository.
-exclude = ["/jaxlib_wasm"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ty.analysis]
 # Optional / platform-specific imports: onnxruntime and scipy are extras, pyodide exists only in the browser.
-# test_scripts/ and demo_scripts/ also use tools that are not project dependencies. jaxort.realjax loads `_jaxlib_wasm`
-# (a WebAssembly build), and its tests take jaxlib's compiled modules (no type stubs) and tests/web/rsa_model.py.
-allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**", "marimo.**", "altair.**", "_jaxlib_wasm", "jaxlib.**", "rsa_model"]
+# test_scripts/ and demo_scripts/ also use tools that are not project dependencies.
+allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**", "marimo.**", "altair.**"]
 
 [tool.ty.src]
 # Written in the memo DSL, whose annotations and names are not valid Python typing.
-exclude = ["tests/web/rsa_model.py", "jaxlib_wasm/"]
+exclude = ["tests/web/rsa_model.py"]
 
 [[tool.ty.overrides]]
 include = ["src/jaxort/_trace/*.py"]
