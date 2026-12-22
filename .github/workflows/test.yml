@@ -8,20 +8,32 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      # Report every Python version, not only the first that fails.
+      fail-fast: false
+      matrix:
+        # Every version that requires-python (>=3.12) admits and that has wheels of the locked dependencies.
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - uses: pnpm/action-setup@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+      # The browser tests run Pyodide's own Python, so they run once, with the newest version.
+      - if: matrix.python-version == '3.14'
+        uses: pnpm/action-setup@v4
         with:
           package_json_file: tests/web/package.json
-      - uses: actions/setup-node@v4
+      - if: matrix.python-version == '3.14'
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
       # Install the exact versions in uv.lock (--locked fails if it is out of date with pyproject.toml), so
       # that the tests compare against the same JAX as locally, not whatever version is newest.
       - name: Install
-        run: |
-          uv sync --locked --extra test
-          (cd tests/web && pnpm install --frozen-lockfile)
+        run: uv sync --locked --extra test
+      - if: matrix.python-version == '3.14'
+        name: Install the browser test dependencies
+        run: (cd tests/web && pnpm install --frozen-lockfile)
       - name: Test
-        run: uv run --no-sync pytest -v
+        run: uv run --no-sync pytest -v ${{ matrix.python-version != '3.14' && '--ignore=tests/test_pyodide.py' || '' }}
