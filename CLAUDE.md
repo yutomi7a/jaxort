@@ -124,6 +124,8 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   `uv run --extra test pytest -q tests/test_pyodide.py`. For one-off checks:
   `uv build --wheel -o /tmp/whl . && node tests/web/run_pyodide.mjs /tmp/whl/jaxort-*.whl SCRIPT.py`
   (Node.js 22 needs `--experimental-wasm-jspi` before the script; Node.js 26 rejects it).
+- Every file a script downloads is checked against a SHA-256 written in the script before it is used
+  (`tests/web/fetch_verified.mjs`); files that uv or pnpm install are checked against their lock files.
 - New tests compare against real JAX (values, gradients, and second derivatives where relevant), or against
   float64 NumPy for accuracy. Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
   division a divisor of 0 and INT_MIN / -1 (onnxruntime raises on the first and traps with SIGFPE on the second,

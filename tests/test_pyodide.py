@@ -2,11 +2,14 @@
 
 Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise.
 """
+import hashlib
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 import numpy
 import pytest
@@ -30,6 +33,45 @@ def _jspi_flags():
     flag = "--experimental-wasm-jspi"
     accepted = subprocess.run(["node", flag, "-e", ""], capture_output=True, check=False).returncode == 0
     return [flag] if accepted else []
+
+
+# The runner used to install memo-lang with micropip, which takes whatever PyPI serves for "memo-lang==1.3.3" with no
+# hash written anywhere. It now downloads one wheel and checks its SHA-256; the two must be the ones uv.lock records.
+def test_runner_pins_memo_lang_as_uv_lock():
+    runner = (WEB / "run_pyodide.mjs").read_text()
+    block = re.search(r"const MEMO_LANG_WHEEL = \{(.*?)\};", runner, re.DOTALL)
+    assert block is not None
+    url = re.search(r'url: "([^"]+)"', block.group(1))
+    sha256 = re.search(r'sha256: "([0-9a-f]{64})"', block.group(1))
+    assert url is not None and sha256 is not None
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    (memo,) = [package for package in lock["package"] if package["name"] == "memo-lang"]
+    assert {"url": url.group(1), "hash": f"sha256:{sha256.group(1)}"} in [
+        {"url": wheel["url"], "hash": wheel["hash"]} for wheel in memo["wheels"]
+    ]
+
+
+FETCH_CHECK = """
+import {{ fetchVerified }} from {module};
+const url = "data:application/octet-stream;base64," + Buffer.from("jaxort").toString("base64");
+const bytes = await fetchVerified(url, {good});
+console.log(Buffer.from(bytes).toString());
+try {{ await fetchVerified(url, {bad}); console.log("accepted"); }} catch (error) {{ console.log(error.message); }}
+"""
+
+
+def test_fetch_verified_rejects_a_changed_file():
+    good = hashlib.sha256(b"jaxort").hexdigest()
+    bad = hashlib.sha256(b"jaxort, changed").hexdigest()
+    module = json.dumps((WEB / "fetch_verified.mjs").as_uri())
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", FETCH_CHECK.format(module=module, good=json.dumps(good), bad=json.dumps(bad))],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    lines = result.stdout.splitlines()
+    assert lines[0] == "jaxort"
+    assert lines[1].startswith("SHA-256 mismatch") and f"expected {bad}, got {good}" in lines[1]
 
 
 # Build the wheel once for all scripts.

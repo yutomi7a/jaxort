@@ -5,6 +5,13 @@ import { loadPyodide } from "pyodide";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { fetchVerified } from "./fetch_verified.mjs";
+
+// memo-lang's wheel, as uv.lock records it (tests/test_pyodide.py checks that the two agree).
+const MEMO_LANG_WHEEL = {
+  url: "https://files.pythonhosted.org/packages/5f/e0/3ee89b4e67dbfed0bbe8847049902634fb451c8e6cde04431426ca41eadc/memo_lang-1.3.3-py3-none-any.whl",
+  sha256: "7048f4a7cfb7b1926ec4760598528cf7211d3abfc2798ef617f94195d0c167f9",
+};
 
 // Command-line arguments: the wheel to install and the Python script to run.
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,12 +27,15 @@ for (const fileName of fs.readdirSync(path.dirname(script))) {
   if (fileName.endsWith(".py")) pyodide.FS.writeFile("/tmp/" + fileName, fs.readFileSync(path.join(path.dirname(script), fileName)));
 }
 const moduleName = path.basename(script, ".py");
+// Download memo-lang here rather than with micropip, which would take whatever PyPI serves.
+const memoName = path.basename(new URL(MEMO_LANG_WHEEL.url).pathname);
+pyodide.FS.writeFile("/tmp/" + memoName, await fetchVerified(MEMO_LANG_WHEEL.url, MEMO_LANG_WHEEL.sha256));
 // Load onnxruntime-web from node_modules instead of the CDN.
 pyodide.globals.set("ORT_URL", "file://" + path.join(here, "node_modules/onnxruntime-web/dist") + "/");
 await pyodide.runPythonAsync(`
 import micropip
 await micropip.install("emfs:/tmp/${name}")
-await micropip.install("memo-lang==1.3.3", deps=False)  # memo-lang declares a dependency on jax, hence deps=False
+await micropip.install("emfs:/tmp/${memoName}", deps=False)  # memo-lang declares a dependency on jax, hence deps=False
 import jaxort
 await jaxort.init_web(ORT_URL)
 jaxort.install()
