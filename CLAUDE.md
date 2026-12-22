@@ -99,12 +99,34 @@ or call `jaxort.install()` so that third-party libraries doing `import jax` load
 - Never force-push or rewrite published history.
 
 ## Testing changes
+- The development machine has 16 GB of memory. Run only tests that can be expected to fit in it, and estimate
+  before starting. Run one test command at a time (not several in the background), give pytest-xdist few workers
+  (`-n 4` at most), and if a run would not fit, say so instead of starting it. The full suite runs in one process
+  and takes about 4.5 minutes; it passes under an 8 GB cap.
+- Run anything heavy under a memory cap, so that it is killed instead of freezing the desktop:
+  `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 <command>`. The machine has 13 GiB of usable RAM,
+  60 GB of swap on disk and no OOM daemon, so running out of RAM means thrashing, not a quick kill: on 2026-12-22,
+  JAX's own tests run through jaxodide on jaxort's backend, with 8 workers, grew to 11 GB of RAM and 57 GB of swap
+  and froze it until a forced restart.
+- Why such runs grow: every traced shape is a new model and an onnxruntime session. A jitted function keeps one
+  session per shape for as long as it lives (`RECENT_SESSIONS` does not bound those), and each session has its own
+  thread pool (5 threads, about 40 MB of address space here). Until ef77e5f9 each also kept its CPU memory arena
+  (2.6 times its inputs); without it about 4 MB per live session remains, not explained yet. onnxruntime-web keeps
+  no buffers per session, but its WebAssembly memory grows to about 3 times the largest run and never shrinks
+  (a 93 MB input: 290 MB in onnxruntime-web and 410 MB in Pyodide).
+- Before a long run, time one short run and estimate the whole. Output under `/tmp` is lost on a restart.
+- Measure memory (RSS) in a fresh process, as `test_sessions.py` does: after other tests, memory the allocator keeps
+  counts as growth. Compare speeds by alternating the variants, at least 5 runs each, and report the median and
+  the range.
 - Full suite: `uv run --extra test pytest -q --ignore=tests/test_pyodide.py`.
-- Browser stack (Pyodide + onnxruntime-web, Node.js 22): after `(cd tests/web && pnpm install)`,
+- Browser stack (Pyodide + onnxruntime-web, Node.js 22 or newer): after `(cd tests/web && pnpm install)`,
   `uv run --extra test pytest -q tests/test_pyodide.py`. For one-off checks:
-  `uv build --wheel -o /tmp/whl . && node --experimental-wasm-jspi tests/web/run_pyodide.mjs /tmp/whl/jaxort-*.whl SCRIPT.py`.
+  `uv build --wheel -o /tmp/whl . && node tests/web/run_pyodide.mjs /tmp/whl/jaxort-*.whl SCRIPT.py`
+  (Node.js 22 needs `--experimental-wasm-jspi` before the script; Node.js 26 rejects it).
 - New tests compare against real JAX (values, gradients, and second derivatives where relevant), or against
-  float64 NumPy for accuracy. Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan.
+  float64 NumPy for accuracy. Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
+  division a divisor of 0 and INT_MIN / -1 (onnxruntime raises on the first and traps with SIGFPE on the second,
+  killing the process). A comparison with a tolerance hides differences such as XLA's flushing of subnormals.
 - Check that each new test fails on the code before the fix.
 
 ## Numerical conventions
