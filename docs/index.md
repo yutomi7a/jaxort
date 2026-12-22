@@ -55,3 +55,8 @@ The right-hand column is the JAX page that teaches the underlying idea.
 
 - [Architecture](developer_guide/architecture.md)
 - [Contributing](developer_guide/contributing.md)
+
+---
+
+jaxort is an independent project. It is not affiliated with or endorsed by Google, the JAX authors, or the ONNX
+and ONNX Runtime projects: it implements JAX's public API so that code written for JAX can run on it.

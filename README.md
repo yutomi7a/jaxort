@@ -222,3 +222,6 @@ uv run --extra test pytest -q --ignore=tests/test_pyodide.py
 ## License
 
 MIT.
+
+jaxort is an independent project. It is not affiliated with or endorsed by Google, the JAX authors, or the ONNX
+and ONNX Runtime projects: it implements JAX's public API so that code written for JAX can run on it.
