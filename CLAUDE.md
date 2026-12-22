@@ -109,9 +109,9 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   60 GB of swap on disk and no OOM daemon, so running out of RAM means thrashing, not a quick kill: on 2026-12-22,
   JAX's own tests run through jaxodide on jaxort's backend, with 8 workers, grew to 11 GB of RAM and 57 GB of swap
   and froze it until a forced restart.
-- Why such runs grow: every traced shape is a new model and an onnxruntime session. A jitted function keeps one
-  session per shape for as long as it lives (`RECENT_SESSIONS` does not bound those), and each session has its own
-  thread pool (5 threads, about 40 MB of address space here). Until ef77e5f9 each also kept its CPU memory arena
+- Why such runs grow: every traced shape is a new model and an onnxruntime session, and each session has its own
+  thread pool (5 threads, about 40 MB of address space here). Until the session cache was bounded (`MAX_SESSIONS`,
+  64 live sessions over all models), a jitted function kept one session per shape for as long as it lived. Until ef77e5f9 each also kept its CPU memory arena
   (2.6 times its inputs); without it about 4 MB per live session remains, not explained yet. onnxruntime-web keeps
   no buffers per session, but its WebAssembly memory grows to about 3 times the largest run and never shrinks
   (a 93 MB input: 290 MB in onnxruntime-web and 410 MB in Pyodide).

@@ -105,41 +105,63 @@ class Backend(Protocol):
     def run(self, key: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]: ...
 
 
-class _SessionCache:
-    """Model loading shared by the backends: one session per model, released when no longer used.
+class _Model:
+    """What a _SessionCache backend's `load` returns: the model's hash and bytes, not its session. The session lives in
+    the backend's cache, which may evict it; the next run then loads the model again from these bytes."""
 
-    Every session holds memory, and on onnxruntime also an intra-op thread pool (about 3 threads on an 8-core
-    Mac): keeping every session alive ran into the OS thread limit (4096 per process on macOS) after ~1360
-    models, and onnxruntime-web kept every model in its WebAssembly memory. The key returned by load is a
-    handle that keeps its session alive, held by whoever uses it (the jit cache entry). `sessions` (model
-    hash -> handle, weak) lets identical models share a live session, and `recent` keeps the last
-    RECENT_SESSIONS loaded strongly, so code that re-traces the same model on every call (eager vmap, loops
-    outside jit) reuses the session instead of creating a new one each time.
+    __slots__ = ("data", "model_hash")
+
+    def __init__(self, model_hash: str, data: bytes) -> None:
+        self.model_hash, self.data = model_hash, data
+
+
+class _SessionCache:
+    """Model loading shared by the backends: at most MAX_SESSIONS live sessions, the least recently used evicted.
+
+    Every session holds memory, and on onnxruntime also an intra-op thread pool (5 threads on a 4-core Linux machine,
+    about 3 on an 8-core Mac); onnxruntime-web keeps its model in WebAssembly memory. Callers hold only a `_Model`, so
+    sessions are bounded however many models stay in use: a jitted function keeps one model per shape it was traced
+    for, and calling one on 200 shapes used to keep 200 sessions and 1000 threads alive (which also made creating
+    another session 20 times slower). Re-creating an evicted session costs about 0.5 ms for a small model. Identical
+    model bytes share one session, so code that traces the same model again on every call (eager vmap, loops outside
+    jit) reuses it.
     """
 
-    RECENT_SESSIONS = 256
+    MAX_SESSIONS = 64
 
     def __init__(self) -> None:
-        self.sessions: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
-        self.recent: collections.OrderedDict[str, Any] = collections.OrderedDict()
+        # model hash -> live session handle, least recently used first
+        self.sessions: collections.OrderedDict[str, Any] = collections.OrderedDict()
 
     def _create(self, model_hash: str, data: bytes) -> Any:
         """Load the model and return a handle that keeps its session alive (implemented by each backend)."""
         raise NotImplementedError
 
-    # Create the session only if no live session has these bytes.
-    def load(self, data: bytes) -> Any:
-        model_hash = _key(data)
-        handle = self.sessions.get(model_hash)
+    def _run(self, handle: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
+        """Run a live session (implemented by each backend)."""
+        raise NotImplementedError
+
+    def _session(self, model: _Model) -> Any:
+        """The model's live session, created (and the least recently used one evicted) if it has none."""
+        handle = self.sessions.get(model.model_hash)
         if handle is None:
-            handle = self._create(model_hash, data)
-            self.sessions[model_hash] = handle
+            handle = self._create(model.model_hash, model.data)
             STATS["sessions"] += 1
-        self.recent[model_hash] = handle
-        self.recent.move_to_end(model_hash)
-        while len(self.recent) > self.RECENT_SESSIONS:
-            self.recent.popitem(last=False)
+            self.sessions[model.model_hash] = handle
+            while len(self.sessions) > max(self.MAX_SESSIONS, 1):
+                self.sessions.popitem(last=False)  # dropping the handle releases the session
+        else:
+            self.sessions.move_to_end(model.model_hash)
         return handle
+
+    # The session is created now, so that an invalid model fails when it is traced, not at its first run.
+    def load(self, data: bytes) -> _Model:
+        model = _Model(_key(data), data)
+        self._session(model)
+        return model
+
+    def run(self, key: _Model, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
+        return self._run(self._session(key), feeds)
 
 
 class PythonBackend(_SessionCache):
@@ -164,8 +186,8 @@ class PythonBackend(_SessionCache):
         options.enable_cpu_mem_arena = False
         return self.ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
 
-    def run(self, key: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
-        return key.run(None, feeds)
+    def _run(self, handle: Any, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
+        return handle.run(None, feeds)
 
 
 class _WebSession:
@@ -212,7 +234,7 @@ class WebBackend(_SessionCache):
         weakref.finalize(handle, self.helpers.release, model_hash)
         return handle
 
-    def run(self, key: _WebSession, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
+    def _run(self, handle: _WebSession, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
         from pyodide.ffi import to_js
 
         # Arrays cross the Python / JavaScript boundary as raw bytes plus dtype and shape.
@@ -220,7 +242,7 @@ class WebBackend(_SessionCache):
         for name, array in feeds.items():
             array = np.asarray(array, order="C")  # ascontiguousarray would turn a 0-d array into a 1-d one
             js_feeds.append(to_js([name, _ORT_TYPE[array.dtype], list(array.shape), array.tobytes()]))
-        outputs = self._sync(self.helpers.run(key.model_hash, to_js(js_feeds)))
+        outputs = self._sync(self.helpers.run(handle.model_hash, to_js(js_feeds)))
         results = []
         # .copy() because frombuffer gives a read-only view.
         for item in outputs:

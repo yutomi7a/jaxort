@@ -38,8 +38,11 @@ on real JAX into ONNX models to deploy. jaxort records ONNX in order to *execute
 
 ## Sessions
 
-Identical model bytes share one onnxruntime session. A session lives as long as a jitted function uses it, and the 256
-most recently loaded ones are also kept, so code that traces the same model again and again reuses them.
+Identical model bytes share one onnxruntime session, so code that traces the same model again and again reuses it.
+At most 64 sessions stay live; the least recently used is released, and a model whose session was released loads it
+again when it next runs (about 0.5 ms for a small model). Each session costs memory, and on onnxruntime a thread pool
+(5 threads on a 4-core Linux machine), so the bound covers every model in use, including one jitted function called
+on many shapes. Set `jaxort.get_backend().MAX_SESSIONS` to change it.
 
 Keep jitted functions and call them again, instead of calling `jax.jit` inside a loop: a new wrapper traces again.
 

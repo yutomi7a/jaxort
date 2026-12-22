@@ -78,7 +78,8 @@ def test_runner_flushes_large_output(wheel, tmp_path):
 
 
 # onnxruntime-web used to keep every session (and its model in WebAssembly memory) for the life of the page:
-# 1500 dropped models left 1501 sessions. Sessions no longer used are now released, as on onnxruntime.
+# 1500 dropped models left 1501 sessions. At most MAX_SESSIONS now stay live, as on onnxruntime, also for one function
+# traced for many shapes; an evicted model is loaded again when it runs.
 SESSIONS_SCRIPT = """
 import gc, json
 import numpy as np
@@ -86,7 +87,7 @@ import jaxort
 from js import globalThis
 
 backend = jaxort.get_backend()
-backend.RECENT_SESSIONS = 8
+backend.MAX_SESSIONS = 8
 def js_sessions():
     return len(globalThis.Object.keys(globalThis.__jaxort.sessions))
 
@@ -102,7 +103,13 @@ shared = jaxort.STATS["sessions"] - before
 for _ in range(5):
     results.append(jaxort.vmap(lambda value: value * 3 + 0.25)(np.array([1.0, 2.0], np.float32)).tolist())
     gc.collect()
-print(json.dumps({"live": live, "shared": shared, "vmap": jaxort.STATS["sessions"] - before - shared, "results": results}))
+vmap = jaxort.STATS["sessions"] - before - shared
+shaped = jaxort.jit(lambda value: value * 2.0 + 1.0)
+shapes_ok = all(shaped(np.arange(size, dtype=np.float32)).tolist() == (np.arange(size) * 2.0 + 1.0).tolist()
+                for size in range(1, 41))
+gc.collect()
+print(json.dumps({"live": live, "shared": shared, "vmap": vmap, "results": results, "shapes_ok": shapes_ok,
+                  "live_after_shapes": js_sessions()}))
 """
 
 
@@ -113,9 +120,10 @@ def test_web_sessions_released(wheel, tmp_path):
                             capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stderr[-3000:]
     report = _last_json(result.stdout)
-    assert report["live"] <= 8 + 1  # the recent sessions and the held one
-    assert report["shared"] == 0  # the held function still runs, and an identical model reuses its session
-    assert report["vmap"] <= 1  # eager vmap re-traces each call but reuses the recent session
+    assert report["live"] <= 8
+    assert report["shared"] == 1  # the held function loads its evicted model again, and an identical model shares it
+    assert report["vmap"] <= 1  # eager vmap re-traces each call but reuses the live session
+    assert report["shapes_ok"] and report["live_after_shapes"] <= 8  # one function on 40 shapes
     assert report["results"][:101] == [14.0] + [2.0 * index + 1 for index in range(100)]
     assert report["results"][101:103] == [29.0, -1.0]
     assert report["results"][103:] == [[3.25, 6.25]] * 5

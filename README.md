@@ -58,11 +58,11 @@ onnxruntime-web is loaded from a CDN instead (see [Using it in the browser](#usi
   opset 18). The `onnx` package is only used in tests.
 - **Execution** (`_runtime.py`): onnxruntime in plain Python. In Pyodide, onnxruntime-web runs in JavaScript and is
   awaited with `pyodide.ffi.run_sync`, so calls stay ordinary synchronous functions.
-- **Sessions**: identical model bytes share one onnxruntime session. A session lives as long as a jitted function uses
-  it, and the 256 most recently loaded sessions are also kept, so code that re-traces the same model on every call
-  (eager `vmap`, loops outside `jit`) does not rebuild it. Unused sessions are released rather than kept for the life
-  of the process: on onnxruntime each one owns a thread pool, and on onnxruntime-web its model stays in WebAssembly
-  memory until released.
+- **Sessions**: identical model bytes share one onnxruntime session, so code that re-traces the same model on every
+  call (eager `vmap`, loops outside `jit`) does not rebuild it. At most 64 sessions stay live, the least recently used
+  is released, and a model whose session was released loads it again when it runs (about 0.5 ms for a small model).
+  The bound holds however many models are in use, including one jitted function traced for many shapes: on
+  onnxruntime each session owns a thread pool, and on onnxruntime-web its model stays in WebAssembly memory.
 
 ## What is supported
 
