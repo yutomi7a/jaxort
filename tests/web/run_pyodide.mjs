@@ -3,6 +3,8 @@
 // (Pyodide's run_sync uses JSPI. Node.js 22 needs the flag to enable it; Node.js 26 rejects the flag)
 import { loadPyodide } from "pyodide";
 import fs from "node:fs";
+import http from "node:http";
+import module from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchVerified } from "./fetch_verified.mjs";
@@ -30,9 +32,35 @@ const moduleName = path.basename(script, ".py");
 // Download memo-lang here rather than with micropip, which would take whatever PyPI serves.
 const memoName = path.basename(new URL(MEMO_LANG_WHEEL.url).pathname);
 pyodide.FS.writeFile("/tmp/" + memoName, await fetchVerified(MEMO_LANG_WHEEL.url, MEMO_LANG_WHEEL.sha256));
-// Load onnxruntime-web from node_modules instead of the CDN.
-pyodide.globals.set("ORT_URL", "file://" + path.join(here, "node_modules/onnxruntime-web/dist") + "/");
-await pyodide.runPythonAsync(`
+// Serve onnxruntime-web from node_modules instead of the CDN, over HTTP because jaxort downloads it with fetch, which
+// Node.js does not implement for file: URLs. JAXORT_ORT_DIR serves another directory and
+// JAXORT_LOG_REQUESTS names each file served on stderr (for the tests of the SHA-256 check).
+const ortDir = process.env.JAXORT_ORT_DIR ?? path.join(here, "node_modules/onnxruntime-web/dist");
+const server = http.createServer((request, response) => {
+  const file = path.join(ortDir, path.basename(new URL(request.url, "http://localhost").pathname));
+  if (process.env.JAXORT_LOG_REQUESTS) console.error("served: " + path.basename(file));
+  if (!fs.existsSync(file)) return response.writeHead(404).end();
+  response.writeHead(200).end(fs.readFileSync(file));
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+server.unref();  // the server does not keep the process alive
+pyodide.globals.set("ORT_URL", `http://127.0.0.1:${server.address().port}/`);
+// jaxort imports Emscripten's module from a data: URL, with import.meta.url replaced by the http: URL it came from.
+// On Node.js, that module calls createRequire(import.meta.url), which takes only file paths. Browsers never run this.
+const createRequire = module.createRequire;
+module.createRequire = (filename) => createRequire(String(filename).startsWith("http:") ? import.meta.url : filename);
+module.syncBuiltinESMExports();
+// Writes to a pipe are asynchronous in Node.js, and process.exit drops what is still queued: output read
+// through a pipe (as pytest does) stopped after 64 KB. A write's callback runs once everything before it
+// has been flushed, so wait for an empty write to each stream before exiting.
+const exit = async (code) => {
+  await Promise.all([process.stdout, process.stderr].map((stream) => new Promise((resolve) => stream.write("", resolve))));
+  process.exit(code);
+};
+// An error in the setup (such as a file of onnxruntime-web that fails its check) is reported the same way: thrown
+// from the top level, it was printed while Node.js exited, and through a pipe only its first line arrived.
+try {
+  await pyodide.runPythonAsync(`
 import micropip
 await micropip.install("emfs:/tmp/${name}")
 await micropip.install("emfs:/tmp/${memoName}", deps=False)  # memo-lang declares a dependency on jax, hence deps=False
@@ -40,6 +68,10 @@ import jaxort
 await jaxort.init_web(ORT_URL)
 jaxort.install()
 `);
+} catch (error) {
+  console.error(error.message);
+  await exit(1);
+}
 // Model calls wait for onnxruntime-web via run_sync, so call through callPromising
 // Import the script as a module; the return value becomes the process exit code.
 const main = pyodide.runPython(`
@@ -53,9 +85,4 @@ def _main():
         return 1
     return 0
 _main`);
-const exitCode = await main.callPromising();
-// Writes to a pipe are asynchronous in Node.js, and process.exit drops what is still queued: output read
-// through a pipe (as pytest does) stopped after 64 KB. A write's callback runs once everything before it
-// has been flushed, so wait for an empty write to each stream before exiting.
-await Promise.all([process.stdout, process.stderr].map((stream) => new Promise((resolve) => stream.write("", resolve))));
-process.exit(exitCode);
+await exit(await main.callPromising());

@@ -8,8 +8,10 @@ which produces the same graph over and over).
 """
 from __future__ import annotations
 
+import base64
 import collections
 import hashlib
+import json
 import sys
 import weakref
 from collections.abc import Mapping, Sequence
@@ -22,6 +24,14 @@ from . import _onnx
 # onnxruntime-web release that the browser downloads from the CDN.
 ORT_VERSION = "1.23.2"
 ORT_URL = f"https://cdn.jsdelivr.net/npm/onnxruntime-web@{ORT_VERSION}/dist/"
+# The files of that release that jaxort loads, and their SHA-256: onnxruntime-web's module, Emscripten's module and
+# the WebAssembly binary. Each is downloaded once, from ORT_URL or the URL given to init_web, and checked before it
+# is used; onnxruntime-web gets the checked bytes and downloads nothing itself.
+ORT_FILES = {
+    "ort.wasm.min.mjs": "69751720f611e37d1ce2fa3c6ebaa80f949014752636c5f8887a63d40feadcc7",
+    "ort-wasm-simd-threaded.mjs": "90a557d15c02bac4504d95b67f431d8594635ed2a0a62a7f2cd83d090ff91d3e",
+    "ort-wasm-simd-threaded.wasm": "45eaee27761ad883742a8d4b8fce1538d60ce43b51adf1726fafccc59b8c1a15",
+}
 
 # Counters since import: models built, their total nodes and bytes, sessions created, and runs.
 STATS = {"traces": 0, "nodes": 0, "bytes": 0, "sessions": 0, "runs": 0}
@@ -41,18 +51,21 @@ _FROM_ORT = {v: k for k, v in _ORT_TYPE.items()}
 
 
 # JavaScript installed once as globalThis.__jaxort. It
-# - init: imports onnxruntime-web (single-threaded WASM)
+# - init: imports onnxruntime-web (single-threaded WASM) from the checked files (see WebBackend.init)
 # - load / release: create and free one InferenceSession per model hash (Python decides when; see WebBackend)
 # - run: converts [name, type, dims, bytes] feeds to tensors and returns the outputs as bytes
 _JS_HELPERS = """
 (() => {
   const helpers = globalThis.__jaxort = globalThis.__jaxort || { sessions: {} };
-  helpers.init = async (ortUrl) => {
+  // ortModule, emscriptenModule: data: URLs of the two modules. wasmBinary: a Uint8Array.
+  helpers.init = async (ortModule, emscriptenModule, wasmBinary) => {
     if (!helpers.ort) {
-      helpers.ort = await import(ortUrl + 'ort.wasm.min.mjs');
-      helpers.ort.env.wasm.numThreads = 1;
-      helpers.ort.env.wasm.wasmPaths = ortUrl;
-      helpers.ort.env.logLevel = 'error';
+      const ort = await import(ortModule);
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.wasmPaths = { mjs: emscriptenModule };
+      ort.env.wasm.wasmBinary = wasmBinary;
+      ort.env.logLevel = 'error';
+      helpers.ort = ort;
     }
     return true;
   };
@@ -90,6 +103,16 @@ _JS_HELPERS = """
   return helpers;
 })()
 """
+
+
+def check_sha256(url: str, data: bytes, expected: str) -> None:
+    """Raise unless data, downloaded from url, has the SHA-256 expected."""
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise RuntimeError(
+            f"SHA-256 mismatch for {url}: expected {expected}, got {actual}. jaxort loads only the files of "
+            f"onnxruntime-web {ORT_VERSION}."
+        )
 
 
 # Models are identified by the hash of their bytes (used for caching, not for security).
@@ -212,9 +235,32 @@ class WebBackend(_SessionCache):
         self.ort_url = ort_url
         self.ready = False
 
-    # Load onnxruntime-web ahead of time (used by jaxort.init_web).
+    # Load onnxruntime-web ahead of time (used by jaxort.init_web). Each file is downloaded and checked here, and
+    # onnxruntime-web runs from the checked bytes. The modules are imported from data: URLs, and in them
+    # import.meta.url is replaced by the URL each was downloaded from: both work out the binary's URL from it
+    # (even when given the binary), which fails for a data: URL. The replacement is applied to checked bytes, so the
+    # code that runs is the code checked.
     async def init(self) -> None:
-        await self.helpers.init(self.ort_url)
+        if self.ready:
+            return
+        from pyodide.ffi import to_js
+        from pyodide.http import pyfetch
+
+        files = {}
+        for name, sha256 in ORT_FILES.items():
+            url = self.ort_url + name
+            response = await pyfetch(url)
+            if not response.ok:
+                raise RuntimeError(f"Downloading {url} failed: HTTP {response.status}")
+            files[name] = await response.bytes()
+            check_sha256(url, files[name], sha256)
+
+        def module_url(name: str) -> str:
+            source = files[name].decode().replace("import.meta.url", json.dumps(self.ort_url + name))
+            return "data:text/javascript;base64," + base64.b64encode(source.encode()).decode()
+
+        await self.helpers.init(module_url("ort.wasm.min.mjs"), module_url("ort-wasm-simd-threaded.mjs"),
+                                to_js(files["ort-wasm-simd-threaded.wasm"]))
         self.ready = True
 
     # Block until a JavaScript promise resolves (requires JSPI).
@@ -227,8 +273,7 @@ class WebBackend(_SessionCache):
         from pyodide.ffi import to_js
 
         if not self.ready:
-            self._sync(self.helpers.init(self.ort_url))
-            self.ready = True
+            self._sync(self.init())
         self._sync(self.helpers.load(model_hash, to_js(data)))
         handle = _WebSession(model_hash)
         weakref.finalize(handle, self.helpers.release, model_hash)

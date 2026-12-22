@@ -147,6 +147,7 @@ jaxort.install()
 
 - `run_sync` uses WebAssembly JSPI, so the browser must support JSPI (Chrome, Edge, ...).
 - onnxruntime-web is loaded from jsDelivr by default (`jaxort.ORT_URL`); pass another URL with `init_web(ort_url)`.
+  Each file is checked against its SHA-256 (`jaxort.ORT_FILES`) before it is used.
 - memo reads the model source, so define models in a file or a marimo / Jupyter cell (strings passed to `exec` do not
   work).
 

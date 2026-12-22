@@ -35,12 +35,19 @@ memo reads the source of a model, so define models in a file or a notebook cell,
 ## Where onnxruntime-web comes from
 
 By default it is downloaded from jsDelivr (`jaxort.ORT_URL`, release `jaxort.ORT_VERSION`). To serve it yourself,
-pass the URL of its `dist/` directory, ending in `/`:
+pass the URL of a directory that holds the files of `jaxort.ORT_FILES`, from the `dist/` directory of that release,
+ending in `/`:
 
 <!-- not run -->
 ```python
 await jaxort.init_web("https://example.org/onnxruntime-web/dist/")
 ```
+
+jaxort downloads three files: onnxruntime-web's module, Emscripten's module and the WebAssembly binary. It checks
+each against the SHA-256 in `jaxort.ORT_FILES` before using it, from jsDelivr or from your own URL, and raises a
+`RuntimeError` naming the file if one differs, so another release of onnxruntime-web is refused too. onnxruntime-web
+then runs from the checked bytes and downloads nothing itself. The two modules are imported from `data:` URLs, so a
+page with a Content Security Policy must allow `data:` in `script-src`.
 
 It runs single-threaded on WebAssembly.
 

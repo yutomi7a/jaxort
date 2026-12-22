@@ -67,7 +67,8 @@ Restores the modules as they were before `install()`.
 
 ### `await init_web(ort_url=ORT_URL)`
 
-Pyodide only. Loads onnxruntime-web ahead of the first computation.
+Pyodide only. Loads onnxruntime-web ahead of the first computation. Raises `RuntimeError` if a file cannot be
+downloaded or differs from its SHA-256 in `ORT_FILES`.
 
 ### `export_onnx(*args)`
 
@@ -79,6 +80,8 @@ Method of a jitted function; also takes keyword arguments. Returns the ONNX mode
 
 The object that loads and runs models. See [Backends](../user_guide/onnx_and_runtime.md#backends).
 
-### `STATS`, `ORT_URL`, `ORT_VERSION`
+### `STATS`, `ORT_URL`, `ORT_VERSION`, `ORT_FILES`
 
-Counters of traces, nodes, bytes, sessions and runs; the default location and release of onnxruntime-web.
+Counters of traces, nodes, bytes, sessions and runs; the default location and release of onnxruntime-web; the files
+of that release that jaxort loads, each with the SHA-256 it is checked against. See
+[Where onnxruntime-web comes from](../user_guide/browser.md#where-onnxruntime-web-comes-from).

@@ -4,6 +4,7 @@ Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise.
 """
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -13,6 +14,8 @@ import tomllib
 
 import numpy
 import pytest
+
+from jaxort._runtime import ORT_FILES, ORT_VERSION
 
 WEB = pathlib.Path(__file__).parent / "web"
 ROOT = WEB.parent.parent
@@ -169,3 +172,57 @@ def test_web_sessions_released(wheel, tmp_path):
     assert report["results"][:101] == [14.0] + [2.0 * index + 1 for index in range(100)]
     assert report["results"][101:103] == [29.0, -1.0]
     assert report["results"][103:] == [[3.25, 6.25]] * 5
+
+
+# onnxruntime-web used to be imported straight from its URL, with nothing checking what was served there. jaxort now
+# downloads each file once, checks its SHA-256 and runs onnxruntime-web from the checked bytes.
+def test_ort_files_are_those_of_the_npm_release():
+    # pnpm checks node_modules against pnpm-lock.yaml, so these are the files npm publishes for ORT_VERSION.
+    package = json.loads((WEB / "node_modules" / "onnxruntime-web" / "package.json").read_text())
+    assert package["version"] == ORT_VERSION
+    dist = WEB / "node_modules" / "onnxruntime-web" / "dist"
+    assert {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name in ORT_FILES} == ORT_FILES
+
+
+# A backend made without init_web loads onnxruntime-web at its first computation, through run_sync.
+LAZY_SCRIPT = """
+import json
+import __main__
+import numpy as np
+import jaxort
+from jaxort import _runtime
+
+jaxort.set_backend(_runtime.WebBackend(__main__.ORT_URL))
+print(json.dumps(jaxort.jit(lambda value: value * 2.0 + 1.0)(np.array([0.0, -0.0, 3.5], np.float32)).tolist()))
+"""
+
+
+def test_web_downloads_only_the_checked_files(wheel, tmp_path):
+    script = tmp_path / "lazy_check.py"
+    script.write_text(LAZY_SCRIPT)
+    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
+                            capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_LOG_REQUESTS": "1"})
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert _last_json(result.stdout) == [1.0, 1.0, 8.0]
+    served = [line.removeprefix("served: ") for line in result.stderr.splitlines() if line.startswith("served: ")]
+    # Once for init_web in the runner and once for the backend above; onnxruntime-web downloads nothing itself.
+    assert sorted(served) == sorted(list(ORT_FILES) * 2)
+
+
+@pytest.mark.parametrize("changed", list(ORT_FILES))
+def test_web_rejects_a_changed_file(wheel, tmp_path, changed):
+    dist = WEB / "node_modules" / "onnxruntime-web" / "dist"
+    served = tmp_path / "dist"
+    served.mkdir()
+    for name in ORT_FILES:
+        data = (dist / name).read_bytes()
+        (served / name).write_bytes(data + b"\n" if name == changed else data)
+    script = tmp_path / "unreached.py"
+    script.write_text('print("unreached")\n')
+    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
+                            capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_ORT_DIR": str(served)})
+    assert result.returncode != 0
+    assert "unreached" not in result.stdout
+    actual = hashlib.sha256((served / changed).read_bytes()).hexdigest()
+    assert re.search(rf"RuntimeError: SHA-256 mismatch for http://127\.0\.0\.1:\d+/{re.escape(changed)}: "
+                     rf"expected {ORT_FILES[changed]}, got {actual}\.", result.stderr), result.stderr[-3000:]

@@ -14,7 +14,7 @@ from types import ModuleType
 
 from . import _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
 from ._ad import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
-from ._runtime import ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # noqa: F401
+from ._runtime import ORT_FILES, ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # noqa: F401
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
