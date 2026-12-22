@@ -4,8 +4,25 @@ version = "0.5.0"
 description = "A stand-in for JAX that records JAX code as ONNX and runs it on onnxruntime / onnxruntime-web (Pyodide)"
 readme = "README.md"
 license = "MIT"
+# A name only: no e-mail address is published.
+authors = [{ name = "yutomi7a" }]
 requires-python = ">=3.12"
 dependencies = ["numpy>=2"]
+keywords = ["jax", "onnx", "onnxruntime", "pyodide", "webassembly", "autodiff", "memo"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: WebAssembly :: Emscripten",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.urls]
+Documentation = "https://yutomi7a.github.io/jaxort/"
+Source = "https://github.com/yutomi7a/jaxort"
+Issues = "https://github.com/yutomi7a/jaxort/issues"
 
 [project.optional-dependencies]
 # For plain Python (the browser uses onnxruntime-web instead)
