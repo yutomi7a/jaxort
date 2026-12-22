@@ -27,10 +27,13 @@ Without `install()`, write `import jaxort as jax` and `import jaxort.numpy as jn
 
 ## Documentation
 
-The manuals are in [`docs/`](docs/index.md): a [user guide](docs/user_guide/getting_started.md) that follows JAX's own
-documentation, the [differences from JAX](docs/user_guide/differences_from_jax.md), an
-[API reference](docs/reference/api.md) with the [coverage of JAX's API](docs/reference/coverage.md), and a
-[developer guide](docs/developer_guide/architecture.md). `uv run --group docs zensical serve` builds them as a site.
+The manuals are in [`docs/`](https://github.com/yutomi7a/jaxort/blob/main/docs/index.md): a
+[user guide](https://github.com/yutomi7a/jaxort/blob/main/docs/user_guide/getting_started.md) that follows JAX's own
+documentation, the [differences from JAX](https://github.com/yutomi7a/jaxort/blob/main/docs/user_guide/differences_from_jax.md), an
+[API reference](https://github.com/yutomi7a/jaxort/blob/main/docs/reference/api.md) with the
+[coverage of JAX's API](https://github.com/yutomi7a/jaxort/blob/main/docs/reference/coverage.md), and a
+[developer guide](https://github.com/yutomi7a/jaxort/blob/main/docs/developer_guide/architecture.md).
+`uv run --group docs zensical serve` builds them as a site.
 
 ## Installation
 

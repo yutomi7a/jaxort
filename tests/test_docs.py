@@ -84,6 +84,22 @@ def test_relative_links_resolve(page):
             assert anchor in _anchors(target), link
 
 
+# PyPI shows README.md without the repository around it, so a relative link to a file leads nowhere there. Links into
+# the repository are absolute and must still name a file that exists. (Links to a heading of the README itself stay.)
+_REPOSITORY_FILE = "https://github.com/yutomi7a/jaxort/blob/main/"
+
+
+def test_readme_links_work_on_pypi():
+    links = re.findall(r"\]\(([^)\s]+)\)", (ROOT / "README.md").read_text())
+    assert [link for link in links if not link.startswith(("https://", "http://", "#"))] == []
+    for link in links:
+        if link.startswith(_REPOSITORY_FILE):
+            path, _, anchor = link.removeprefix(_REPOSITORY_FILE).partition("#")
+            assert (ROOT / path).is_file(), link
+            if anchor:
+                assert anchor in _anchors(ROOT / path), link
+
+
 def test_every_page_is_in_the_site_navigation():
     listed = set(re.findall(r"[\w/]+\.md", (ROOT / "mkdocs.yml").read_text()))
     assert listed == {_page_id(page) for page in PAGES}
