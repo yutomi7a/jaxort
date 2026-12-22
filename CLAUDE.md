@@ -4,6 +4,8 @@ jaxort is a JAX-compatible subset that runs JAX code as ONNX. It needs no JAX/XL
 It targets environments where JAX cannot be installed, mainly Pyodide (WASM), where it runs on onnxruntime-web;
 in plain Python it runs on onnxruntime. Use it as `import jaxort as jax` / `import jaxort.numpy as jnp`,
 or call `jaxort.install()` so that third-party libraries doing `import jax` load jaxort instead.
+Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
+JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.

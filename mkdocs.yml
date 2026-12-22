@@ -55,3 +55,4 @@ nav:
   - Developer guide:
       - Architecture: developer_guide/architecture.md
       - Contributing: developer_guide/contributing.md
+      - "Decision 0001: no JAX needed": developer_guide/decisions/0001_jax_free_stand_in.md
