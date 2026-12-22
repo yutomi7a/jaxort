@@ -79,11 +79,11 @@ picked = jax.jit(pick)(x, 1)
 | a traced integer or integer array | yes | yes |
 | a traced index together with a slice (`x[:, i]`) | | **no** |
 | a traced slice bound (`x[:n]`) | | no (not in JAX either) |
-| a traced boolean mask (`x[x > 0]`) | | **never use it**, see below |
+| a traced boolean mask (`x[x > 0]`) | | no: raises `IndexError` (as in JAX) |
 
-**Do not index a traced value with a boolean mask.** JAX raises `NonConcreteBooleanIndexError`; jaxort currently
-treats the mask as the integers 0 and 1 and **returns a wrong array without an error**. Use `jnp.where` to keep the
-shape instead:
+A traced boolean mask selects a number of elements that is only known at run time, so indexing with one raises an
+`IndexError`, as JAX's `NonConcreteBooleanIndexError` does. A constant mask works. Use `jnp.where` to keep the shape
+instead:
 
 ```python
 positive_total = jax.jit(lambda v: jnp.sum(jnp.where(v > 2, v, 0.0)))(x)

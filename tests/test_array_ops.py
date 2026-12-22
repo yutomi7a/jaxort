@@ -274,3 +274,31 @@ def test_empty_arrays(name):
 def test_broadcast_to_empty_rejects_incompatible_shapes():
     with pytest.raises(ValueError):
         jaxort.jit(lambda x: jnp.broadcast_to(x, (0,)))(np.zeros(3, np.float32))
+
+
+# A traced boolean mask selects a number of elements known only at run time. JAX raises NonConcreteBooleanIndexError
+# (an IndexError); jaxort read the mask as the indices 0 and 1, so x[x > 0] of [-1, 2, -3, 4] gave [-1, 2, -1, 2].
+_TRACED_MASKS = {
+    "traced value, traced mask": lambda np_, x: x[x > 0],
+    "constant table, traced mask": lambda np_, x: np_.asarray(np.arange(4.0, dtype=np.float32))[x > 0],
+    "traced rows, traced mask": lambda np_, x: np_.stack([x, x])[np_.array([True, False]) & (x[0] > 0)],
+    "traced 0-d mask": lambda np_, x: x[x[0] > 0],
+    "traced mask with an integer": lambda np_, x: np_.stack([x, x])[x[:2] > 0, 1],
+}
+
+
+@pytest.mark.parametrize("name", _TRACED_MASKS)
+def test_traced_boolean_mask_raises_like_jax(name):
+    import jax
+    func, x = _TRACED_MASKS[name], np.array([-1.0, 2.0, -3.0, 4.0], np.float32)
+    with pytest.raises(IndexError):
+        jax.jit(lambda value: func(jax.numpy, value))(x)
+    with pytest.raises(IndexError, match="boolean indices must be concrete"):
+        jaxort.jit(lambda value: func(jnp, value))(x)
+
+
+# A constant mask has a known length, so it stays allowed on a traced value, as in JAX.
+def test_constant_boolean_mask_on_traced_value():
+    import jax
+    x, mask = np.array([-1.0, 2.0, -3.0, 4.0], np.float32), np.array([True, False, True, True])
+    np.testing.assert_array_equal(jaxort.jit(lambda value: value[mask])(x), jax.jit(lambda value: value[mask])(x))

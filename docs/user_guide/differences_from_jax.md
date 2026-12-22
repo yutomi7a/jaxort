@@ -8,7 +8,6 @@ These run without an error but do not do what JAX does. Check for them first.
 
 | Code | JAX | jaxort | Write instead |
 |---|---|---|---|
-| boolean mask on a traced value, `x[x > 0]` | raises | **wrong array** | `jnp.where(x > 0, x, 0)` |
 | gradient through a traced `lax.cond` / `switch` whose untaken branch has an infinite derivative | finite | **NaN** | [mask the branch input](control_flow.md#gradients-through-a-traced-cond-or-switch) |
 | `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
 | assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |

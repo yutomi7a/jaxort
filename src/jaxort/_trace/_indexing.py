@@ -39,8 +39,20 @@ def _gather_positions(value: Traced, indices: np.ndarray) -> Traced:
     return Traced(output, indices.shape, value.dtype)
 
 
+def _reject_traced_mask(key: Sequence[Any]) -> None:
+    """Raise for a traced boolean index, as JAX does (its NonConcreteBooleanIndexError is an IndexError).
+
+    The mask selects a number of elements that is only known at run time, which a traced value cannot have. Without
+    this check the indexing below would read the mask as the integer indices 0 and 1 and return a wrong array."""
+    for entry in key:
+        if isinstance(entry, Traced) and entry.dtype == BOOL:
+            raise IndexError(f"Array boolean indices must be concrete; got bool[{','.join(map(str, entry.shape))}]. "
+                             "Use jnp.where(mask, x, fill) to keep the shape, or pass the mask as a constant.")
+
+
 def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
     """table[key] where some key entries are traced integer arrays (memo's array lookups)."""
+    _reject_traced_mask(key)
     table = np.asarray(table)
     num_indexed = len(key)
     if num_indexed > table.ndim:
@@ -79,6 +91,7 @@ def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, in
 
 def _gather_traced(value: Traced, key: Sequence[Any]) -> Traced:
     """value[key] where value is traced and key holds integer indices (some traced) for the leading axes."""
+    _reject_traced_mask(key)
     num_indexed = len(key)
     flat_index, flat_size = _flat_index(value.shape, key)
     # Flatten the indexed leading axes of `value` into one, then pick one position per batch
