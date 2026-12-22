@@ -15,8 +15,9 @@ f = jax.jit(lambda a: jnp.exp(a) * 2)
 model = f.export_onnx(np.float32(1.0))     # bytes; write them to a .onnx file
 ```
 
-- The leaves of the non-static arguments become inputs `x0`, `x1`, ..., each with a leading **batch axis** `B`: an
-  argument of shape `(3,)` is an input of shape `(B, 3)`. Feed `B=1` to reproduce a single call.
+- The leaves of the non-static arguments (positional ones first, then keyword ones in sorted order of their names)
+  become inputs `x0`, `x1`, ..., each with a leading **batch axis** `B`: an argument of shape `(3,)` is an input of
+  shape `(B, 3)`. Feed `B=1` to reproduce a single call.
 - Outputs have the batch axis too. Outputs that do not depend on the arguments are constants kept in Python, and are
   **not** part of the model.
 - It returns `None` when no output depends on the arguments.

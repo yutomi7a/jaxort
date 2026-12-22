@@ -7,7 +7,7 @@ accepts. [API coverage](coverage.md) lists every name.
 
 | Signature | Notes |
 |---|---|
-| [`jit(f, *, static_argnums=(), static_argnames=())`](https://docs.jax.dev/en/latest/_autosummary/jax.jit.html) | Also usable as a decorator. `static_argnames` and other keywords are ignored. The result has [`export_onnx`](#export_onnxargs). |
+| [`jit(f, *, static_argnums=(), static_argnames=())`](https://docs.jax.dev/en/latest/_autosummary/jax.jit.html) | Also usable as a decorator. Other keywords (`donate_argnums`, ...) are ignored. The result has [`export_onnx`](#export_onnxargs). |
 | [`vmap(f, in_axes=0, out_axes=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.vmap.html) | `in_axes`: 0 or `None`, or one per argument. `out_axes`: 0. |
 | [`grad(fun, argnums=0, has_aux=False)`](https://docs.jax.dev/en/latest/_autosummary/jax.grad.html) | `holomorphic`, `allow_int` and `reduce_axes` are accepted and ignored. |
 | [`value_and_grad(fun, argnums=0, has_aux=False)`](https://docs.jax.dev/en/latest/_autosummary/jax.value_and_grad.html) | As `grad`. |
@@ -71,7 +71,8 @@ Pyodide only. Loads onnxruntime-web ahead of the first computation.
 
 ### `export_onnx(*args)`
 
-Method of a jitted function. Returns the ONNX model for this argument signature as `bytes`, or `None`. See
+Method of a jitted function; also takes keyword arguments. Returns the ONNX model for this argument signature as
+`bytes`, or `None`. See
 [ONNX export](../user_guide/onnx_and_runtime.md#exporting-a-model).
 
 ### `get_backend()`, `set_backend(backend)`

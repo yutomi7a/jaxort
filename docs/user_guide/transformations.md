@@ -34,11 +34,9 @@ power_jit = jax.jit(power, static_argnums=1)    # one model per value of n
 cubed = power_jit(jnp.arange(3.0), 3)
 ```
 
-Two points differ from JAX:
-
-- **Pass arguments positionally.** A call with any keyword argument is not compiled: the function runs directly, on
-  NumPy. The results are right in value, but NumPy's dtype rules apply to plain NumPy inputs.
-- **Use `static_argnums`, not `static_argnames`.** `static_argnames` is accepted and ignored.
+Arguments may also be passed by keyword. As in JAX, `static_argnames=("n",)` marks an argument static by name, and an
+argument named in either `static_argnums` or `static_argnames` stays static whether it is passed by position or by
+keyword.
 
 ## `jax.grad`
 

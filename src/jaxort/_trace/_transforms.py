@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import builtins
 import functools
+import inspect
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -216,24 +217,47 @@ def _strip(value: np.ndarray) -> ConstArray:
     return value.view(ConstArray) if value.ndim > 0 else _as_constant(value)
 
 
+def _infer_static(f: Callable[..., Any], argnums: tuple[int, ...], argnames: tuple[str, ...]) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    """Complete static_argnums from static_argnames, or the other way round, through f's signature, as JAX does when
+    only one of them is given: a static argument stays static whether it is passed by position or by keyword."""
+    if bool(argnums) == bool(argnames):  # neither or both given: used as they are
+        return argnums, argnames
+    try:
+        parameters = list(inspect.signature(f).parameters.values())
+    except (TypeError, ValueError):  # no signature (some builtins)
+        return argnums, argnames
+    # Only parameters that can be passed both ways have both a position and a name.
+    both_ways = [(index, parameter.name) for index, parameter in enumerate(parameters)
+                 if parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    if argnames:
+        return tuple(index for index, name in both_ways if name in argnames), argnames
+    return argnums, tuple(name for index, name in both_ways if index in argnums)
+
+
 def jit(f: Callable[..., Any] | None = None, *, static_argnums: int | Sequence[int] = (), static_argnames: str | Sequence[str] = (),
         **kwargs: Any) -> Any:
     """Record f once per argument signature (pytree structure, shape and dtype of each leaf, values of static arguments) and compute it with ONNX.
 
-    Array arguments also become ONNX inputs (changing their values does not trigger re-recording). Arguments in static_argnums
-    are re-recorded for each value (same as JAX).
+    Array arguments, positional or keyword, also become ONNX inputs (changing their values does not trigger
+    re-recording). Arguments in static_argnums or static_argnames are re-recorded for each value (same as JAX).
     """
     if f is None:
         return lambda func: jit(func, static_argnums=static_argnums, static_argnames=static_argnames, **kwargs)
     static = (static_argnums,) if isinstance(static_argnums, int) else tuple(static_argnums)
+    static_names = (static_argnames,) if isinstance(static_argnames, str) else tuple(static_argnames)
+    static, static_names = _infer_static(f, static, static_names)
     cache = {}
 
-    def prepare(args: tuple[Any, ...]) -> tuple[_Recording, dict[str, np.ndarray]]:
+    def prepare(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[_Recording, dict[str, np.ndarray]]:
         num_args = len(args)
         static_indices = tuple(sorted(index % num_args for index in static if -num_args <= index < num_args))
         # Static arguments are passed to f as they are; all others become ONNX inputs x0, x1, ...
+        # (the positional ones first, then the keyword ones in sorted order of their names).
         dynamic_args = tuple(arg for index, arg in enumerate(args) if index not in static_indices)
-        leaves, treedef = tree_flatten(dynamic_args)
+        dynamic_kwargs = {name: value for name, value in kwargs.items() if name not in static_names}
+        static_kwargs = tuple(sorted(((name, value) for name, value in kwargs.items() if name in static_names),
+                                     key=lambda item: item[0]))
+        leaves, treedef = tree_flatten((dynamic_args, dynamic_kwargs))
         specs, feeds = [], {}
         for position, leaf in enumerate(leaves):
             np_array = np.asarray(leaf)
@@ -242,24 +266,25 @@ def jit(f: Callable[..., Any] | None = None, *, static_argnums: int | Sequence[i
             # s -> (1, *s): B = 1 for a plain call
             feeds[f"x{position}"] = np.ascontiguousarray(np_array.astype(dtype).reshape((1,) + np_array.shape))
         # Everything that can change the recorded graph is part of the key. Array values are not.
-        cache_key = (treedef, tuple(specs), tuple((index, args[index]) for index in static_indices))
+        cache_key = (treedef, tuple(specs), tuple((index, args[index]) for index in static_indices), static_kwargs)
         if cache_key not in cache:
-            cache[cache_key] = _trace(f, args, static_indices, treedef, specs)
+            cache[cache_key] = _trace(f, args, kwargs, static_indices, static_names, treedef, specs)
         return cache[cache_key], feeds
 
     @functools.wraps(f)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        # Already inside a trace (the caller records these ops), keyword arguments, or nothing to
-        # trace: just call f directly.
-        if _graph.current is not None or kwargs or not args or _first_traced(*tree_leaves(args)) is not None:
+        # Already inside a trace (the caller records these ops), or nothing to trace: just call f directly.
+        if (_graph.current is not None or not (args or kwargs)
+                or _first_traced(*tree_leaves(args), *tree_leaves(kwargs)) is not None):
             return f(*args, **kwargs)
-        (session, constant_outputs, output_treedef), feeds = prepare(args)
+        (session, constant_outputs, output_treedef), feeds = prepare(args, kwargs)
         return output_treedef.unflatten([_strip(value) for value in _results(session, constant_outputs, feeds, 1)])
 
-    def export_onnx(*args: Any) -> bytes | None:
-        """Return the bytes of the ONNX model recorded for this argument signature (the pytree leaves of the arguments become inputs x0, x1, ...,
-        each with a leading batch axis B). Returns None when every output is a constant independent of the arguments."""
-        (session, _, _), _ = prepare(args)
+    def export_onnx(*args: Any, **kwargs: Any) -> bytes | None:
+        """Return the bytes of the ONNX model recorded for this argument signature (the pytree leaves of the arguments,
+        positional ones first and then keyword ones in sorted order of their names, become inputs x0, x1, ..., each with
+        a leading batch axis B). Returns None when every output is a constant independent of the arguments."""
+        (session, _, _), _ = prepare(args, kwargs)
         return None if session is None else session.data
 
     setattr(wrapped, "export_onnx", export_onnx)  # functools.wraps returns a type without this attribute
@@ -268,14 +293,16 @@ def jit(f: Callable[..., Any] | None = None, *, static_argnums: int | Sequence[i
 
 # Record one call of func into a fresh graph, then build and load its model.
 # The graph being recorded is saved and restored, so tracing can nest.
-def _trace(func: Callable[..., Any], args: Sequence[Any], static: Sequence[int], treedef: PyTreeDef,
-           specs: Sequence[tuple[Shape, np.dtype]]) -> _Recording:
+def _trace(func: Callable[..., Any], args: Sequence[Any], kwargs: Mapping[str, Any], static: Sequence[int],
+           static_names: Sequence[str], treedef: PyTreeDef, specs: Sequence[tuple[Shape, np.dtype]]) -> _Recording:
     with _graph.recording(Graph()) as graph:
         inputs_traced = [Traced(f"x{position}", dims, dtype) for position, (dims, dtype) in enumerate(specs)]
         _graph.current.batch_ref = inputs_traced[0] if inputs_traced else None
-        inputs_iter = iter(treedef.unflatten(inputs_traced))
+        traced_args, traced_kwargs = treedef.unflatten(inputs_traced)
+        inputs_iter = iter(traced_args)
         full_args = [args[index] if index in static else next(inputs_iter) for index in range(len(args))]
-        output_leaves, output_treedef = tree_flatten(func(*full_args))
+        full_kwargs = {name: value if name in static_names else traced_kwargs[name] for name, value in kwargs.items()}
+        output_leaves, output_treedef = tree_flatten(func(*full_args, **full_kwargs))
     inputs = [(f"x{position}", dtype, list(dims)) for position, (dims, dtype) in enumerate(specs)]
     session, constant_outputs = _run_graph(graph, inputs, output_leaves, None)
     return session, constant_outputs, output_treedef
