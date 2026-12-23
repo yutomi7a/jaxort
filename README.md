@@ -193,6 +193,8 @@ Measured on a 4-core Linux CPU:
   1M elements).
 - `where` with two traced float operands, and therefore a traced `cond`, costs about twice a single ONNX Where.
   onnxruntime's Where turns `-0.0` into `+0.0`, and keeping the sign takes three Where nodes and a multiply.
+- Float `max` and `min` cost about 1.4 times a plain ONNX ReduceMax: onnxruntime skips NaN, so a separate check
+  makes the result NaN, as in JAX.
 - The factorizations run one Loop iteration per row, so they suit small matrices: on a laptop, `cholesky` takes about
   0.2 ms at n = 10, 2 ms at n = 100 and 20 ms at n = 300; LU-based `solve` and `slogdet` about four times as long.
 

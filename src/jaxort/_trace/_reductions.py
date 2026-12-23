@@ -14,7 +14,7 @@ from ._elementwise import isnan, maximum, minimum, sqrt
 from ._primitives import _binary, _cast, _normalize_axes, shape
 from ._select import where
 from ._shaping import array, broadcast_to, concatenate, expand_dims, moveaxis, ravel, reshape
-from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32, _WIDENED, _canonical_dtype
+from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32, _ONNX_TYPE, _WIDENED, _canonical_dtype
 
 
 # For max / min / argmax / argmin, uint32 is shifted into the int32 range instead (which keeps the order),
@@ -47,7 +47,22 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     # keepdims: reduced axes become size 1, otherwise they are dropped
     shape = tuple((1 if dim_index in axes else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index not in axes)
     result = Traced(output, shape, value.dtype)
+    if op_type in ("ReduceMax", "ReduceMin") and value.dtype.kind == "f":
+        result = _propagate_nan(result, value, axis, keepdims)
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
+
+
+# onnxruntime's ReduceMax / ReduceMin skip nan (max([1, nan, 3]) = 3), but JAX's max is nan if any element is.
+# y * where(any(isnan(x)), nan, 1) is y exactly without a nan (-0 and inf included), and nan with one; its gradient is
+# then nan everywhere, as JAX's (which divides by the number of elements equal to the nan maximum, 0).
+# The flags are reduced as uint8, not int32: a max along one axis of 1000 x 1000 takes 1.3 ms with the check (0.9 ms
+# without it, 2.0-2.3 ms with int32 flags).
+def _propagate_nan(result: Traced, value: Traced, axis: Axis, keepdims: bool) -> Traced:
+    graph = _graph.current
+    flags = graph.op("Cast", [graph.op("IsNaN", [value.name])], to=_ONNX_TYPE[np.dtype("uint8")])  # 1 where x is nan
+    axes = graph.const([dim + 1 for dim in _normalize_axes(value, axis)], I64)
+    any_nan = graph.op("Cast", [graph.op("ReduceMax", [flags, axes], keepdims=int(keepdims))], to=_ONNX_TYPE[BOOL])
+    return result * where(Traced(any_nan, result.shape, BOOL), np.float32(np.nan), np.float32(1.0))
 
 
 def _reject_out(name: str, out: None) -> None:
@@ -212,7 +227,12 @@ def _arg_reduce(op_type: str, numpy_func: Callable[..., Any], value: ArrayLike, 
     # index along logical axis `dim` (ONNX axis dim + 1, after B)
     output = _graph.current.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))
     shape = tuple((1 if dim_index == dim else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index != dim)
-    return _cast(Traced(output, shape, I64), I32)
+    result = _cast(Traced(output, shape, I64), I32)
+    if value.dtype.kind == "f":  # as in JAX, a nan is the extremum: the index of the first nan (onnxruntime skips them)
+        nans = _cast(cast(Traced, isnan(value)), I32)  # isnan of a traced value is traced
+        first_nan = _arg_reduce("ArgMax", numpy_func, nans, dim, keepdims)
+        result = cast(Traced, where(_reduce("ReduceMax", nans, dim, keepdims) > 0, first_nan, result))
+    return result
 
 
 # `out` exists for signature compatibility and is ignored.

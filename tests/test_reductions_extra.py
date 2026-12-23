@@ -171,3 +171,30 @@ def test_reduction_option_errors():
             run(lambda x: module.max(x, where=x > 0))(PLAIN)
         with pytest.raises(NotImplementedError, match="The 'out' argument to jnp.sum is not supported"):
             run(lambda x: module.sum(x, out=x))(PLAIN)
+
+
+# A nan is the maximum and the minimum, as in JAX, and argmax / argmin give the index of the first nan. onnxruntime's
+# ReduceMax and ArgMax skip nans, so jnp.max([1, nan, 3]) was 3 and jnp.argmax of it 2 (JAX: nan and 1).
+EXTREMA = {
+    "max_min": lambda m, x: (m.max(x), m.max(x, axis=1), m.min(x, axis=0, keepdims=True), m.min(x, axis=-1)),
+    "amax_amin_ptp": lambda m, x: (m.amax(x, axis=0), m.amin(x), m.ptp(x, axis=1), m.ptp(x)),
+    "methods": lambda m, x: (m.asarray(x).max(axis=1), m.asarray(x).min()),
+    "argmax_argmin": lambda m, x: (m.argmax(x), m.argmax(x, axis=1), m.argmin(x, axis=0), m.argmin(x, axis=1, keepdims=True)),
+    "with_where": lambda m, x: (m.max(x, axis=1, where=~m.isnan(x), initial=-100.0), m.min(x, initial=0.0)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(EXTREMA))
+def test_nan_is_the_extremum(name):
+    compare(EXTREMA[name], WITH_NANS)
+    compare(EXTREMA[name], PLAIN)  # without a nan, nothing changes (ties, -0.0 and infinities included)
+    compare(EXTREMA[name], np.array([[np.inf, -0.0, 0.0], [-np.inf, -np.inf, 1.0]], dtype=np.float32))
+
+
+# The gradient of a maximum that is nan is nan, as in JAX; rows without a nan keep theirs (ties split in half).
+def test_nan_extremum_gradients():
+    rows = WITH_NANS[[0, 2]]
+    for reducer in ("max", "min"):
+        got = jaxort.grad(lambda x: jnp.sum(getattr(jnp, reducer)(x, axis=1) * np.array([1.0, 2.0], np.float32)))(rows)
+        expected = jax.grad(lambda x: jax.numpy.sum(getattr(jax.numpy, reducer)(x, axis=1) * np.array([1.0, 2.0], np.float32)))(rows)
+        np.testing.assert_array_equal(got, expected)
