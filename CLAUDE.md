@@ -109,7 +109,12 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   `docs/developer_guide/contributing.md#releases`).
 - jaxodide (`../jaxodide`) keeps a copy of `_onnx.py` and `_runtime.py`. A fix to either that applies to jaxodide
   too is committed in both projects, and each commit message names the other's commit.
-- Do not push. Stop after committing and report the diff summary and test results.
+- Stop after every commit. Once a commit is made, report its diff summary and test results and end the turn;
+  wait for the user's reply before starting the next change, even when the request named several issues, a plan
+  lists the next steps, or the next fix looks obvious. A fix committed in both jaxort and jaxodide (see above) is
+  one step: commit it in both, then stop. On 2026-12-23, in both projects, several commits followed one another
+  without a reply.
+- Do not push.
 - Never force-push or rewrite published history.
 
 ## Testing changes
