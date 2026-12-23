@@ -11,5 +11,5 @@ Where `CLAUDE.md` is written for Claude, read it as follows:
 - Commit identity, English-only text, one issue per commit, "Do not push" and "never rewrite published history" apply to
   you exactly as written. Bump the version only when the user asks for a release.
 - Run the checks from `CLAUDE.md` before you report a change as done: `uv run --extra test --with ty ty check` and
-  `uv run --extra test pytest -q --ignore=tests/test_pyodide.py`. The full suite takes about 3.5 minutes, so start it
+  `uv run --extra test pytest -q --ignore=tests/test_pyodide.py`. The full suite takes about 5 minutes, so start it
   with a long timeout or in the background.

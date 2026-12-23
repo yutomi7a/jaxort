@@ -98,6 +98,8 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   `docs/user_guide/browser.md`; `grep -rn <old version>` finds any other place.
   Publishing is the user's step: a GitHub release `vX.Y.Z` runs `.github/workflows/publish.yml` (see
   `docs/developer_guide/contributing.md#releases`).
+- jaxodide (`../jaxodide`) keeps a copy of `_onnx.py` and `_runtime.py`. A fix to either that applies to jaxodide
+  too is committed in both projects, and each commit message names the other's commit.
 - Do not push. Stop after committing and report the diff summary and test results.
 - Never force-push or rewrite published history.
 
@@ -105,7 +107,7 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
 - The development machine has 16 GB of memory. Run only tests that can be expected to fit in it, and estimate
   before starting. Run one test command at a time (not several in the background), give pytest-xdist few workers
   (`-n 4` at most), and if a run would not fit, say so instead of starting it. The full suite runs in one process
-  and takes about 4.5 minutes; it passes under an 8 GB cap.
+  and takes about 5 minutes; it passes under an 8 GB cap.
 - Run anything heavy under a memory cap, so that it is killed instead of freezing the desktop:
   `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0 <command>`. The machine has 13 GiB of usable RAM,
   60 GB of swap on disk and no OOM daemon, so running out of RAM means thrashing, not a quick kill: on 2026-12-22,
