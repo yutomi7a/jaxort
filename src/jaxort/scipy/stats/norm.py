@@ -23,11 +23,13 @@ def pdf(x: ArrayLike, loc: ArrayLike = 0.0, scale: ArrayLike = 1.0) -> Array:
     return core.exp(logpdf(x, loc, scale))
 
 
-# Cumulative distribution, written with the error function.
+# Cumulative distribution, as JAX: ndtr((x - loc) / scale), which keeps its relative accuracy in the left tail.
 def cdf(x: ArrayLike, loc: ArrayLike = 0.0, scale: ArrayLike = 1.0) -> Array:
     x, scale = cast("Array", x), cast("Array", scale)  # the operators accept every ArrayLike
-    return 0.5 * (1.0 + core._erf((x - loc) / (scale * np.float32(np.sqrt(2)))))
+    return core._ndtr((x - loc) / scale)
 
 
+# log ndtr((x - loc) / scale): finite far into the left tail (log cdf(-30) = -454.3), where log(cdf) is -inf.
 def logcdf(x: ArrayLike, loc: ArrayLike = 0.0, scale: ArrayLike = 1.0) -> Array:
-    return core.log(cdf(x, loc, scale))
+    x, scale = cast("Array", x), cast("Array", scale)
+    return core._log_ndtr((x - loc) / scale)

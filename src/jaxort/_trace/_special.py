@@ -28,6 +28,97 @@ def _erf(x: ArrayLike) -> Array:
     return _as_constant(np.vectorize(math.erf)(np.asarray(x, dtype=np.float64)))  # erf in float64, narrowed to float32
 
 
+# erfcx(u) = e^(u^2) erfc(u) for u >= 1 as P(1 / u^2) / u, with XLA's float32 erfc coefficients (Cephes erfcf). Against
+# float64 its relative error is below 4e-7 on [1, 2] and 1e-7 above; it tends to 1 / (sqrt(pi) u) and never underflows
+# before u does. Below 1 it is not used (u is raised to 1 there to keep 1 / u finite).
+_ERFCX_P = [2.326819970068386e-2, -1.387039388740657e-1, 3.687424674597105e-1, -5.824733027278666e-1,
+            6.210004621745983e-1, -4.944515323274145e-1, 3.404879937665872e-1, -2.741127028184656e-1,
+            5.638259427386472e-1]  # for 1 <= u < 2
+_ERFCX_R = [-1.047766399936249e1, 1.297719955372516e1, -7.495518717768503e0, 2.921019019210786e0,
+            -1.015265279202700e0, 4.218463358204948e-1, -2.820767439740514e-1, 5.641895067754075e-1]  # for u >= 2
+_SQRT_HALF = np.float32(np.sqrt(0.5))
+_SQRT_2 = np.float32(np.sqrt(2.0))
+_INV_SQRT_2PI = np.float32(1 / np.sqrt(2 * np.pi))
+
+
+def _polynomial(coefficients: list[float], value: Array) -> Array:
+    result: Array = array(np.float32(coefficients[0]))
+    for coefficient in coefficients[1:]:  # Horner: (c_0 y + c_1) y + ...
+        result = result * value + np.float32(coefficient)
+    return result
+
+
+def _erfcx_large(u: Array) -> Array:
+    u = maximum(u, 1.0)
+    reciprocal = 1.0 / u
+    reciprocal_squared = reciprocal * reciprocal
+    return reciprocal * where(u < 2.0, _polynomial(_ERFCX_P, reciprocal_squared), _polynomial(_ERFCX_R, reciprocal_squared))
+
+
+# e^(-x^2 / 2) without rounding x^2 first: rounding it costs ~x^2 ulps (8e-6 relative at x = 12). x = hi + lo with hi
+# holding the upper 12 bits (Veltkamp's split), so hi^2 is exact and x^2 = hi^2 + lo (2 hi + lo). From |x| = 16 on the
+# result is 0 in float32, so |x| is capped there (which also keeps 4097 |x| finite).
+def _exp_neg_half_square(x: Array) -> Array:
+    magnitude = minimum(abs(x), 16.0)
+    scaled = magnitude * 4097.0
+    high = scaled - (scaled - magnitude)
+    low = magnitude - high
+    return exp(-0.5 * (high * high)) * exp(-0.5 * (low * (high + magnitude)))
+
+
+def _as_float32(x: ArrayLike) -> Array:
+    return _cast(x, F32) if isinstance(x, Traced) else array(x).astype(F32)
+
+
+# The standard normal CDF, as JAX's ndtr: 0.5 erfc(-x / sqrt 2), as 0.5 (1 - erf(u)) for |x| < sqrt 2 and from erfcx
+# outside, e^(-x^2 / 2) erfcx(|x| / sqrt 2) / 2 (or 1 minus it for x > 0). 0.5 (1 + erf(x / sqrt 2)) alone has a
+# relative error of 2.6e-4 at x = -4 and is 0 from x = -5.6 on, where the CDF is still 1e-8.
+def _ndtr_value(value: Array) -> Array:
+    magnitude = abs(value)
+    small = 0.5 * (1.0 - _erf(minimum(maximum(-value * _SQRT_HALF, -1.0), 1.0)))
+    tail = _exp_neg_half_square(value) * (0.5 * _erfcx_large(magnitude * _SQRT_HALF))  # ndtr(-|x|)
+    result = where(magnitude < _SQRT_2, small, where(value < 0, tail, 1.0 - tail))
+    return where(isnan(value), np.float32(np.nan), result)
+
+
+def _ndtr(x: ArrayLike) -> Array:
+    x = _as_float32(x)
+    with np.errstate(all="ignore"):  # constants: NumPy evaluates the branches that `where` then drops
+        result = _ndtr_value(_stop_gradient(x) if isinstance(x, Traced) else x)
+    if not isinstance(x, Traced):
+        return result
+    # d/dx ndtr(x) = e^(-x^2 / 2) / sqrt(2 pi)
+    return _with_vjp(result, [x], lambda cotangent: [cotangent * _INV_SQRT_2PI * _exp_neg_half_square(x)])
+
+
+# log ndtr(x), as JAX's log_ndtr: log1p(-ndtr(-x)) for x > 0 (log(ndtr(x)) rounds ndtr(x) to 1 first: it was -2.98e-7
+# instead of -2.87e-7 at x = 5), log(ndtr(x)) on [-sqrt 2, 0], and below the log of the erfcx form,
+# -x^2 / 2 + log(erfcx(|x| / sqrt 2) / 2), which stays finite where ndtr(x) underflows (log ndtr(-30) = -454.3).
+# Its derivative is ndtr'(x) / ndtr(x); below -sqrt 2, e^(-x^2 / 2) cancels: sqrt(2 / pi) / erfcx(|x| / sqrt 2).
+def _log_ndtr_value(value: Array) -> Array:
+    magnitude = abs(value)
+    ndtr_of_negative = _ndtr_value(-magnitude)
+    tail = -2.0 * ((0.5 * magnitude) * (0.5 * magnitude)) + log(0.5 * _erfcx_large(magnitude * _SQRT_HALF))
+    result = where(value > 0, log1p(-ndtr_of_negative), where(value >= -_SQRT_2, log(ndtr_of_negative), tail))
+    return where(isnan(value), np.float32(np.nan), result)
+
+
+def _log_ndtr(x: ArrayLike) -> Array:
+    x = _as_float32(x)
+    with np.errstate(all="ignore"):  # as in _ndtr
+        result = _log_ndtr_value(_stop_gradient(x) if isinstance(x, Traced) else x)
+    if not isinstance(x, Traced):
+        return result
+
+    def vjp(cotangent: Traced) -> list[Array]:
+        upper = maximum(x, -_SQRT_2)  # each branch on inputs where it is finite, so that a hessian does not get 0 * nan
+        ratio_upper = _INV_SQRT_2PI * _exp_neg_half_square(upper) / _ndtr(upper)
+        ratio_lower = np.float32(np.sqrt(2 / np.pi)) / _erfcx_large(abs(x) * _SQRT_HALF)
+        return [cotangent * where(x >= -_SQRT_2, ratio_upper, ratio_lower)]
+
+    return _with_vjp(result, [x], vjp)
+
+
 # x * log(y) and x * log1p(y), as in JAX: 0 where x == 0 unless y is NaN, and the derivatives of the plain
 # products (log(y) for x, x / y for y), also at x == 0, where differentiating the `where` would give 0.
 def _x_times_log(x: ArrayLike, y: ArrayLike, log_function: Callable[[ArrayLike], Array],

@@ -55,6 +55,10 @@ CASES = [
     ("t", "logpdf", (X, np.float32(40.0))),
     ("t", "logpdf", (X, np.float32(1e5))),
     ("t", "pdf", (X, np.float32(4.0))),
+    ("norm", "cdf", (X,)),
+    ("norm", "cdf", (-X, np.float32(1.0), np.float32(2.0))),
+    ("norm", "logcdf", (X,)),
+    ("norm", "logcdf", (-X, np.float32(-1.0), np.float32(0.5))),
 ]
 
 
@@ -93,6 +97,12 @@ GRADIENT_CASES = [
     ("uniform", "cdf", (np.float32(0.7), np.float32(0.2), np.float32(1.5))),
     ("t", "logpdf", (np.float32(0.7), np.float32(3.0), np.float32(0.2), np.float32(1.5))),
     ("t", "logpdf", (np.float32(0.7), np.float32(30.0))),
+    ("norm", "cdf", (np.float32(-1.7), np.float32(0.2), np.float32(1.5))),
+    ("norm", "cdf", (np.float32(-8.0),)),
+    ("norm", "logcdf", (np.float32(0.4), np.float32(0.2), np.float32(1.5))),
+    ("norm", "logcdf", (np.float32(-8.0),)),
+    ("norm", "logcdf", (np.float32(-30.0), np.float32(1.0), np.float32(2.0))),
+    ("norm", "logcdf", (np.float32(4.0),)),
 ]
 
 
@@ -106,6 +116,31 @@ def test_gradients(case):
     expected_hessian = jax.hessian(lambda *inner: call("jax", distribution, function, inner), argnums)(*args)
     got_hessian = jaxort.hessian(lambda *inner: call("jaxort", distribution, function, inner), argnums)(*args)
     assert_tree_close(got_hessian, expected_hessian, tol=1e-4)
+
+
+
+# The normal CDF in its tails, against float64. 0.5 (1 + erf(x / sqrt 2)) was 0 at x = -6 (the CDF is 9.9e-10), its
+# log -inf (-20.7), and off by 2.6e-4 relative at x = -4; log(cdf) rounded the CDF to 1 for x >= 5.3. The comparisons
+# above use 1e-5 as an absolute tolerance too, which hides all of that. The errors here are at most 7 ulp (4e-7).
+NORM_POINTS = np.concatenate([-np.logspace(-3, 3, 400), np.logspace(-3, 1.6, 200), np.linspace(-14, 8, 500)]).astype(np.float32)
+
+
+def test_norm_cdf_tails_against_float64():
+    import scipy.special
+
+    points = NORM_POINTS.astype(np.float64)
+    expected = {"cdf": scipy.special.ndtr(points), "logcdf": scipy.special.log_ndtr(points)}
+    # d/dx log ndtr(x) = pdf / cdf, written with logs so that it stays finite far into the left tail
+    expected_grad = np.exp(-0.5 * points ** 2 - 0.5 * np.log(2 * np.pi) - expected["logcdf"])
+    norm = jaxort.scipy.stats.norm
+    for name in ("cdf", "logcdf"):
+        normal = np.abs(expected[name]) > 1.2e-38  # float32 subnormals (cdf below x = -13) are left out
+        for got in (jaxort.jit(getattr(norm, name))(NORM_POINTS), getattr(norm, name)(NORM_POINTS)):
+            relative = np.abs(np.asarray(got, np.float64) - expected[name])[normal] / np.abs(expected[name][normal])
+            assert relative.max() < 1e-6, (name, NORM_POINTS[normal][relative.argmax()], relative.max())
+    got_grad = np.asarray(jaxort.jit(jaxort.vmap(jaxort.grad(norm.logcdf)))(NORM_POINTS), np.float64)
+    normal = expected_grad > 1.2e-38
+    assert (np.abs(got_grad - expected_grad)[normal] / expected_grad[normal]).max() < 1e-6
 
 
 DIRICHLET_ALPHA = np.array([0.5, 2.0, 3.0], np.float32)

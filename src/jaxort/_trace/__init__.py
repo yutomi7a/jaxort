@@ -277,7 +277,7 @@ from ._shaping import (  # noqa: F401
     zeros,
     zeros_like,
 )
-from ._special import _betaln, _erf, _factorial, _gammaln, _logsumexp, _sigmoid, _xlog1py, _xlogy  # noqa: F401
+from ._special import _betaln, _erf, _factorial, _gammaln, _log_ndtr, _logsumexp, _ndtr, _sigmoid, _xlog1py, _xlogy  # noqa: F401
 from ._transforms import ShapeDtypeStruct, eval_shape, jit, vmap  # noqa: F401
 from ._types import (  # noqa: F401
     Array,
