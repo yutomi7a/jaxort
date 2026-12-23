@@ -12,7 +12,7 @@ In Pyodide, jaxort runs its models on onnxruntime-web. The calls stay ordinary s
 <!-- not run -->
 ```python
 import micropip
-await micropip.install("jaxort-0.5.0-py3-none-any.whl")   # URL of the wheel
+await micropip.install("jaxort-<version>-py3-none-any.whl")   # URL of the wheel
 
 import jaxort
 await jaxort.init_web()    # load onnxruntime-web now (otherwise at the first computation)

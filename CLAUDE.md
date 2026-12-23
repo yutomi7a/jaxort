@@ -92,10 +92,17 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
 - Commit messages are in English: a short imperative subject, then a body saying what was wrong
   (with a concrete number or example) and how it is fixed. End with a `Co-Authored-By: Claude` trailer.
 - Code comments, docstrings, error messages and docs are English only.
-- Bump the version only for a release, and only when the user asks for one. A push does not need a new version number.
-  A release is a separate "Bump the version to X.Y.Z" commit (minor for new features, patch for fixes) that changes
-  `pyproject.toml`, `src/jaxort/__init__.py`, `uv.lock` and the wheel file names in `README.md` and
-  `docs/user_guide/browser.md`; `grep -rn <old version>` finds any other place.
+- Change the version only for a release, and only when the user asks for one. A push, a new feature or a fix does not
+  need a new version number; features and fixes collect on `main` until the user decides to release them.
+  Between releases the version is the next patch release with `.dev0` (e.g. `0.5.1.dev0`), so a wheel built from
+  `main` is never mistaken for a released one.
+  A release is a separate "Bump the version to X.Y.Z" commit that drops `.devN` (or raises the number) and is
+  tagged `vX.Y.Z` and published; a version that is never published is a wasted number (0.4.0 and 0.5.0 were never
+  published). While jaxort is 0.x, a release is a patch release (0.5.1), new features included, as JAX does; a
+  minor release (0.6.0) is for breaking changes or a milestone, and only when the user asks for one.
+  Right after the release, a "Start X.Y.(Z+1).dev0" commit sets the next development version.
+  The version lives in `pyproject.toml`, `src/jaxort/__init__.py` and `uv.lock` (`tests/test_packaging.py` checks
+  that they agree); `grep -rn <old version>` finds any other place.
   Publishing is the user's step: a GitHub release `vX.Y.Z` runs `.github/workflows/publish.yml` (see
   `docs/developer_guide/contributing.md#releases`).
 - jaxodide (`../jaxodide`) keeps a copy of `_onnx.py` and `_runtime.py`. A fix to either that applies to jaxodide

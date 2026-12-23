@@ -2,6 +2,9 @@
 from importlib import metadata
 
 from packaging.requirements import Requirement
+from packaging.version import Version
+
+import jaxort
 
 
 def _requirements() -> dict[str, Requirement]:
@@ -40,3 +43,11 @@ def test_onnxruntime_outside_the_browser_only():
     marker = onnxruntime[0].marker
     assert marker is not None and not marker.evaluate({"sys_platform": "emscripten", "extra": ""})
     assert marker.evaluate({"sys_platform": "linux", "extra": ""})
+
+
+# The version is written in pyproject.toml (which sets the installed metadata) and in jaxort.__version__. publish.yml
+# refuses a tag that does not match both, so without this test a drift between them would only show at release time.
+# The version must also be in PEP 440's normal form ("0.5.1.dev0", not "0.5.1-dev"), the form the wheel name carries.
+def test_version_agrees_with_the_metadata():
+    assert jaxort.__version__ == metadata.version("jaxort")
+    assert str(Version(jaxort.__version__)) == jaxort.__version__

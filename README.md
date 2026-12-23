@@ -41,7 +41,7 @@ From a checkout of this repository:
 
 ```sh
 pip install .                   # plain Python: jaxort + onnxruntime
-uv build --wheel                # dist/jaxort-0.5.0-py3-none-any.whl, for Pyodide / marimo
+uv build --wheel                # dist/jaxort-<version>-py3-none-any.whl, for Pyodide / marimo
 ```
 
 jaxort depends on NumPy (2.0 or newer) and, in plain Python, on onnxruntime. In the browser it needs only NumPy:
@@ -137,7 +137,7 @@ The tests compare against real JAX, bit for bit where possible.
 
 ```python
 import micropip
-await micropip.install("jaxort-0.5.0-py3-none-any.whl")   # URL of the wheel
+await micropip.install("jaxort-<version>-py3-none-any.whl")   # URL of the wheel
 micropip.add_mock_package("jax", "0.4.30")                # an empty jax, for memo-lang's dependency on it
 await micropip.install("memo-lang==1.3.3")
 import jaxort
