@@ -233,3 +233,32 @@ def test_kinks_match_jax(name):
         got = np.asarray(jaxort.vmap(transform(func))(KINK_POINTS))
         expected = np.asarray(jax.vmap(real_transform(real_func))(KINK_POINTS))
         np.testing.assert_allclose(got, expected, rtol=1e-6, atol=1e-7, equal_nan=True)
+
+
+# d(x / y)/dy = -(x / y) / y, as in JAX. The rule -x / y^2 squared y: below |y| = 1e-19 that underflowed (d(0 / 1e-30)/dy
+# was 0 * inf = nan, JAX gives -0) and above 1.8e19 it overflowed (d(1e30 / 1e30)/dy was -0 instead of -1e-30).
+DIVISION_POINTS = np.array([0.0, -0.0, 1e-30, -1e-30, 1e-20, 1e-7, 0.5, -3.0, 1e10, 1e20, 1e30, -1e30, 3e38, np.inf, -np.inf, np.nan], np.float32)
+
+
+def test_divide_gradient_without_squaring():
+    numerators, denominators = (array.ravel() for array in np.meshgrid(DIVISION_POINTS, DIVISION_POINTS, indexing="ij"))
+    with np.errstate(all="ignore"):
+        for argnums in (0, 1, (0, 1)):
+            got = jaxort.jit(jaxort.vmap(jaxort.grad(jnp.divide, argnums=argnums)))(numerators, denominators)
+            expected = jax.jit(jax.vmap(jax.grad(real_jnp.divide, argnums=argnums)))(numerators, denominators)
+            for got_leaf, expected_leaf in zip(jax.tree_util.tree_leaves(got), jax.tree_util.tree_leaves(expected)):
+                got_leaf, expected_leaf = np.asarray(got_leaf), np.asarray(expected_leaf)
+                # XLA flushes subnormals such as 1 / 3e38 to 0 (hence atol), and so gets inf * 0 = nan for inf / 3e38,
+                # where onnxruntime gives -inf
+                flushed = np.isinf(numerators) & (np.abs(denominators) > 1e38) & np.isfinite(denominators)
+                np.testing.assert_allclose(got_leaf[~flushed], expected_leaf[~flushed], rtol=2e-7, atol=1.2e-38, equal_nan=True)
+                np.testing.assert_array_equal(np.signbit(got_leaf[~flushed]) | np.isnan(got_leaf[~flushed]),
+                                              np.signbit(expected_leaf[~flushed]) | np.isnan(expected_leaf[~flushed]))
+    for numerator, denominator, expected_grad in ((0.0, 1e-30, -0.0), (1e30, 1e30, -1e-30), (1.0, 1e-20, -np.inf), (2.0, 4.0, -0.125)):
+        got_grad = jaxort.grad(jnp.divide, argnums=1)(np.float32(numerator), np.float32(denominator))
+        np.testing.assert_array_equal(got_grad, np.float32(expected_grad))
+        assert np.signbit(got_grad) == np.signbit(np.float32(expected_grad))
+    # the second derivatives go through the rule's own formula
+    first, second = np.array([1.0, 2.0, -3.0], np.float32), np.array([0.5, 4.0, 1e-3], np.float32)
+    assert_tree_close(jaxort.vmap(jaxort.hessian(jnp.divide, argnums=(0, 1)))(first, second),
+                      jax.vmap(jax.hessian(real_jnp.divide, argnums=(0, 1)))(first, second), tol=1e-5)

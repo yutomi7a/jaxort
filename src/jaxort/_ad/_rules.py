@@ -41,9 +41,13 @@ def _vjp_mul(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: T
     return [_sum_to(cotangent * rhs, core.shape(lhs)), _sum_to(cotangent * lhs, core.shape(rhs))]
 
 
+# JAX's rule: with t = g / y and the quotient q = x / y, x_bar = t and y_bar = -q t. The textbook -g x / y^2 squares y,
+# which underflows for |y| < 1e-19 (d(0 / 1e-30)/dy was 0 * inf = nan, JAX: -0) and overflows for |y| > 1.8e19
+# (d(1e30 / 1e30)/dy was -0, JAX: -1e-30).
 def _vjp_div(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
-    lhs, rhs = _val(inputs[0]), _val(inputs[1])
-    return [_sum_to(cotangent / rhs, core.shape(lhs)), _sum_to(-cotangent * lhs / (rhs * rhs), core.shape(rhs))]
+    lhs, rhs, quotient = _val(inputs[0]), _val(inputs[1]), _val(output)
+    scaled = cotangent / rhs
+    return [_sum_to(scaled, core.shape(lhs)), _sum_to(-quotient * scaled, core.shape(rhs))]
 
 
 # fmod(a, b) = a - trunc(a / b) * b, where the truncated quotient is constant. (Integer Mod has no
