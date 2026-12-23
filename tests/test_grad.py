@@ -279,3 +279,21 @@ def test_arccosh_gradient():
             np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1.2e-38, equal_nan=True)
     assert np.isnan(jaxort.grad(jnp.arccosh)(np.float32(-2.0)))
     np.testing.assert_allclose(jaxort.grad(jnp.arccosh)(np.float32(1e20)), np.float32(1e-20), rtol=2e-7)
+
+
+# d/dx asinh(x) = rsqrt(x^2 + 1) with x scaled first, as JAX does: x^2 overflowed from |x| = 1.8e19 on, so the
+# derivative was 0 there (1e-20 at x = 1e20).
+ASINH_POINTS = np.array([-np.inf, -3e38, -1e30, -1e20, -1e19, -2.0, -0.0, 0.0, 1e-30, 1e-7, 0.5, 1.0, 10.0, 1e10, 4.6e18,
+                         1e19, 2e19, 1e20, 1e30, 3e38, np.inf, np.nan], np.float32)
+
+
+def test_arcsinh_gradient():
+    with np.errstate(all="ignore"):
+        for transform, real_transform in ((jaxort.grad, jax.grad), (lambda f: jaxort.grad(jaxort.grad(f)), lambda f: jax.grad(jax.grad(f)))):
+            got = np.asarray(jaxort.jit(jaxort.vmap(transform(jnp.arcsinh)))(ASINH_POINTS))
+            expected = np.asarray(jax.jit(jax.vmap(real_transform(real_jnp.arcsinh)))(ASINH_POINTS))
+            np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1.2e-38, equal_nan=True)  # atol: XLA flushes 1 / 3e38
+        reference = 1 / np.sqrt(ASINH_POINTS.astype(np.float64) ** 2 + 1)
+        got = np.asarray(jaxort.jit(jaxort.vmap(jaxort.grad(jnp.arcsinh)))(ASINH_POINTS), np.float64)
+    finite = np.isfinite(reference) & (reference > 1.2e-38)
+    assert np.max(np.abs(got - reference)[finite] / reference[finite]) < 2e-7

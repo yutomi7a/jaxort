@@ -50,6 +50,16 @@ def _vjp_div(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: T
     return [_sum_to(scaled, core.shape(lhs)), _sum_to(-quotient * scaled, core.shape(rhs))]
 
 
+# d/dx asinh(x) = rsqrt(x^2 + 1), computed as JAX does: with s = clip(|x| 2^-62, 1, 2^66) (a constant for the
+# derivative), (1 / s) rsqrt((x / s)^2 + (1 / s)^2). s is 1 up to |x| = 2^62, so nothing changes there, and above it
+# x^2 cannot overflow: rsqrt(x^2 + 1) was 0 from |x| = 1.8e19 on, where the derivative is 1 / |x|.
+def _asinh_derivative(operand: Array) -> Array:
+    scale = core._stop_gradient(core.clip(core.abs(operand) * np.float32(2.0 ** -62), 1.0, np.float32(2.0 ** 66)))
+    inverse_scale = 1.0 / scale
+    scaled = operand * inverse_scale
+    return inverse_scale * core._rsqrt(scaled * scaled + inverse_scale * inverse_scale)
+
+
 # fmod(a, b) = a - trunc(a / b) * b, where the truncated quotient is constant. (Integer Mod has no
 # gradient and never reaches this rule.)
 def _vjp_mod(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
@@ -278,7 +288,7 @@ _RULES: dict[str, Rule] = {
     "Asin": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt(1.0 - operand * operand)),
     "Acos": _unary(lambda operand, result, cotangent: -cotangent * core._rsqrt(1.0 - operand * operand)),
     "Atan": _unary(lambda operand, result, cotangent: cotangent / (1.0 + operand * operand)),
-    "Asinh": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt(operand * operand + 1.0)),
+    "Asinh": _unary(lambda operand, result, cotangent: cotangent * _asinh_derivative(operand)),
     # JAX's rsqrt(x - 1) rsqrt(x + 1): nan below 1, where acosh is nan; rsqrt((x - 1)(x + 1)) was 0.577 at x = -2,
     # and its product overflowed above 1.8e19 (0 instead of 1e-20 at x = 1e20)
     "Acosh": _unary(lambda operand, result, cotangent: cotangent * (core._rsqrt(operand - 1.0) * core._rsqrt(operand + 1.0))),
