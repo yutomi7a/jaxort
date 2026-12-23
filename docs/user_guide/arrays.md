@@ -89,8 +89,8 @@ instead:
 positive_total = jax.jit(lambda v: jnp.sum(jnp.where(v > 2, v, 0.0)))(x)
 ```
 
-A traced index that is out of bounds raises an onnxruntime error, where JAX clamps it. A negative index counts from
-the end in both.
+A negative index counts from the end. A traced index that is still out of bounds is clamped into its axis, as in JAX:
+`x[0, i]` with `i = 5` on an axis of size 3 reads `x[0, 2]`.
 
 ## Updating arrays
 

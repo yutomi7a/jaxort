@@ -69,7 +69,8 @@ def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
 
 # Combine the indices for the leading len(key) axes into one row-major flat index.
 # Returns (flat_index, stride), where stride is the product of the indexed axis sizes.
-# Negative indices count from the end of their axis.
+# Negative indices count from the end of their axis. As in JAX, every index is then clamped into its axis, constant
+# ones included: without the clamp, x[0, 5] on shape (2, 3) would read x[1, 2], one row further on.
 def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, int]:
     flat_index: ArrayLike | None = None
     stride = 1
@@ -79,9 +80,10 @@ def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, in
             raise NotImplementedError("mixing slices and traced indices")
         if isinstance(index, Traced):
             wide_index = _cast(index, I64)
-            index = where(wide_index < 0, wide_index + size, wide_index)  # i < 0 -> i + d
+            index = clip(where(wide_index < 0, wide_index + size, wide_index), 0, size - 1)  # i < 0 -> i + d, then clamp
         else:
-            index = np.asarray(index) % size  # i mod d
+            index = np.asarray(index, dtype=np.int64)
+            index = np.clip(np.where(index < 0, index + size, index), 0, size - 1)
         term = index * stride  # i_dim * prod_{j > dim} d_j
         # f = sum_dim i_dim * prod_{j > dim} d_j (row-major)
         flat_index = term if flat_index is None else cast("Array", flat_index) + term

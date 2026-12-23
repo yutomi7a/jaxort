@@ -195,6 +195,44 @@ def test_at_set_grad():
         assert_tree_close(got, expected, tol=1e-5)
 
 
+# An index out of bounds reads the nearest element along its own axis, as in JAX. The indices of the leading axes are
+# combined into one flat position, so without clamping each one, x[0, 5] on shape (2, 3, 4) read x[1, 2] and x[-3]
+# read x[1] (JAX: x[0, 2] and x[0]). Constant indices next to a traced one are clamped too.
+OUT_OF_BOUNDS = {
+    "second_axis": (lambda module, x, i: x[0, i], [5, -4, 3, -1, 2**31 - 1, -2**31]),
+    "first_axis": (lambda module, x, i: x[i], [2, -3, 7, -1]),
+    "both_axes": (lambda module, x, i: x[i, i], [4, -5]),
+    "constant_out_of_bounds": (lambda module, x, i: x[5, i], [0, 9]),
+    "constant_negative": (lambda module, x, i: x[i, -7], [1, -9]),
+    "index_array": (lambda module, x, i: x[module.stack([i, i + 1])], [-3, 1, 2]),
+    "constant_table": (lambda module, x, i: module.asarray(TABLE)[1, i], [3, -4, 1]),
+}
+TABLE = np.arange(6, dtype=np.float32).reshape(2, 3)
+BLOCK = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+
+
+@pytest.mark.parametrize("name", sorted(OUT_OF_BOUNDS))
+def test_traced_index_out_of_bounds_is_clamped(name):
+    function, indices = OUT_OF_BOUNDS[name]
+    # asarray: vmap passes the unmapped x on as a NumPy array, which cannot be indexed with a traced index (nor in JAX)
+    ours = lambda x, i: function(jnp, jnp.asarray(x), i)
+    theirs = lambda x, i: function(jax.numpy, jax.numpy.asarray(x), i)
+    for index in indices:
+        index = np.int32(index)
+        assert_tree_close(jaxort.jit(ours)(BLOCK, index), jax.jit(theirs)(BLOCK, index), exact=True)
+    stacked = np.array(indices, dtype=np.int32)
+    assert_tree_close(jaxort.vmap(ours, in_axes=(None, 0))(BLOCK, stacked),
+                      jax.vmap(theirs, in_axes=(None, 0))(BLOCK, stacked), exact=True)
+
+
+# The gradient of a clamped read goes to the element that was read.
+def test_traced_index_out_of_bounds_grad():
+    for index in (5, -4):
+        expected = jax.grad(lambda x: jax.numpy.sum(x[0, np.int32(index)] ** 2))(BLOCK)
+        got = jaxort.grad(lambda x, i: jnp.sum(x[0, i] ** 2))(BLOCK, np.int32(index))
+        assert_tree_close(got, expected, exact=True)
+
+
 def test_at_set_errors():
     with pytest.raises(NotImplementedError, match="slices and traced indices"):
         jaxort.jit(lambda x, i: x.at[i, 1:].set(0.0))(FLOATS, np.int32(0))
