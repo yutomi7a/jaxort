@@ -143,3 +143,36 @@ def test_arctan2_gradient_conventions():
         got = jaxort.grad(jnp.arctan2, argnums=(0, 1))(np.float32(first), np.float32(second))
         expected = jax.grad(jax.numpy.arctan2, argnums=(0, 1))(np.float32(first), np.float32(second))
         assert_tree_close(got, expected, tol=1e-5)
+
+
+# The gradient of hypot is (a / r, b / r). r itself overflows for legs above 2.4e38, so it was 0 at (3e38, 3e38), where
+# JAX gives 0.707; the directions are now computed from legs scaled by max(|a|, |b|). Their own derivatives (the
+# hessian of hypot) are the closed forms, since a / r differentiated as a quotient cancels for |b| << |a|
+# (d^2 hypot / da^2 at (-3, 1e-3) was 6e-8 instead of 3.7e-8).
+HYPOT_LEGS = np.array([0.0, -0.0, 1e-30, -1e-30, 1e-20, 0.5, -3.0, 1e19, 1e20, 1e30, 2e38, 3e38, -3e38, np.inf, -np.inf, np.nan], np.float32)
+
+
+@pytest.mark.parametrize("name", ["hypot", "arctan2"])
+def test_hypot_gradient_for_huge_legs(name):
+    first, second = (array.ravel() for array in np.meshgrid(HYPOT_LEGS, HYPOT_LEGS, indexing="ij"))
+    with np.errstate(all="ignore"):
+        got = jaxort.jit(jaxort.vmap(jaxort.grad(getattr(jnp, name), argnums=(0, 1))))(first, second)
+        expected = jax.jit(jax.vmap(jax.grad(getattr(jax.numpy, name), argnums=(0, 1))))(first, second)
+    for got_leaf, expected_leaf in zip(got, expected):
+        np.testing.assert_allclose(np.asarray(got_leaf), np.asarray(expected_leaf), rtol=2e-7, atol=1.2e-38, equal_nan=True)
+    if name == "hypot":
+        legs = np.array([[3e38, 3e38], [2e38, -3e38], [-3e38, 1e30]], np.float32)
+        wide = legs.astype(np.float64)
+        directions = wide / np.hypot(wide[:, :1], wide[:, 1:])
+        got_directions = np.stack([np.asarray(leaf) for leaf in jaxort.vmap(jaxort.grad(jnp.hypot, argnums=(0, 1)))(legs[:, 0], legs[:, 1])], axis=1)
+        np.testing.assert_allclose(got_directions, directions, rtol=2e-7)
+    # second derivatives against float64 closed forms, where the quotient form loses its digits
+    points = np.array([[0.5, 2.0], [-3.0, 1e-3], [1e-3, 7.0], [1e30, 2e30], [1.0, 0.0]], np.float32)
+    got_hessian = jaxort.vmap(jaxort.hessian(getattr(jnp, name), argnums=(0, 1)))(points[:, 0], points[:, 1])
+    assert_tree_close(got_hessian, jax.vmap(jax.hessian(getattr(jax.numpy, name), argnums=(0, 1)))(points[:, 0], points[:, 1]), tol=1e-5)
+    if name == "hypot":
+        a, b = points[:, 0].astype(np.float64), points[:, 1].astype(np.float64)
+        r = np.hypot(a, b)
+        np.testing.assert_allclose(np.asarray(got_hessian[0][0]), b * b / r ** 3, rtol=1e-6)
+        np.testing.assert_allclose(np.asarray(got_hessian[1][1]), a * a / r ** 3, rtol=1e-6)
+        np.testing.assert_allclose(np.asarray(got_hessian[0][1]), -a * b / r ** 3, rtol=1e-6)

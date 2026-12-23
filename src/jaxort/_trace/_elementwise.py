@@ -250,11 +250,27 @@ def copysign(x1: ArrayLike, x2: ArrayLike) -> Array:
 
 
 def _hypot_directions(a: Traced, b: Traced) -> tuple[Array, Array, Array]:
-    """(r, a / r, b / r) for r = hypot(a, b), with JAX's value sign(a) for a / r when a is infinite and b finite."""
+    """(r, a / r, b / r) for r = hypot(a, b), with JAX's value sign(a) for a / r when a is infinite and b finite.
+
+    a / r is computed as (a / m) / hypot(a / m, b / m) with m = max(|a|, |b|): the same value, but its hypot lies in
+    [1, sqrt 2]. With r itself, r overflowed for legs above 2.4e38, and a / r was 0 at (3e38, 3e38), where it is 0.707.
+    The derivatives of the two directions (second derivatives of hypot) are given by their closed forms,
+    d(a / r)/da = (b / r)^2 / r, d(a / r)/db = d(b / r)/da = -(a / r)(b / r) / r, d(b / r)/db = (a / r)^2 / r:
+    differentiating a / r as a quotient gives 1 / r - a^2 / r^3, which cancels when |b| << |a| (d^2 hypot / da^2 at
+    (-3, 1e-3) came out as 6e-8, not 3.7e-8)."""
     r = hypot(a, b)
-    first, second = a / r, b / r
-    first = where(isinf(a) & (abs(b) < np.inf), sign(a), first)
-    second = where(isinf(b) & (abs(a) < np.inf), sign(b), second)
+    a_value, b_value = _stop_gradient(a), _stop_gradient(b)  # values only; the derivatives come from the rules below
+    largest = maximum(abs(a_value), abs(b_value))
+    # unscaled at the origin (a / r stays 0 / 0 = nan) and for an infinite leg (a finite a gets a / inf = 0, inf / inf
+    # would be nan; the infinite one is set below)
+    scale = where((largest == 0) | isinf(largest), 1.0, largest)
+    scaled_a, scaled_b = a_value / scale, b_value / scale
+    scaled_r = hypot(scaled_a, scaled_b)
+    first_value, second_value = scaled_a / scaled_r, scaled_b / scaled_r
+    first_value = where(isinf(a_value) & (abs(b_value) < np.inf), sign(a_value), first_value)
+    second_value = where(isinf(b_value) & (abs(a_value) < np.inf), sign(b_value), second_value)
+    first = _with_vjp(first_value, [a, b], lambda cotangent: [cotangent * (second * second / r), -cotangent * (first * second / r)])
+    second = _with_vjp(second_value, [a, b], lambda cotangent: [-cotangent * (first * second / r), cotangent * (first * first / r)])
     return r, first, second
 
 
