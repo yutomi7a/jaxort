@@ -167,7 +167,7 @@ class Traced:
         return _reduce("ReduceMin", self, axis, keepdims)  # min over the axes
 
     def mean(self, axis: Axis = None, keepdims: bool = False) -> Array:
-        return mean(self, axis, keepdims)
+        return mean(self, axis, keepdims=keepdims)
 
     def ravel(self) -> Array:  # (d_0, ..., d_{n-1}) -> (prod d_i,), row-major
         return reshape(self, (-1,))

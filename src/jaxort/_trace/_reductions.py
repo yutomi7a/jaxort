@@ -8,13 +8,13 @@ from typing import Any, cast
 import numpy as np
 
 from . import _graph
-from ._arithmetic import equal
+from ._arithmetic import add, equal
 from ._array import Traced, _as_constant
-from ._elementwise import isnan, maximum, sqrt
-from ._primitives import _binary, _cast, _normalize_axes
+from ._elementwise import isnan, maximum, minimum, sqrt
+from ._primitives import _binary, _cast, _normalize_axes, shape
 from ._select import where
 from ._shaping import array, broadcast_to, concatenate, expand_dims, moveaxis, ravel, reshape
-from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32, _WIDENED
+from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32, _WIDENED, _canonical_dtype
 
 
 # For max / min / argmax / argmin, uint32 is shifted into the int32 range instead (which keeps the order),
@@ -50,16 +50,75 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
 
-def min(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
-    return x.min(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.min(x, axis=axis, keepdims=keepdims, **kwargs))
+def _reject_out(name: str, out: None) -> None:
+    if out is not None:
+        raise NotImplementedError(f"The 'out' argument to jnp.{name} is not supported.")  # JAX's message
 
 
-# The element count comes from the static shape, so it is a constant in the graph.
-def mean(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
-    if not isinstance(x, Traced):
-        return _as_constant(np.mean(x, axis=axis, keepdims=keepdims, **kwargs))
-    count = int(np.prod([x.shape[dim] for dim in _normalize_axes(x, axis)]))
-    return _cast(x, F32).sum(axis, keepdims) / count  # mean = (1 / N) sum x_i, N = product of the reduced sizes
+# The value that leaves a reduction unchanged, given to the elements a `where` mask leaves out.
+def _identity(op_type: str, dtype: np.dtype) -> float | int | bool:
+    if op_type == "ReduceSum":
+        return 0
+    if dtype == BOOL:
+        return op_type == "ReduceMin"  # max over nothing is False, min over nothing is True
+    if dtype.kind == "f":
+        return -np.inf if op_type == "ReduceMax" else np.inf
+    limits = np.iinfo(dtype)
+    return int(limits.min) if op_type == "ReduceMax" else int(limits.max)
+
+
+# sum / max / min with JAX's dtype, initial and where. As in JAX, the input is cast to `dtype` first, the elements
+# outside `where` count as the identity, and `initial` is combined with the result: x_1 + ... + x_n + initial,
+# max(x_1, ..., x_n, initial).
+def _masked_reduce(op_type: str, numpy_func: Callable[..., Any], x: ArrayLike, axis: Axis, dtype: DTypeLike | None,
+                   keepdims: bool, initial: ArrayLike | None, where_mask: ArrayLike | None) -> Array:
+    if not builtins.any(isinstance(value, Traced) for value in (x, initial, where_mask)):
+        options: dict[str, Any] = {"dtype": dtype} if dtype is not None else {}
+        options.update({"initial": initial} if initial is not None else {})
+        options.update({"where": where_mask} if where_mask is not None else {})
+        return _as_constant(numpy_func(x, axis=axis, keepdims=keepdims, **options))
+    if where_mask is not None and initial is None and op_type != "ReduceSum":
+        name = "max" if op_type == "ReduceMax" else "min"  # JAX's message
+        raise ValueError(f"reduction operation {name} does not have an identity, so to use a where mask one has "
+                         "to specify 'initial'")
+    value = array(x) if not isinstance(x, Traced) else x
+    if dtype is not None:
+        value = value.astype(_canonical_dtype(dtype))
+    if where_mask is not None:
+        value = where(where_mask, value, _identity(op_type, np.dtype(value.dtype)))
+    result = _reduce(op_type, value, axis, keepdims) if isinstance(value, Traced) else \
+        _as_constant(numpy_func(value, axis=axis, keepdims=keepdims))
+    if initial is not None:
+        combine = {"ReduceSum": add, "ReduceMax": maximum, "ReduceMin": minimum}[op_type]
+        result = combine(result, initial)
+        result = result.astype(value.dtype)  # initial does not change the dtype, as in JAX
+    return result
+
+
+def min(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = False, initial: ArrayLike | None = None,
+        where: ArrayLike | None = None) -> Array:
+    _reject_out("min", out)
+    return _masked_reduce("ReduceMin", np.min, a, axis, None, keepdims, initial, where)
+
+
+# The element count comes from the static shape, so it is a constant in the graph; with `where` it is the number of
+# selected elements.
+def mean(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False, *,
+         where: ArrayLike | None = None) -> Array:
+    _reject_out("mean", out)
+    if not isinstance(a, Traced) and not isinstance(where, Traced):
+        options: dict[str, Any] = {"dtype": dtype} if dtype is not None else {}
+        options.update({"where": where} if where is not None else {})
+        return _as_constant(np.mean(a, axis=axis, keepdims=keepdims, **options))
+    result_dtype = F32 if dtype is None else _canonical_dtype(dtype)
+    if result_dtype.kind != "f":
+        raise NotImplementedError("jnp.mean on traced values only supports a floating-point dtype")
+    value = _cast(a, F32) if isinstance(a, Traced) else array(a).astype(F32)
+    if where is None:  # then `a` is the traced value
+        count: Array | int = int(np.prod([value.shape[dim] for dim in _normalize_axes(cast(Traced, value), axis)]))
+    else:  # n = the number of selected elements along the reduced axes
+        count = sum(broadcast_to(where, shape(value)), axis=axis, dtype=F32, keepdims=keepdims)
+    return sum(value, axis=axis, keepdims=keepdims, where=where) / count  # mean = (1 / n) sum x_i
 
 
 # Mean of squared deviations; ddof lowers the divisor (sample variance for ddof=1).
@@ -106,12 +165,17 @@ def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
     return _cast(Traced(_graph.current.op("CumSum", [x.name, _graph.current.const(dim + 1, I64)]), x.shape, x.dtype), result_dtype)
 
 
-def sum(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
-    return x.sum(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.sum(x, axis=axis, keepdims=keepdims, **kwargs))
+# promote_integers changes nothing here: the only integer types are 32 bits wide, which JAX keeps.
+def sum(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False,
+        initial: ArrayLike | None = None, where: ArrayLike | None = None, promote_integers: bool = True) -> Array:
+    _reject_out("sum", out)
+    return _masked_reduce("ReduceSum", np.sum, a, axis, dtype, keepdims, initial, where)
 
 
-def max(x: ArrayLike, axis: Axis = None, keepdims: bool = False, **kwargs: Any) -> Array:
-    return x.max(axis, keepdims) if isinstance(x, Traced) else _as_constant(np.max(x, axis=axis, keepdims=keepdims, **kwargs))
+def max(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = False, initial: ArrayLike | None = None,
+        where: ArrayLike | None = None) -> Array:
+    _reject_out("max", out)
+    return _masked_reduce("ReduceMax", np.max, a, axis, None, keepdims, initial, where)
 
 
 # all / any: reduce the truth values as int32 with min / max, then compare with zero.
@@ -168,13 +232,13 @@ def ptp(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = Fals
     """Range of the values, max - min."""
     if not isinstance(a, Traced):
         return _as_constant(np.ptp(a, axis=axis, keepdims=keepdims))
-    return max(a, axis, keepdims) - min(a, axis, keepdims)
+    return max(a, axis, keepdims=keepdims) - min(a, axis, keepdims=keepdims)
 
 
 def count_nonzero(a: ArrayLike, axis: Axis = None, keepdims: bool = False) -> Array:
     if not isinstance(a, Traced):
         return _as_constant(np.count_nonzero(a, axis=axis, keepdims=keepdims).astype(np.int32))
-    return sum(a != 0, axis, keepdims)  # the number of True values, an int32
+    return sum(a != 0, axis, keepdims=keepdims)  # the number of True values, an int32
 
 
 # Cumulative product. ONNX has no CumProd, so the products are formed in log2(n) rounds: in round k each element is
@@ -247,7 +311,7 @@ def cumulative_prod(x: ArrayLike, /, *, axis: int | None = None, dtype: DTypeLik
 def nansum(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False) -> Array:
     if not isinstance(a, Traced):
         return _as_constant(np.nansum(a, axis=axis, dtype=dtype, keepdims=keepdims))
-    return sum(_nan_filled(a, 0.0), axis, keepdims) if dtype is None else sum(_nan_filled(a, 0.0), axis, keepdims).astype(dtype)
+    return sum(_nan_filled(a, 0.0), axis, keepdims=keepdims) if dtype is None else sum(_nan_filled(a, 0.0), axis, keepdims=keepdims).astype(dtype)
 
 
 def nanprod(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, keepdims: bool = False) -> Array:
@@ -261,8 +325,8 @@ def nanmean(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out
     if not isinstance(a, Traced):
         return _as_constant(np.nanmean(a, axis=axis, dtype=dtype, keepdims=keepdims))
     if a.dtype.kind != "f":
-        return mean(a, axis, keepdims)
-    count = sum(~isnan(a), axis, keepdims)  # n = number of values that are not nan
+        return mean(a, axis, keepdims=keepdims)
+    count = sum(~isnan(a), axis, keepdims=keepdims)  # n = number of values that are not nan
     return nansum(a, axis, keepdims=keepdims) / count
 
 
@@ -272,8 +336,8 @@ def nanvar(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out:
     if a.dtype.kind != "f":
         return var(a, axis, keepdims, ddof)
     deviation = cast(Traced, where(isnan(a), 0.0, a - nanmean(a, axis, keepdims=True)))  # nan entries add nothing
-    count = sum(~isnan(a), axis, keepdims)
-    return sum(deviation * deviation, axis, keepdims) / maximum(count - ddof, 0)  # sum d_i^2 / (n - ddof)
+    count = sum(~isnan(a), axis, keepdims=keepdims)
+    return sum(deviation * deviation, axis, keepdims=keepdims) / maximum(count - ddof, 0)  # sum d_i^2 / (n - ddof)
 
 
 def nanstd(a: ArrayLike, axis: Axis = None, dtype: DTypeLike | None = None, out: None = None, ddof: int = 0, keepdims: bool = False) -> Array:
@@ -284,10 +348,10 @@ def _nan_extremum(numpy_func: Callable[..., Any], reducer: Callable[..., Array],
     if not isinstance(a, Traced):
         return _as_constant(numpy_func(a, axis=axis, keepdims=keepdims))
     if a.dtype.kind != "f":
-        return reducer(a, axis, keepdims)
+        return reducer(a, axis, keepdims=keepdims)
     nans = isnan(a)
     # nans are replaced by -inf (for max) so they never win; a slice of only nans stays nan
-    return where(all(nans, axis, keepdims), np.nan, reducer(where(nans, fill, a), axis, keepdims))
+    return where(all(nans, axis, keepdims), np.nan, reducer(where(nans, fill, a), axis, keepdims=keepdims))
 
 
 def nanmax(a: ArrayLike, axis: Axis = None, out: None = None, keepdims: bool = False) -> Array:

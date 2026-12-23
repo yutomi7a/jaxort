@@ -131,3 +131,43 @@ def test_average_errors():
         jaxort.jit(lambda x: jnp.average(x, axis=1, weights=np.ones(3, dtype=np.float32)))(PLAIN[:, :2])
     with pytest.raises(ValueError, match="axis must be specified"):
         jaxort.jit(lambda x: jnp.cumulative_sum(x))(PLAIN)
+
+
+# dtype, initial and where of sum / max / min / mean. On traced values they were dropped without an error, so
+# jnp.sum(x, where=x > 0) summed every element (0.26 instead of 3.53 on a 3 x 4 normal sample).
+COLUMNS = np.array([True, False, True, True])
+OPTIONS = {
+    "sum_where": lambda m, x: (m.sum(x, where=x > 0), m.sum(x, axis=0, where=x > 0), m.sum(x, axis=1, keepdims=True, where=COLUMNS)),
+    "sum_initial": lambda m, x: (m.sum(x, initial=10.0), m.sum(x, axis=1, initial=-1.0, where=x < 2)),
+    "sum_dtype": lambda m, x: (m.sum(x, dtype=np.int32), m.sum(x > 0, axis=0, dtype=np.float32), m.sum(x, axis=1, dtype=np.float32)),
+    "max_initial": lambda m, x: (m.max(x, initial=5.0), m.max(x, axis=1, initial=2.5), m.amax(x, axis=0, initial=-10.0, keepdims=True)),
+    "max_where": lambda m, x: (m.max(x, axis=0, where=x < 2, initial=-5.0), m.max(x, where=x > 100, initial=-1.0)),
+    "min_where": lambda m, x: (m.min(x, axis=1, where=x > 0, initial=50.0), m.amin(x, initial=1.0, where=COLUMNS)),
+    "mean_where": lambda m, x: (m.mean(x, where=x > 0), m.mean(x, axis=0, keepdims=True, where=x > 0), m.mean(x, axis=1, where=x > 5)),
+    "mean_dtype": lambda m, x: (m.mean(x, dtype=np.float32), m.mean(x, axis=0, dtype=np.float32, where=x != 0)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(OPTIONS))
+def test_reduction_options(name):
+    compare(OPTIONS[name], PLAIN)
+    if name not in ("sum_where", "min_where"):  # COLUMNS has 4 entries; INTEGERS has 3 columns
+        compare(OPTIONS[name], INTEGERS)
+
+
+# The elements left out by `where` get no gradient; `initial` takes the gradient where it is the maximum.
+@pytest.mark.parametrize("name", ["sum_where", "sum_initial", "max_initial", "max_where", "min_where", "mean_where"])
+def test_reduction_option_gradients(name):
+    function = OPTIONS[name]
+    def loss(module, x):
+        return sum(module.sum(leaf * (index + 1)) for index, leaf in enumerate(jax.tree_util.tree_leaves(function(module, x * x))))
+    with np.errstate(all="ignore"):
+        assert_tree_close(jaxort.grad(lambda x: loss(jnp, x))(PLAIN), jax.grad(lambda x: loss(jax.numpy, x))(PLAIN), tol=1e-5)
+
+
+def test_reduction_option_errors():
+    for module, run in ((jnp, jaxort.jit), (jax.numpy, jax.jit)):
+        with pytest.raises(ValueError, match="to use a where mask one has to specify 'initial'"):
+            run(lambda x: module.max(x, where=x > 0))(PLAIN)
+        with pytest.raises(NotImplementedError, match="The 'out' argument to jnp.sum is not supported"):
+            run(lambda x: module.sum(x, out=x))(PLAIN)
