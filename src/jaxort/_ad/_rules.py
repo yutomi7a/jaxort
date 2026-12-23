@@ -279,7 +279,9 @@ _RULES: dict[str, Rule] = {
     "Acos": _unary(lambda operand, result, cotangent: -cotangent * core._rsqrt(1.0 - operand * operand)),
     "Atan": _unary(lambda operand, result, cotangent: cotangent / (1.0 + operand * operand)),
     "Asinh": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt(operand * operand + 1.0)),
-    "Acosh": _unary(lambda operand, result, cotangent: cotangent * core._rsqrt((operand - 1.0) * (operand + 1.0))),
+    # JAX's rsqrt(x - 1) rsqrt(x + 1): nan below 1, where acosh is nan; rsqrt((x - 1)(x + 1)) was 0.577 at x = -2,
+    # and its product overflowed above 1.8e19 (0 instead of 1e-20 at x = 1e20)
+    "Acosh": _unary(lambda operand, result, cotangent: cotangent * (core._rsqrt(operand - 1.0) * core._rsqrt(operand + 1.0))),
     "Atanh": _unary(lambda operand, result, cotangent: (1.0 / (1.0 + operand)) * (cotangent / (1.0 - operand))),
     "ReduceSum": _vjp_reduce_sum, "ReduceMax": _vjp_reduce_minmax, "ReduceMin": _vjp_reduce_minmax,
     "ReduceLogSumExp": _vjp_logsumexp, "ReduceProd": _vjp_reduce_prod,

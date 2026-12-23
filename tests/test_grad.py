@@ -262,3 +262,20 @@ def test_divide_gradient_without_squaring():
     first, second = np.array([1.0, 2.0, -3.0], np.float32), np.array([0.5, 4.0, 1e-3], np.float32)
     assert_tree_close(jaxort.vmap(jaxort.hessian(jnp.divide, argnums=(0, 1)))(first, second),
                       jax.vmap(jax.hessian(real_jnp.divide, argnums=(0, 1)))(first, second), tol=1e-5)
+
+
+# d/dx acosh(x) = rsqrt(x - 1) rsqrt(x + 1), JAX's form. rsqrt((x - 1)(x + 1)) was finite below -1, where acosh is nan
+# (0.577 at x = -2), and its product overflowed above 1.8e19 (0 instead of 1e-20 at x = 1e20).
+ACOSH_POINTS = np.array([-np.inf, -1e20, -2.0, -1.0, -0.5, -0.0, 0.0, 0.5, 0.9999999, 1.0, 1.0000001, 1.5, 2.0, 10.0,
+                         1e10, 1e19, 1e20, 1e30, 3e38, np.inf, np.nan], np.float32)
+
+
+def test_arccosh_gradient():
+    with np.errstate(all="ignore"):
+        for transform, real_transform in ((jaxort.grad, jax.grad), (lambda f: jaxort.grad(jaxort.grad(f)), lambda f: jax.grad(jax.grad(f)))):
+            got = np.asarray(jaxort.jit(jaxort.vmap(transform(jnp.arccosh)))(ACOSH_POINTS))
+            expected = np.asarray(jax.jit(jax.vmap(real_transform(real_jnp.arccosh)))(ACOSH_POINTS))
+            # atol: XLA flushes subnormal results such as acosh'(3e38) = 3.3e-39 to 0
+            np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1.2e-38, equal_nan=True)
+    assert np.isnan(jaxort.grad(jnp.arccosh)(np.float32(-2.0)))
+    np.testing.assert_allclose(jaxort.grad(jnp.arccosh)(np.float32(1e20)), np.float32(1e-20), rtol=2e-7)
