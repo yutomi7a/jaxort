@@ -5,6 +5,7 @@ from _compare import assert_tree_close
 
 import jaxort
 import jaxort.numpy as jnp
+import jaxort.scipy.special
 
 jax = pytest.importorskip("jax")
 
@@ -121,3 +122,50 @@ def test_logaddexp_derivatives(name):
     assert_tree_close(jaxort.grad(function)(np.float32(3.0), np.float32(3.0)), np.float32(0.5))
     assert_tree_close(jaxort.grad(lambda x: jnp.sum(function(x, np.array([1.0, 2.0, 3.0], dtype=np.float32))))(np.float32(2.0)),
                       jax.grad(lambda x: jax.numpy.sum(reference(x, np.array([1.0, 2.0, 3.0], dtype=np.float32))))(np.float32(2.0)), tol=1e-5)
+
+
+# sigmoid and the logaddexp gradients (logistic functions of a - b) in relative error against float64. onnxruntime's
+# Sigmoid kernel is an approximation: sigmoid(-10) was off by 2e-4 relative, sigmoid(-15) by 17%, and from -18 on it
+# was 0 (sigmoid(-50) = 1.9e-22), so the gradient of logaddexp(0, 20) for the smaller operand was 0 instead of 2.1e-9.
+# The tolerances above (1e-5, also absolute) hide all of that.
+SIGMOID_POINTS = np.concatenate([np.linspace(-87, 30, 2000), [-1e-30, -0.0, 0.0, 1e-30]]).astype(np.float32)
+
+
+def relative_error(got, expected):
+    got, expected = np.asarray(got, np.float64), np.asarray(expected, np.float64)
+    normal = np.abs(expected) > 1.2e-38  # float32 subnormals left out: XLA flushes them, onnxruntime does not
+    return np.max(np.abs(got - expected)[normal] / np.abs(expected[normal]))
+
+
+SIGMOIDS = {"nn.sigmoid": jaxort.nn.sigmoid, "lax.logistic": jaxort.lax.logistic, "scipy.special.expit": jaxort.scipy.special.expit}
+
+
+@pytest.mark.parametrize("name", sorted(SIGMOIDS))
+def test_sigmoid_accuracy(name):
+    function = SIGMOIDS[name]
+    points = SIGMOID_POINTS.astype(np.float64)
+    expected = 1 / (1 + np.exp(-points))
+    assert relative_error(jaxort.jit(function)(SIGMOID_POINTS), expected) < 3e-7
+    assert relative_error(function(SIGMOID_POINTS), expected) < 3e-7
+    # sigma' = sigma (1 - sigma), JAX's rule; relative accuracy is lost only where 1 - sigma rounds (x > 0)
+    negative = SIGMOID_POINTS[SIGMOID_POINTS < 0]
+    expected_grad = np.exp(-np.abs(negative.astype(np.float64))) / (1 + np.exp(-np.abs(negative.astype(np.float64)))) ** 2
+    assert relative_error(jaxort.jit(jaxort.vmap(jaxort.grad(function)))(negative), expected_grad) < 1e-6
+    with np.errstate(all="ignore"):
+        assert_tree_close(jaxort.vmap(jaxort.grad(function))(SIGMOID_POINTS), jax.vmap(jax.grad(jax.nn.sigmoid))(SIGMOID_POINTS), tol=1e-6)
+        assert_tree_close(jaxort.vmap(jaxort.hessian(function))(SIGMOID_POINTS), jax.vmap(jax.hessian(jax.nn.sigmoid))(SIGMOID_POINTS), tol=1e-5)
+    edges = np.array([np.inf, -np.inf, np.nan, -100.0, 100.0], np.float32)
+    assert_tree_close(jaxort.jit(function)(edges), jax.nn.sigmoid(edges), exact=True)
+
+
+@pytest.mark.parametrize("name", ["logaddexp", "logaddexp2"])
+def test_logaddexp_gradient_accuracy(name):
+    gaps = np.linspace(0.0, 60.0, 601).astype(np.float32)
+    zeros = np.zeros_like(gaps)
+    got_small, got_large = jaxort.jit(jaxort.vmap(jaxort.grad(getattr(jnp, name), argnums=(0, 1))))(zeros, gaps)
+    scale = np.log(2.0) if name == "logaddexp2" else 1.0
+    gap = gaps.astype(np.float64) * scale
+    # d/da at a = 0, b = gap: sigma(-gap). In base 2 this is JAX's sigma(-gap ln 2), and rounding gap ln 2 to float32
+    # costs up to 2e-6 relative at gap = 60 (JAX's own error is the same, 2.03e-6).
+    assert relative_error(got_small, 1 / (1 + np.exp(gap))) < (3e-6 if name == "logaddexp2" else 3e-7)
+    assert relative_error(got_large, 1 / (1 + np.exp(-gap))) < 3e-7
