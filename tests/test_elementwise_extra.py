@@ -106,6 +106,37 @@ def test_sinc_derivatives():
     assert abs(float(jaxort.grad(jaxort.grad(jnp.sinc))(np.float32(0.0))) + np.pi ** 2 / 3) < 1e-5
 
 
+
+# sinc'(x) against float64 with the same exact range reduction x = n + r. cos(pi x) rounded pi x in float32 first:
+# sinc'(100.5) was off by 0.3%, sinc'(1e10) had the wrong sign (-1.0e-10 for 1e-10) and sinc'(3e38) was nan. The error
+# is measured against the size of the terms of (-1)^n (cos(pi r) - sin(pi r) / (pi x)) / x, since sinc' crosses zero.
+SINC_POINTS = np.concatenate([np.linspace(-6, 6, 2401), np.linspace(-300, 300, 1201),
+                              [0.1, 0.25, 0.2500001, 100.5, 1e5 + 0.5, 1e10, -1e10, 1e20, 1e30, 3e38, -3e38]]).astype(np.float32)
+
+
+def test_sinc_derivative_accuracy():
+    got = np.asarray(jaxort.jit(jaxort.vmap(jaxort.grad(jnp.sinc)))(SINC_POINTS), np.float64)
+    wide = SINC_POINTS.astype(np.float64)
+    nearest = np.rint(wide)
+    remainder = wide - nearest
+    sign = np.where(np.fmod(nearest, 2) == 0, 1.0, -1.0)
+    with np.errstate(invalid="ignore"):  # 0 / 0 at x = 0, which is not checked below
+        expected = sign * (np.cos(np.pi * remainder) - np.sin(np.pi * remainder) / (np.pi * wide)) / wide
+        term_size = (np.abs(np.cos(np.pi * remainder)) + np.abs(np.sin(np.pi * remainder) / (np.pi * wide))) / np.abs(wide)
+    checked = np.abs(wide) >= 0.1  # below, the series is used (covered by test_sinc_derivatives)
+    assert np.max(np.abs(got - expected)[checked] / term_size[checked]) < 1e-6
+    np.testing.assert_allclose(got[SINC_POINTS == np.float32(100.5)], -1 / (np.pi * 100.5 ** 2), rtol=1e-6)
+    assert got[SINC_POINTS == np.float32(1e10)][0] > 0
+    # infinities give 0 and both zeros +0, as in JAX; the second derivative still goes through the series at 0
+    edges = np.array([np.inf, -np.inf, 0.0, -0.0, np.nan], np.float32)
+    edge_grads = np.asarray(jaxort.vmap(jaxort.grad(jnp.sinc))(edges))
+    expected_edges = np.asarray(jax.vmap(jax.grad(jax.numpy.sinc))(edges))
+    np.testing.assert_array_equal(edge_grads, expected_edges)
+    np.testing.assert_array_equal(np.signbit(edge_grads), np.signbit(expected_edges))
+    small = SINC_POINTS[np.abs(SINC_POINTS) <= 6]
+    assert_tree_close(jaxort.vmap(jaxort.grad(jaxort.grad(jnp.sinc)))(small), jax.vmap(jax.grad(jax.grad(jax.numpy.sinc)))(small), tol=1e-4)
+
+
 def test_arctan2_gradient_conventions():
     # the origin gives nan (0 / 0) as in JAX; the angle does not depend on the scale
     for first, second in ((0.0, 0.0), (1e30, 1e30), (1e-30, 1e-30), (1.0, 0.0), (0.0, -1.0)):

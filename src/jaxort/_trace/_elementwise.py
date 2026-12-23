@@ -388,17 +388,34 @@ def heaviside(x1: ArrayLike, x2: ArrayLike) -> Array:
     return where(_operand(x1) < 0, 0.0, where(_operand(x1) > 0, 1.0, where(isnan(x1), x1, x2)))
 
 
-# d/dx sinc(x) = (cos(pi x) - sinc(x)) / x, which loses its digits for small x: there the series of the derivative is used.
+# d/dx sinc(x) = (cos(pi x) - sinc(x)) / x. With x = n + r, n the nearest integer (a constant for the derivative) and
+# r = x - n exact, cos(pi x) = (-1)^n cos(pi r) and sinc(x) = (-1)^n sin(pi r) / (pi x), so
+# sinc'(x) = (-1)^n (cos(pi r) - sin(pi r) / (pi x)) / x. cos(pi x) in float32 rounded pi x first: sinc'(100.5) was off
+# by 0.3%, sinc'(1e10) had the wrong sign and sinc'(3e38) was nan. cos(pi r) is taken as sin(pi (1/2 - |r|)) for
+# |r| > 1/4, which keeps its relative accuracy near r = +-1/2 (0.5 - |r| is exact there). Dividing by x twice rather
+# than by x^2 avoids overflow. Small x loses its digits to the subtraction: there the series of the derivative is used.
 _SINC_SERIES = [(-1) ** k * 2 * k * np.pi ** (2 * k) / float(np.prod(np.arange(1.0, 2 * k + 2))) for k in range(1, 7)]
 
 
 def _sinc_derivative(x: Traced) -> Array:
     small = abs(x) < 0.1
-    safe = where(small, 1.0, x)
     squared, polynomial = x * x, _SINC_SERIES[-1]
     for coefficient in reversed(_SINC_SERIES[:-1]):
         polynomial = polynomial * squared + coefficient
-    return where(small, x * polynomial, (cos(np.pi * safe) - sinc(safe)) / safe)  # the series: sum_k (-1)^k 2k pi^2k x^(2k-1) / (2k+1)!
+    infinite = isinf(x)
+    safe = where(small | infinite, 1.0, x)  # each branch on inputs where it is finite
+    nearest = _stop_gradient(rint(safe))
+    remainder = safe - nearest  # exact (Sterbenz), in [-1/2, 1/2]
+    magnitude = abs(remainder)
+    cos_pi_remainder = where(magnitude > 0.25, sin(np.pi * (0.5 - magnitude)), cos(np.pi * remainder))
+    sign = where(fmod(nearest, 2.0) == 0, 1.0, -1.0)  # (-1)^n
+    large = sign * (cos_pi_remainder - sin(np.pi * remainder) / (np.pi * safe)) / safe
+    # the series: sum_k (-1)^k 2k pi^2k x^(2k-1) / (2k+1)!. At x = 0 it is -0 for x = +0; s - stop_gradient(s) = +0
+    # there keeps the derivative of s, as JAX does (x + 0.0 would not do: onnxruntime's graph optimizer drops an Add
+    # of 0, and a where on x == 0 would cut the second derivative)
+    series = x * polynomial
+    series = where(x == 0, series - _stop_gradient(series), series)
+    return where(small, series, where(infinite, 0.0, large))
 
 
 def sinc(x: ArrayLike) -> Array:
