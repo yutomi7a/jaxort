@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 from types import ModuleType
 
-from . import _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
+from . import _jax_js, _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
 from ._ad import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
 from ._runtime import ORT_FILES, ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # noqa: F401
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
@@ -27,6 +27,7 @@ __all__ = [
     "eval_shape",
     "grad",
     "hessian",
+    "init_jax_js",
     "init_web",
     "install",
     "jacfwd",
@@ -113,5 +114,16 @@ def uninstall() -> None:
 async def init_web(ort_url: str = ORT_URL) -> None:
     """In the browser, load onnxruntime-web ahead of time (otherwise it is loaded on the first computation)."""
     backend = _runtime.WebBackend(ort_url)
+    await backend.init()
+    set_backend(backend)
+
+
+async def init_jax_js(url: str = _jax_js.JAX_JS_URL, device: str = "auto", ort_url: str = ORT_URL) -> None:
+    """In the browser, run models on jax-js instead of onnxruntime-web (experimental).
+
+    `device` is "wasm", "webgpu", or "auto": WebGPU, where the browser has it, for models on large grids only. Models
+    that jax-js cannot run (such as loops) run on onnxruntime-web, which is then downloaded from `ort_url`.
+    """
+    backend = _jax_js.JaxJsBackend(url, device, ort_url)
     await backend.init()
     set_backend(backend)

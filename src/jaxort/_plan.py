@@ -1,0 +1,393 @@
+"""Turns an ONNX model that jaxort wrote into a plan: steps with known shapes, for a runtime that is not onnxruntime.
+
+A model has a symbolic batch size B, so it computes shapes and indices at run time, in int64. For given input shapes
+all of that is constant. `make_plan` computes it with NumPy once and leaves only the steps that depend on the values of
+the inputs, each with its output's shape and dtype. Runtimes such as jax-js need the shapes, and have no int64.
+
+`make_plan` raises `Unsupported` for what a plan cannot express: a Loop, an operator that is not listed here, or int64
+arithmetic whose result might not fit in int32.
+"""
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from . import _onnx
+
+F32, F64, I32, I64, U32, U8, BOOL = (
+    np.dtype(name) for name in ("float32", "float64", "int32", "int64", "uint32", "uint8", "bool"))
+# Dtypes of the inputs and outputs of a plan. Inside it there are also float64, int64 and uint8 (see `_check_wide`).
+FEED_DTYPES = frozenset((F32, I32, U32, BOOL))
+
+
+class Unsupported(Exception):
+    """The model needs something that a plan cannot express."""
+
+
+# ---------------------------------------------------------------- reading the model
+
+
+@dataclasses.dataclass(frozen=True)
+class Model:
+    """The parts of a ModelProto that jaxort writes."""
+
+    nodes: list[_onnx.Node]
+    constants: dict[str, np.ndarray]
+    inputs: list[tuple[str, np.dtype]]
+    outputs: list[tuple[str, np.dtype]]
+
+
+def _varint(data: bytes, position: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = data[position]
+        position += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, position
+
+
+def _fields(data: bytes) -> Iterator[tuple[int, Any]]:
+    """(field number, value) of each field of a message: an int, or bytes for strings, sub-messages and floats."""
+    position = 0
+    while position < len(data):
+        tag, position = _varint(data, position)
+        wire_type = tag & 7
+        if wire_type == 0:
+            value, position = _varint(data, position)
+            yield tag >> 3, value - (1 << 64) if value >> 63 else value
+            continue
+        if wire_type == 2:
+            size, position = _varint(data, position)
+        elif wire_type == 5:
+            size = 4
+        else:
+            raise ValueError(f"unexpected protobuf wire type {wire_type}")
+        yield tag >> 3, data[position:position + size]
+        position += size
+
+
+def _read_tensor(data: bytes) -> tuple[str, np.ndarray]:
+    dims, dtype, name, raw = [], F32, "", b""
+    for field, value in _fields(data):
+        if field == 1:
+            dims.append(value)
+        elif field == 2:
+            dtype = _onnx.ONNX_TO_DTYPE[value]
+        elif field == 8:
+            name = value.decode()
+        elif field == 9:
+            raw = value
+    return name, np.frombuffer(raw, dtype.newbyteorder("<")).astype(dtype, copy=False).reshape(dims)
+
+
+def _read_attribute(data: bytes) -> tuple[str, Any]:
+    name, value, ints, floats = "", None, [], []
+    for field, content in _fields(data):
+        if field == 1:
+            name = content.decode()
+        elif field == 2:
+            value = float(np.frombuffer(content, "<f4")[0])
+        elif field == 3:
+            value = content
+        elif field == 4:
+            value = content.decode()
+        elif field == 6:
+            raise Unsupported("a subgraph (Loop)")
+        elif field == 7:
+            floats.append(float(np.frombuffer(content, "<f4")[0]))
+        elif field == 8:
+            ints.append(content)
+    return name, value if value is not None else floats or ints
+
+
+def _read_value_info(data: bytes) -> tuple[str, np.dtype]:
+    fields = dict(_fields(data))
+    tensor_type = dict(_fields(dict(_fields(fields[2]))[1]))
+    return fields[1].decode(), _onnx.ONNX_TO_DTYPE[tensor_type[1]]
+
+
+def read_model(data: bytes) -> Model:
+    """Read a model written by `_onnx.model` (not any ONNX model: only the fields that it writes)."""
+    model = Model([], {}, [], [])
+    graph = next(value for field, value in _fields(data) if field == 7)
+    for field, value in _fields(graph):
+        if field == 1:
+            inputs, outputs, op_type, attributes = [], [], "", {}
+            for node_field, content in _fields(value):
+                if node_field == 1:
+                    inputs.append(content.decode())
+                elif node_field == 2:
+                    outputs.append(content.decode())
+                elif node_field == 4:
+                    op_type = content.decode()
+                elif node_field == 5:
+                    name, attribute = _read_attribute(content)
+                    attributes[name] = attribute
+            model.nodes.append((op_type, inputs, outputs, attributes))
+        elif field == 5:
+            name, array = _read_tensor(value)
+            model.constants[name] = array
+        elif field == 11:
+            model.inputs.append(_read_value_info(value))
+        elif field == 12:
+            model.outputs.append(_read_value_info(value))
+    return model
+
+
+# ---------------------------------------------------------------- the plan
+
+
+@dataclasses.dataclass(frozen=True)
+class Step:
+    """One operation. `op` is an ONNX operator, or Reshape / Expand for every operator that only does that; their
+    target is `shape`. Axes in `attributes` are never negative."""
+
+    op: str
+    inputs: list[str]
+    output: str
+    attributes: dict[str, Any]
+    shape: tuple[int, ...]
+    dtype: np.dtype
+
+
+@dataclasses.dataclass(frozen=True)
+class Plan:
+    steps: list[Step]
+    constants: dict[str, np.ndarray]  # those that the steps or the outputs use
+    outputs: list[tuple[str, np.dtype]]
+    largest: int  # number of elements of the largest value that a step computes
+
+
+_COMPARISONS = ("Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual")
+_LOGICAL = ("And", "Or", "Xor")
+_ARITHMETIC = ("Add", "Sub", "Mul", "Div", "Max", "Min", "Mod", "Pow")
+_BITWISE = ("BitwiseAnd", "BitwiseOr", "BitwiseXor")
+_UNARY = ("Neg", "Abs", "Sign", "Floor", "Ceil", "Round", "Exp", "Log", "Sqrt", "Sin", "Cos", "Tanh", "Erf",
+          "Reciprocal")
+_REDUCTIONS = ("ReduceSum", "ReduceMax", "ReduceMin", "ReduceProd")
+_ELEMENTWISE = frozenset((*_COMPARISONS, *_LOGICAL, *_ARITHMETIC, *_BITWISE, *_UNARY, "Where", "Not", "IsNaN", "IsInf",
+                          "Cast"))
+_MOVES = frozenset(("Reshape", "Expand", "Transpose", "Concat"))
+
+
+def _truncated_divide(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    if left.dtype.kind == "f":
+        return left / right
+    quotient = np.floor_divide(left, right)
+    return quotient + ((quotient * right != left) & ((left < 0) != (right < 0)))
+
+
+# NumPy versions of the operators whose results are exact or correctly rounded, so that computing them ahead of time
+# changes nothing. Shapes and axes are resolved before these are called.
+_FOLD: dict[str, Callable[..., Any]] = {
+    "Add": np.add, "Sub": np.subtract, "Mul": np.multiply, "Div": _truncated_divide, "Max": np.maximum,
+    "Min": np.minimum, "Equal": np.equal, "Less": np.less, "LessOrEqual": np.less_equal, "Greater": np.greater,
+    "GreaterOrEqual": np.greater_equal, "And": np.logical_and, "Or": np.logical_or, "Xor": np.logical_xor,
+    "Not": np.logical_not, "Where": np.where, "Neg": np.negative, "Abs": np.abs, "IsNaN": np.isnan,
+    "BitwiseAnd": np.bitwise_and, "BitwiseOr": np.bitwise_or, "BitwiseXor": np.bitwise_xor,
+}
+
+
+def _axes(axes: Sequence[int] | np.ndarray, rank: int) -> list[int]:
+    return sorted(int(axis) % rank for axis in axes)
+
+
+class _Planner:
+    def __init__(self, model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> None:
+        self.constants = dict(model.constants)
+        # name -> (shape, dtype) of every value
+        self.known = {name: (array.shape, array.dtype) for name, array in model.constants.items()}
+        for name, dtype in model.inputs:
+            if dtype not in FEED_DTYPES:
+                raise Unsupported(f"an input of dtype {dtype}")
+            self.known[name] = (tuple(input_shapes[name]), dtype)
+        self.steps: list[Step] = []
+
+    def shape(self, name: str) -> tuple[int, ...]:
+        return self.known[name][0]
+
+    def constant(self, name: str, op_type: str) -> np.ndarray:
+        if name not in self.constants:
+            raise Unsupported(f"{op_type} with a shape or axes that depend on the values of the inputs")
+        return self.constants[name]
+
+    def add(self, op: str, inputs: list[str], output: str, shape: Sequence[int], dtype: np.dtype,
+            **attributes: Any) -> None:
+        shape = tuple(int(size) for size in shape)
+        self.known[output] = (shape, dtype)
+        if all(name in self.constants for name in inputs):
+            folded = self.fold(op, [self.constants[name] for name in inputs], shape, dtype, attributes)
+            if folded is not None:
+                self.constants[output] = folded
+                return
+        self.steps.append(Step(op, inputs, output, attributes, shape, dtype))
+
+    @staticmethod
+    def fold(op: str, values: list[np.ndarray], shape: tuple[int, ...], dtype: np.dtype,
+             attributes: dict[str, Any]) -> np.ndarray | None:
+        with np.errstate(all="ignore"):
+            if op == "Reshape":
+                return values[0].reshape(shape)
+            if op == "Expand":
+                return np.broadcast_to(values[0], shape)
+            if op == "Transpose":
+                return np.transpose(values[0], attributes["perm"])
+            if op == "Concat":
+                return np.concatenate(values, attributes["axis"])
+            if op == "Gather":
+                return np.take(values[0], values[1].astype(np.intp), axis=attributes["axis"])
+            if op == "Cast":
+                # What a float out of range becomes as an integer depends on the runtime.
+                return None if values[0].dtype.kind == "f" and dtype.kind in "iu" else values[0].astype(dtype)
+            # NumPy raises on, or defines differently, an integer division by zero.
+            if op == "Div" and dtype.kind != "f" and not np.all(values[1]):
+                return None
+            if op in _FOLD:
+                return np.asarray(_FOLD[op](*values), dtype)
+        return None
+
+    def node(self, op_type: str, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
+        (output,) = outputs
+        shape, dtype = self.known[inputs[0]]
+        rank = len(shape)
+        if op_type == "Shape":
+            sizes = shape[attributes.get("start", 0):attributes.get("end", rank)]
+            self.constants[output] = np.array(sizes, I64)
+            self.known[output] = ((len(sizes),), I64)
+        elif op_type == "Identity":
+            self.add("Reshape", inputs, output, shape, dtype)
+        elif op_type == "Reshape":
+            target = [shape[index] if size == 0 and not attributes.get("allowzero") else int(size)
+                      for index, size in enumerate(self.constant(inputs[1], op_type))]
+            if -1 in target:
+                rest = -math.prod(target)
+                target[target.index(-1)] = math.prod(shape) // rest if rest else 0
+            self.add("Reshape", inputs[:1], output, target, dtype)
+        elif op_type == "Unsqueeze":
+            axes = self.constant(inputs[1], op_type)
+            expanded = list(shape)
+            for axis in _axes(axes, rank + len(axes)):
+                expanded.insert(axis, 1)
+            self.add("Reshape", inputs[:1], output, expanded, dtype)
+        elif op_type == "Squeeze":
+            axes = _axes(self.constant(inputs[1], op_type), rank)
+            self.add("Reshape", inputs[:1], output, [size for axis, size in enumerate(shape) if axis not in axes], dtype)
+        elif op_type == "Expand":
+            target = np.broadcast_shapes(shape, tuple(int(size) for size in self.constant(inputs[1], op_type)))
+            self.add("Expand", inputs[:1], output, target, dtype)
+        elif op_type == "Transpose":
+            perm = list(attributes.get("perm") or reversed(range(rank)))
+            self.add("Transpose", inputs, output, [shape[axis] for axis in perm], dtype, perm=perm)
+        elif op_type == "Concat":
+            axis = attributes["axis"] % rank
+            total = sum(self.shape(name)[axis] for name in inputs)
+            self.add("Concat", inputs, output, [*shape[:axis], total, *shape[axis + 1:]], dtype, axis=axis)
+        elif op_type == "Gather":
+            axis = attributes.get("axis", 0) % rank
+            self.add("Gather", inputs, output, [*shape[:axis], *self.shape(inputs[1]), *shape[axis + 1:]], dtype, axis=axis)
+        elif op_type == "GatherND":
+            batch_dims, index_shape = attributes.get("batch_dims", 0), self.shape(inputs[1])
+            self.add("GatherND", inputs, output, [*index_shape[:-1], *shape[batch_dims + index_shape[-1]:]], dtype,
+                     batch_dims=batch_dims)
+        elif op_type in _REDUCTIONS:
+            axes = _axes(self.constant(inputs[1], op_type), rank) if len(inputs) > 1 else (
+                _axes(attributes["axes"], rank) if "axes" in attributes else list(range(rank)))
+            self.reduce(op_type, inputs[:1], output, axes, bool(attributes.get("keepdims", 1)), dtype)
+        elif op_type in ("ArgMax", "ArgMin"):
+            self.reduce(op_type, inputs, output, [attributes.get("axis", 0) % rank], bool(attributes.get("keepdims", 1)), I64)
+        elif op_type == "MatMul":
+            right = self.shape(inputs[1])
+            if rank < 2 or len(right) < 2 or dtype.kind != "f":
+                raise Unsupported("MatMul of vectors or integers")
+            batch = np.broadcast_shapes(shape[:-2], right[:-2])
+            self.add("MatMul", inputs, output, [*batch, shape[-2], right[-1]], dtype)
+        elif op_type in _ELEMENTWISE:
+            if op_type in _COMPARISONS or op_type in ("IsNaN", "IsInf"):
+                dtype = BOOL
+            elif op_type == "Cast":
+                dtype = _onnx.ONNX_TO_DTYPE[attributes["to"]]
+            elif op_type == "Where":
+                dtype = self.known[inputs[1]][1]
+            kept = {name: value for name, value in attributes.items() if name != "to"}
+            if op_type == "Mod" and self.known[inputs[0]][1].kind == "f":
+                raise Unsupported("Mod of floats")
+            self.add(op_type, inputs, output, np.broadcast_shapes(*map(self.shape, inputs)), dtype, **kept)
+        else:
+            raise Unsupported(f"the operator {op_type}")
+
+    def reduce(self, op: str, inputs: list[str], output: str, axes: list[int], keepdims: bool, dtype: np.dtype) -> None:
+        shape = [1 if axis in axes else size for axis, size in enumerate(self.shape(inputs[0]))]
+        if not keepdims:
+            shape = [size for axis, size in enumerate(shape) if axis not in axes]
+        self.add(op, inputs, output, shape, dtype, axes=axes)
+
+
+def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...], np.dtype]],
+                constants: Mapping[str, np.ndarray]) -> None:
+    """Raise unless every int64 and uint8 value may be computed in int32.
+
+    jaxort widens to int64 where onnxruntime has no int32 kernel, or one that saturates, and to normalize indices.
+    Values that come from int32 fit. A sum or product may not: it wraps in int32, which is harmless only where the
+    result is cast back to int32 or uint32 (which wraps too) or is an index, which is smaller than the array.
+    """
+    by_output = {step.output: step for step in steps}
+    consumers: dict[str, list[tuple[Step, int]]] = {}
+    for step in steps:
+        for position, name in enumerate(step.inputs):
+            consumers.setdefault(name, []).append((step, position))
+
+    def may_wrap(step: Step) -> bool:
+        """Whether no use of the step's value can tell that it wrapped."""
+        for consumer, position in consumers.get(step.output, ()):
+            if consumer.op == "Cast":
+                if consumer.dtype not in (I32, U32):
+                    return False
+            elif consumer.op in ("Gather", "GatherND") and position == 1:
+                continue
+            elif consumer.op == "Where" and step.op == "Add" and any(
+                    name in constants and np.all(constants[name] >= 0) for name in step.inputs):
+                continue  # where(index < 0, index + size, index): index + size is only used where it does not wrap
+            elif consumer.op not in _MOVES and consumer.op not in ("Add", "Sub", "Mul") or not may_wrap(consumer):
+                return False
+        return True
+
+    for step in steps:
+        for name in step.inputs:
+            if known[name][1] == I64 and name in constants and constants[name].size and (
+                    constants[name].min() < -2**31 or constants[name].max() >= 2**31):
+                raise Unsupported("an int64 constant that does not fit in int32")
+        if step.dtype not in (I64, U8):
+            continue
+        source = known[step.inputs[0]][1]
+        if step.op == "Cast" and source not in ((BOOL,) if step.dtype == U8 else (BOOL, I32, I64, U8)):
+            raise Unsupported(f"a cast from {source} to {step.dtype}")
+        if step.op in ("Add", "Sub", "Mul", "Neg", "Abs", "ReduceSum", "ReduceProd", "Pow", "Div") and not may_wrap(by_output[step.output]):
+            raise Unsupported(f"{step.op} in {step.dtype} whose result may not fit in int32")
+
+
+def make_plan(model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> Plan:
+    """The plan of `model` for inputs of these shapes (batch axis included). Raises `Unsupported`."""
+    planner = _Planner(model, input_shapes)
+    for node in model.nodes:
+        planner.node(*node)
+    # Drop what only led to shapes, then the constants that nothing uses any more.
+    needed, steps = {name for name, _ in model.outputs}, []
+    for step in reversed(planner.steps):
+        if step.output in needed:
+            needed.update(step.inputs)
+            steps.append(step)
+    steps.reverse()
+    for name, dtype in model.outputs:
+        if dtype not in FEED_DTYPES:
+            raise Unsupported(f"an output of dtype {dtype}")
+    if any(0 in planner.shape(name) for step in steps for name in (*step.inputs, step.output)):
+        raise Unsupported("an empty array")
+    _check_wide(steps, planner.known, planner.constants)
+    return Plan(steps, {name: array for name, array in planner.constants.items() if name in needed}, model.outputs,
+                max((math.prod(step.shape) for step in steps), default=0))

@@ -15,6 +15,7 @@ import tomllib
 import numpy
 import pytest
 
+from jaxort._jax_js import JAX_JS_FILES, JAX_JS_VERSION
 from jaxort._runtime import ORT_FILES, ORT_VERSION
 
 WEB = pathlib.Path(__file__).parent / "web"
@@ -85,27 +86,73 @@ def wheel(tmp_path_factory):
     return next(output.glob("jaxort-*.whl"))
 
 
-# check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
-# check_array_ops.py: jnp operator functions and array operations
-# check_linalg.py: linear algebra (Loops with MatMul) and the scipy.stats distributions, with gradients
-@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py"])
-def test_pyodide_matches_cpython(wheel, script):
-    # Run the script in Pyodide; stderr names the backend, which shows that onnxruntime-web ran.
-    web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
-        ["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
-        capture_output=True, text=True, timeout=600,
-    )
-    assert web.returncode == 0, web.stderr[-3000:]
-    assert "backend: onnxruntime-web" in web.stderr
-    # Run the same script with CPython and onnxruntime, then compare the results.
+# Run a script with CPython and onnxruntime, for the results to compare with.
+def _run_cpython(script):
     local = subprocess.run(
         [sys.executable, "-c", f"import jaxort, runpy; jaxort.install(); runpy.run_path('{script}')"],
         capture_output=True, text=True, cwd=WEB, check=True,
     )
-    got, expected = _last_json(web.stdout), _last_json(local.stdout)
+    return _last_json(local.stdout)
+
+
+# check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
+# check_array_ops.py: jnp operator functions and array operations
+# check_linalg.py: linear algebra (Loops with MatMul) and the scipy.stats distributions, with gradients
+# On jax-js, the models it cannot run (Loops among them) fall back to onnxruntime-web.
+@pytest.mark.parametrize("backend", ["onnxruntime-web", "jax-js"])
+@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py"])
+def test_pyodide_matches_cpython(wheel, script, backend):
+    # Run the script in Pyodide; stderr names the backend, which shows what ran.
+    web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
+        ["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
+        capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_BACKEND": backend},
+    )
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert f"backend: {backend}" in web.stderr
+    got, expected = _last_json(web.stdout), _run_cpython(script)
+    assert got.keys() == expected.keys()
+    # jax-js divides by multiplying by the reciprocal, which may be an ulp off.
+    rtol = 1e-7 if backend == "onnxruntime-web" else 3e-7
+    for name in expected:
+        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, rtol=rtol, err_msg=name)
+
+
+def _assert_same_edges(got, expected, subnormals):
+    """Compare check_edges.py's results: nan, inf and every value, but not the sign of 0, which jax-js does not keep."""
     assert got.keys() == expected.keys()
     for name in expected:
-        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, err_msg=name)
+        if name.startswith("integer") or expected[name][0] in ("True", "False"):
+            assert got[name] == expected[name], name
+            continue
+        values, references = numpy.array(got[name], float), numpy.array(expected[name], float)
+        if not subnormals:
+            references[numpy.abs(references) < 2.0**-126] = 0
+        numpy.testing.assert_allclose(values, references, rtol=1e-3, atol=0, err_msg=name)  # printed with 4 digits
+
+
+def test_jax_js_edge_values(wheel):
+    web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_edges.py")],
+                         capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_BACKEND": "jax-js"}, check=False)
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert "fallbacks: {}" in web.stderr  # all of it ran on jax-js
+    _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=True)
+
+
+# WebGPU needs a real browser and a GPU, which CI does not have. On a GPU, jax-js's isnan was False for nan, and the 0 / 0
+# of a normalization became 3.4e38.
+@pytest.mark.skipif(not os.environ.get("JAXORT_TEST_FIREFOX"), reason="set JAXORT_TEST_FIREFOX=1 to test WebGPU in Firefox")
+def test_webgpu_edge_values(wheel):
+    web = subprocess.run(["node", str(WEB / "run_firefox.mjs"), str(wheel), str(WEB / "check_edges.py"), "webgpu"],
+                         capture_output=True, text=True, timeout=120, check=False)
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert 'runs: {"webgpu"' in web.stderr and "fallbacks: {}" in web.stderr
+    _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=False)
+
+
+def test_jax_js_files_are_those_of_the_npm_release():
+    directory = WEB / "node_modules" / "@jax-js" / "jax"
+    assert json.loads((directory / "package.json").read_text())["version"] == JAX_JS_VERSION
+    assert {name: hashlib.sha256((directory / "dist" / name).read_bytes()).hexdigest() for name in JAX_JS_FILES} == JAX_JS_FILES
 
 
 # The runner used to call process.exit while writes to a pipe were still queued, so only the first 64 KB of

@@ -1,0 +1,52 @@
+"""Edge values through the operators that memo models use: 0, -0, tiny and huge values, inf, -inf and nan.
+
+Run on each backend and compared with CPython. Values are printed as text, so that nan, inf and -0 are compared too.
+"""
+import json
+import sys
+
+import jax
+import jax.numpy as jnp
+import numpy
+
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
+
+EDGES = numpy.array([0.0, -0.0, 1e-30, 1.0, -1.0, 2.5, -3.5, 80.0, 1e30, -1e30, 3e38, numpy.inf, -numpy.inf, numpy.nan], numpy.float32)
+LEFT, RIGHT = (grid.ravel() for grid in numpy.meshgrid(EDGES, EDGES, indexing="ij"))
+INTS = numpy.array([0, 1, -1, 7, -7, 2**31 - 1, -2**31], numpy.int32)
+INT_LEFT, INT_RIGHT = (grid.ravel() for grid in numpy.meshgrid(INTS, INTS, indexing="ij"))
+# Large enough for `device="auto"` to choose WebGPU, where there is one. The columns 0 and 5 add up to 0.
+LARGE = (numpy.arange(200_000, dtype=numpy.float32) % 997).reshape(1000, 200) * (numpy.arange(200) % 5 != 0)
+
+
+def normalize(values, axis):
+    """What memo does with probabilities: 0 / 0 is nan, which nan_to_num turns into 0."""
+    return jnp.nan_to_num(values / values.sum(axis=axis, keepdims=True))
+
+
+def text(value):
+    array = numpy.asarray(value)
+    return [f"{item:.4g}" if array.dtype.kind == "f" else str(item) for item in array.ravel().tolist()]
+
+
+unary = {"nan_to_num": jnp.nan_to_num, "isnan": jnp.isnan, "isinf": jnp.isinf, "isposinf": jnp.isposinf, "exp": jnp.exp,
+         "log": jnp.log, "abs": jnp.abs, "sign": jnp.sign, "round": jnp.round, "floor": jnp.floor, "sqrt": jnp.sqrt}
+binary = {"divide": jnp.divide, "add": jnp.add, "multiply": jnp.multiply, "maximum": jnp.maximum, "minimum": jnp.minimum,
+          "equal": jnp.equal, "less": jnp.less,
+          "less_equal": jnp.less_equal, "greater": jnp.greater, "greater_equal": jnp.greater_equal, "where": lambda a, b: jnp.where(a > b, a, b)}
+integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "add": jnp.add, "multiply": jnp.multiply,
+           "less": jnp.less}
+results = {
+    **{f"unary {name}": text(jax.jit(f)(EDGES)) for name, f in unary.items()},
+    **{f"binary {name}": text(jax.jit(f)(LEFT, RIGHT)) for name, f in binary.items()},
+    **{f"integer {name}": text(jax.jit(f)(INT_LEFT, INT_RIGHT)) for name, f in integer.items()},
+    "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
+    "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
+    "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),
+    "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
+    "0 / 0, large": text(jax.jit(lambda x: normalize(x, 0).sum(axis=0))(LARGE)),
+}
+backend = jax.get_backend()  # ty: ignore[missing-attribute]
+if hasattr(backend, "runs"):
+    sys.stderr.write(f"runs: {json.dumps(dict(backend.runs))} fallbacks: {json.dumps(dict(backend.fallbacks))}\n")
+print(json.dumps(results))

@@ -105,14 +105,28 @@ _JS_HELPERS = """
 """
 
 
-def check_sha256(url: str, data: bytes, expected: str) -> None:
+def check_sha256(url: str, data: bytes, expected: str, release: str = f"onnxruntime-web {ORT_VERSION}") -> None:
     """Raise unless data, downloaded from url, has the SHA-256 expected."""
     actual = hashlib.sha256(data).hexdigest()
     if actual != expected:
         raise RuntimeError(
-            f"SHA-256 mismatch for {url}: expected {expected}, got {actual}. jaxort loads only the files of "
-            f"onnxruntime-web {ORT_VERSION}."
+            f"SHA-256 mismatch for {url}: expected {expected}, got {actual}. jaxort loads only the files of {release}."
         )
+
+
+async def download_checked(base_url: str, hashes: Mapping[str, str], release: str) -> dict[str, bytes]:
+    """In Pyodide, download the files named in `hashes` from base_url and check each against its SHA-256."""
+    from pyodide.http import pyfetch
+
+    files = {}
+    for name, sha256 in hashes.items():
+        url = base_url + name
+        response = await pyfetch(url)
+        if not response.ok:
+            raise RuntimeError(f"Downloading {url} failed: HTTP {response.status}")
+        files[name] = await response.bytes()
+        check_sha256(url, files[name], sha256, release)
+    return files
 
 
 # Models are identified by the hash of their bytes (used for caching, not for security).
@@ -244,16 +258,8 @@ class WebBackend(_SessionCache):
         if self.ready:
             return
         from pyodide.ffi import to_js
-        from pyodide.http import pyfetch
 
-        files = {}
-        for name, sha256 in ORT_FILES.items():
-            url = self.ort_url + name
-            response = await pyfetch(url)
-            if not response.ok:
-                raise RuntimeError(f"Downloading {url} failed: HTTP {response.status}")
-            files[name] = await response.bytes()
-            check_sha256(url, files[name], sha256)
+        files = await download_checked(self.ort_url, ORT_FILES, f"onnxruntime-web {ORT_VERSION}")
 
         def module_url(name: str) -> str:
             source = files[name].decode().replace("import.meta.url", json.dumps(self.ort_url + name))
