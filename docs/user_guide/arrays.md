@@ -60,6 +60,10 @@ jaxort behaves like JAX with its default [64-bit mode off](https://docs.jax.dev/
 
 - Traced values are `float32`, `int32`, `uint32` or `bool`. `float64` and `int64` inputs are narrowed to 32 bits, and
   so are smaller float and integer types.
+- As in JAX, an `int64` or `uint64` NumPy array passed to a `jnp` function is narrowed before it is used, wrapping
+  around (`2**40 + 5` becomes `5`), also when the result is computed eagerly. The comparison operators of an eager
+  jaxort array (`==`, `<`, ...) are the exception: they compare exactly, as NumPy does, so that NumPy's testing
+  functions work on jaxort arrays.
 - There is no x64 mode.
 - Mixed operations follow JAX's [type promotion](https://docs.jax.dev/en/latest/101/type_promotion.html) for these
   types (for example `int32 / int32` is `float32`, `uint32 + 1` stays `uint32`).

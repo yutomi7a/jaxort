@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import builtins
+import functools
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, NoReturn, cast
 
@@ -9,7 +10,7 @@ import numpy as np
 
 from .._tree import tree_leaves
 from . import _graph
-from ._types import Array, ArrayLike, Axis, BOOL, ConstantLike, DTypeLike, F32, I32, U32, _canonical_dtype
+from ._types import Array, ArrayLike, Axis, BOOL, ConstantLike, DTypeLike, F32, I32, U32, _canonical_dtype, _narrow_integers
 
 
 # A ConstArray method that runs the ndarray method `name` and narrows the result to JAX's dtypes.
@@ -114,6 +115,23 @@ class _AtIndex:
         result = np.array(cast(ConstArray, self.array))
         result[self.key] = values  # y = x except y[key] = values
         return result.view(ConstArray)
+
+
+# ConstArray's arithmetic and bitwise operators narrow an int64 / uint64 NumPy operand first, as JAX does (see
+# _narrow_integers). The comparisons compare exactly, as NumPy does: np.testing keeps a ConstArray (an ndarray
+# subclass) and compares it with ==, so a uint32 result above 2**31 has to equal the int64 array of the same numbers.
+def _narrowing_operator(method: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(method)
+    def operator(self: ConstArray, other: ArrayLike, *args: Any) -> Any:
+        return method(self, _narrow_integers(other), *args)
+    return operator
+
+
+for _name in ("add", "sub", "mul", "truediv", "floordiv", "mod", "divmod", "pow", "matmul", "and", "or", "xor", "lshift", "rshift"):
+    for _side in ("", "r"):
+        if hasattr(ConstArray, f"__{_side}{_name}__"):
+            setattr(ConstArray, f"__{_side}{_name}__", _narrowing_operator(getattr(ConstArray, f"__{_side}{_name}__")))
+del _name, _side
 
 
 def _as_constant(value: ConstantLike) -> ConstArray:

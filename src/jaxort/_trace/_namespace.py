@@ -7,6 +7,7 @@ import numpy as np
 
 from ._array import _as_constant
 from ._primitives import _first_traced
+from ._types import _narrow_integers
 
 
 # dtype aliases and constants of jnp.
@@ -28,6 +29,7 @@ def _numpy_fallback(name: str) -> Any:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         if _first_traced(*args, *kwargs.values()) is not None:
             raise NotImplementedError(f"jnp.{name} on a traced value is not supported yet")
+        args, kwargs = tuple(map(_narrow_integers, args)), {key: _narrow_integers(value) for key, value in kwargs.items()}
         result = numpy_attr(*args, **kwargs)
         return _as_constant(result) if isinstance(result, (np.ndarray, np.generic)) else result
     return wrapper

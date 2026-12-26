@@ -243,3 +243,51 @@ def test_integer_division_overflow():
             assert got[f"{name} {size}"] == np.asarray(function(dividends, divisors)).tolist(), (name, size)
             assert got[f"{name} {size} constant divisor"] == np.asarray(function(dividends, np.int32(-1))).tolist(), (name, size)
             assert got[f"{name} {size} constant dividend"] == np.asarray(function(np.int32(-2**31), divisors)).tolist(), (name, size)
+
+
+# With x64 disabled JAX converts int64 / uint64 inputs to int32 / uint32 (wrapping around) before computing. The
+# constants of the jnp functions, of ConstArray's operators and of the NumPy fallbacks were computed in int64 and
+# narrowed only afterwards: floor_divide(2**40 + 5, 3) was 1431655767 instead of 5 // 3 = 1, the max of
+# [2**40 + 5, 2**31 - 1] was 5, and 2**31 < -1 was False. Traced values were already converted first.
+WIDE = np.array([-2**63, 2**40 + 5, -7, 2**31, 9, 2**32 + 3, -2**31 - 1], np.int64)
+WIDE_DIVISORS = np.array([0, 3, 2, -1, 2**33 + 1, 5, 7], np.int64)
+WIDE_FUNCTIONS = {
+    "floor_divide": lambda np_, a, b: np_.floor_divide(a, b), "mod": lambda np_, a, b: np_.mod(a, b),
+    "fmod": lambda np_, a, b: np_.fmod(a, b), "divmod": lambda np_, a, b: np_.divmod(a, b)[0],
+    "right_shift": lambda np_, a, b: np_.right_shift(a, np_.abs(b)), "less": lambda np_, a, b: np_.less(a, b),
+    "maximum": lambda np_, a, b: np_.maximum(a, b), "max": lambda np_, a, b: np_.max(a), "argmin": lambda np_, a, b: np_.argmin(a),
+    "sign": lambda np_, a, b: np_.sign(a), "sqrt": lambda np_, a, b: np_.sqrt(a), "true_divide": lambda np_, a, b: np_.true_divide(a, b),
+    "keyword": lambda np_, a, b: np_.clip(a, min=b),
+    "sort (NumPy fallback)": lambda np_, a, b: np_.sort(a), "gcd (NumPy fallback)": lambda np_, a, b: np_.gcd(a, b),
+}
+
+
+@pytest.mark.parametrize("name", WIDE_FUNCTIONS)
+def test_wide_integer_constants(name):
+    function = WIDE_FUNCTIONS[name]
+    for dividends, divisors in ((WIDE, WIDE_DIVISORS), (WIDE.astype(np.uint64), WIDE_DIVISORS.astype(np.uint64))):
+        with np.errstate(all="ignore"):
+            try:
+                expected = np.asarray(function(jax.numpy, dividends, divisors))
+            except TypeError:  # JAX rejects some of these for uint32 (np.sign of an unsigned value, for instance)
+                continue
+            got = np.asarray(function(jnp, dividends, divisors))
+        assert got.dtype == expected.dtype, (got.dtype, expected.dtype)
+        np.testing.assert_array_equal(got, expected)
+        if "fallback" not in name:  # a traced dividend gave JAX's results already
+            np.testing.assert_array_equal(jaxort.jit(lambda a, b: function(jnp, a, b))(dividends, divisors), expected)
+
+
+# ConstArray's arithmetic operators with an int64 NumPy operand, on either side. Its comparisons stay exact, as
+# NumPy's: np.testing compares a ConstArray with ==, so a uint32 above 2**31 has to equal the same number in int64.
+def test_wide_integer_operators():
+    left = jnp.asarray(np.array([7, -7, 1, 2**31 - 1, 5, 9, 3], np.int32))
+    jax_left = jax.numpy.asarray(np.asarray(left))
+    operators = [lambda a, b: a // b, lambda a, b: b // a, lambda a, b: a % b, lambda a, b: a + b, lambda a, b: a & b,
+                 lambda a, b: a >> (b & 31), lambda a, b: divmod(a, b)[1], lambda a, b: a ** (b & 3)]
+    for operator in operators:
+        with np.errstate(all="ignore"):
+            np.testing.assert_array_equal(np.asarray(operator(left, WIDE)), np.asarray(operator(jax_left, WIDE)))
+    unsigned = jnp.asarray(np.array([2579123966, 1], np.uint32))
+    np.testing.assert_array_equal(np.asarray(unsigned == np.array([2579123966, 1])), [True, True])
+    np.testing.assert_array_equal(unsigned, [2579123966, 1])

@@ -3,6 +3,8 @@
 Records ONNX nodes for argument-dependent (traced) values and computes everything else eagerly with NumPy.
 Functions not defined here fall back to NumPy (but cannot be used on traced values).
 """
+import functools
+from collections.abc import Callable
 from typing import Any
 
 # The implementations live in the _trace package; this module only gives them their jnp names.
@@ -228,6 +230,23 @@ from ._trace import (  # noqa: F401
     zeros_like,
 )
 from . import _linalg as linalg  # noqa: F401
+from ._trace._types import _narrow_integers
+
+
+def _narrowing(function: Callable[..., Any]) -> Callable[..., Any]:
+    """`function` with its int64 / uint64 NumPy arguments narrowed to int32 / uint32 first, as JAX does."""
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return function(*map(_narrow_integers, args), **{key: _narrow_integers(value) for key, value in kwargs.items()})
+    return wrapper
+
+
+_wrappers: dict[int, Callable[..., Any]] = {}  # one wrapper per function, so that aliases stay the same object
+for _name, _value in list(globals().items()):
+    if (not _name.startswith("_") and callable(_value) and not isinstance(_value, type)
+            and getattr(_value, "__module__", "").startswith("jaxort.")):
+        globals()[_name] = _wrappers.setdefault(id(_value), _narrowing(_value))
+del _name, _value, _wrappers
 
 
 # Module-level __getattr__ (PEP 562): called only for names not imported above.

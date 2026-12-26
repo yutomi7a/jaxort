@@ -55,6 +55,19 @@ def _canonical_dtype(dtype: DTypeLike) -> np.dtype:
     raise TypeError(f"unsupported dtype {dtype}")
 
 
+def _narrow_integers(value: Any) -> Any:
+    """A NumPy int64 / uint64 value (also inside a list or tuple) as int32 / uint32, wrapping around, as JAX converts
+    its inputs with x64 disabled. Applied to the arguments of the jnp functions and of ConstArray's operators,
+    because their constants are computed with NumPy: in int64 the results were narrowed only afterwards, so
+    floor_divide(2**40 + 5, 3) was 1431655767 instead of 5 // 3 = 1, and the max of [2**40 + 5, 2**31 - 1] was 5.
+    Python ints are left alone (JAX gives them the other operand's type)."""
+    if isinstance(value, (np.ndarray, np.generic)) and value.dtype.kind in "iu" and value.dtype.itemsize == 8:
+        return value.astype(I32 if value.dtype.kind == "i" else U32)
+    if type(value) in (list, tuple):
+        return type(value)(_narrow_integers(item) for item in value)
+    return value
+
+
 # Promotion order for mixed-dtype operations: the operand with the higher rank wins, as in JAX with
 # x64 disabled (bool < uint32 < int32 < int64 < float32). float64 is only used internally
 # (FMA in random and float32 sums).
