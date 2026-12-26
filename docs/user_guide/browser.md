@@ -68,7 +68,8 @@ await jaxort.init_web()                       # or onnxruntime-web for everythin
 
 It downloads about 170 KB compressed, instead of 3.8 MB for onnxruntime-web. With `device="auto"`, a model whose
 largest intermediate array has 100,000 elements or more runs on WebGPU if the browser has it: a run there costs a few
-milliseconds however small the model is.
+milliseconds however small the model is. Gradients of gathers (`x[i]`, `take_along_axis`) run on WebAssembly with
+any `device`: jax-js's WebGPU shader for them failed to compile in Firefox.
 
 Models that jax-js cannot run, such as `lax` loops, factorizations and the `jax.random` samplers that loop
 (`gamma`, `beta`, `dirichlet`, `poisson`), run on onnxruntime-web, which is downloaded when the first of them comes up.

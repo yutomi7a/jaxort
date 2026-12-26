@@ -53,6 +53,10 @@ results = {
     "take_along_axis": text(jax.jit(lambda x, i: jnp.take_along_axis(x.reshape(2, 7), i, axis=1))(EDGES, INTS.reshape(1, 7) % 9 - 1)),
     "take_along_axis clipped": text(jax.jit(lambda x, i: jnp.take_along_axis(x.reshape(2, 7), i.reshape(1, 7), axis=1, mode="clip"))(EDGES, INTS)),
     "integer take": text(jax.jit(lambda x, i: jnp.take(x, i % 7, axis=0))(INTS, INTS[::-1])),
+    # Gradients add the cotangents of repeated indices. Powers of 2 add up exactly in any order (WebGPU adds atomically).
+    "grad take_along_axis": text(jax.jit(jax.grad(lambda x, i: (jnp.take_along_axis(x.reshape(2, 7), i, axis=1)
+                                                               * 2.0 ** jnp.arange(7)).sum()))(EDGES, INTS.reshape(1, 7) % 9 - 1)),
+    "grad of a row": text(jax.jit(jax.grad(lambda x: (x.reshape(2, 7)[1] * jnp.arange(7)).sum()))(EDGES)),
     "integer uint32 left_shift": text(jax.jit(jnp.left_shift)(UINT_LEFT, UINT_RIGHT)),
     "integer uint32 right_shift": text(jax.jit(jnp.right_shift)(UINT_LEFT, UINT_RIGHT)),
     "integer invert": text(jax.jit(jnp.invert)(INTS)),

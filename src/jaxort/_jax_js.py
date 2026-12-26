@@ -13,6 +13,7 @@ What differs from onnxruntime:
 - WebGPU has no float64, so there the sums that jaxort computes in float64 are computed in float32.
 - jax-js divides by multiplying by the reciprocal, so a quotient may be off by one ulp.
 - jax-js drops additions of 0 and products with 1, so -0 may become 0 and the reverse.
+- Gradients of gathers (ScatterElements) run on WebAssembly, also with `device="webgpu"` (see `_choose_device`).
 - jax-js adds a cumulative sum of more than 512 values in blocks of 256, so it rounds differently from onnxruntime's
   running sum, and is closer to the exact one: off by up to 3.6e-6 of the value for 100,000 values of 0.1, against 6.9e-4.
 - WGSL lets a GPU assume that there is no nan: jax-js's `isnan` was False for every nan on Firefox with an AMD GPU, and
@@ -121,6 +122,15 @@ _JS_HELPERS = """
   // Negative indices count from the end, as in ONNX.
   const wrapIndex = (index, size) => np.where(np.less(index.ref, 0), index.ref.add(size), index);
 
+  // y[i, j, ...] = x[i, ..., indices[i, j, ...], ...] at `axis`: the other coordinates are those of the output.
+  const gatherElements = (x, indices, axis) => {
+    const shape = indices.shape;
+    const args = shape.map((size, dim) => dim === axis ? null : np.broadcastTo(
+      np.arange(size).astype('int32').reshape(shape.map((_, own) => own === dim ? size : 1)), shape));
+    args[axis] = wrapIndex(indices, x.shape[axis]);
+    return x.slice(...args);
+  };
+
   const OPS = {
     Reshape: ([x], _, shape) => x.reshape(shape),
     Expand: ([x], _, shape) => np.broadcastTo(x, shape),
@@ -130,13 +140,15 @@ _JS_HELPERS = """
       const size = x.shape[axis];
       return x.slice(...Array(axis).fill([]), wrapIndex(index, size));
     },
-    // y[i, j, ...] = x[i, ..., indices[i, j, ...], ...] at `axis`: the other coordinates are those of the output.
-    GatherElements: ([x, indices], { axis }) => {
-      const shape = indices.shape;
-      const args = shape.map((size, dim) => dim === axis ? null : np.broadcastTo(
-        np.arange(size).astype('int32').reshape(shape.map((_, own) => own === dim ? size : 1)), shape));
-      args[axis] = wrapIndex(indices, x.shape[axis]);
-      return x.slice(...args);
+    GatherElements: ([x, indices], { axis }) => gatherElements(x, indices, axis),
+    // data + the updates added at the indices: the transpose of GatherElements, which jax-js only has as its gradient.
+    ScatterElements: ([data, indices, updates], { axis }) => {
+      const [gathered, transpose] = jax.vjp((value) => gatherElements(value, indices.ref, axis), [np.zerosLike(data.ref)]);
+      gathered.dispose();
+      indices.dispose();
+      const [scattered] = transpose(updates);
+      transpose.dispose();
+      return data.add(scattered);
     },
     GatherND: ([x, indices], { batch_dims }) => {
       const outer = indices.shape.slice(0, -1), depth = indices.shape[outer.length];
@@ -329,6 +341,10 @@ class JaxJsBackend:
         return _runtime._key(data), data
 
     def _choose_device(self, plan: _plan.Plan) -> str:
+        # jax-js adds float32 into a scatter with a WGSL function that takes a pointer to storage, which needs the
+        # unrestricted_pointer_parameters extension: Firefox rejected the shader. WebAssembly is always loaded.
+        if any(step.op == "ScatterElements" for step in plan.steps):
+            return "wasm"
         if self.device != "auto":
             return self.device
         return "webgpu" if "webgpu" in self.devices and plan.largest >= WEBGPU_MIN_ELEMENTS else "wasm"

@@ -305,6 +305,10 @@ class _Planner:
             self.add("Gather", inputs, output, [*shape[:axis], *self.shape(inputs[1]), *shape[axis + 1:]], dtype, axis=axis)
         elif op_type == "GatherElements":
             self.add("GatherElements", inputs, output, self.shape(inputs[1]), dtype, axis=attributes.get("axis", 0) % rank)
+        elif op_type == "ScatterElements":
+            if attributes.get("reduction", "none") != "add":
+                raise Unsupported("ScatterElements that does not add")
+            self.add("ScatterElements", inputs, output, shape, dtype, axis=attributes.get("axis", 0) % rank)
         elif op_type == "GatherND":
             batch_dims, index_shape = attributes.get("batch_dims", 0), self.shape(inputs[1])
             self.add("GatherND", inputs, output, [*index_shape[:-1], *shape[batch_dims + index_shape[-1]:]], dtype,
@@ -367,7 +371,7 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
             if consumer.op == "Cast":
                 if consumer.dtype not in (I32, U32):
                     return False
-            elif consumer.op in ("Gather", "GatherElements", "GatherND") and position == 1:
+            elif consumer.op in ("Gather", "GatherElements", "GatherND", "ScatterElements") and position == 1:
                 continue
             elif consumer.op == "Where" and step.op == "Add" and any(
                     name in constants and np.all(constants[name] >= 0) for name in step.inputs):

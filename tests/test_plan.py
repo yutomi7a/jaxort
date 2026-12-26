@@ -230,3 +230,23 @@ def test_constant_gathers_fold():
     data, indices = np.arange(12).reshape(3, 4), np.array([[3, -1], [0, 1]])  # shorter than the data along axis 0
     folded = _plan._Planner.fold("GatherElements", [data, indices], (2, 2), data.dtype, {"axis": 1})
     np.testing.assert_array_equal(folded, [[3, 3], [4, 5]])
+
+
+# The gradient of a gather adds the cotangents at the indices: ScatterElements with reduction="add", shaped as the data.
+def test_gradients_of_gathers_are_planned():
+    table, indices = np.arange(12, dtype=np.float32).reshape(3, 4), np.array([[3, -1], [0, 3], [2, 2]], np.int32)
+    for function in [lambda x, i: jaxort.grad(lambda v: jnp.take_along_axis(v, i, axis=1).sum())(x),
+                     lambda x, i: jaxort.grad(lambda v: v[0].sum())(x)]:
+        plan = make(function, table, indices)[1]
+        (step,) = [step for step in plan.steps if step.op == "ScatterElements"]
+        assert np.prod(step.shape[1:]) == 12  # x[0] scatters into the flat data
+
+
+# jax-js's WebGPU shader for float32 scatters failed to compile in Firefox: plans with one run on WebAssembly.
+def test_scatters_run_on_webassembly():
+    from jaxort import _jax_js
+    backend = object.__new__(_jax_js.JaxJsBackend)
+    backend.device, backend.devices = "webgpu", ["wasm", "webgpu"]
+    table = np.arange(12, dtype=np.float32).reshape(3, 4)
+    assert backend._choose_device(make(lambda x: jaxort.grad(lambda v: v[0].sum())(x), table)[1]) == "wasm"
+    assert backend._choose_device(make(lambda x: x + 1, table)[1]) == "webgpu"
