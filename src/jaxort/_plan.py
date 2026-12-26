@@ -309,6 +309,11 @@ class _Planner:
             self.reduce(op_type, inputs[:1], output, axes, bool(attributes.get("keepdims", 1)), dtype)
         elif op_type in ("ArgMax", "ArgMin"):
             self.reduce(op_type, inputs, output, [attributes.get("axis", 0) % rank], bool(attributes.get("keepdims", 1)), I64)
+        elif op_type == "CumSum":
+            if attributes.get("exclusive") or attributes.get("reverse"):
+                raise Unsupported("CumSum with exclusive or reverse")
+            axis = int(self.constant(inputs[1], op_type).item()) % rank
+            self.add("CumSum", inputs[:1], output, shape, dtype, axis=axis)
         elif op_type == "MatMul":
             right = self.shape(inputs[1])
             if rank < 2 or len(right) < 2 or dtype.kind != "f":
@@ -375,7 +380,7 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
         source = known[step.inputs[0]][1]
         if step.op == "Cast" and source not in ((BOOL,) if step.dtype == U8 else (BOOL, I32, I64, U8)):
             raise Unsupported(f"a cast from {source} to {step.dtype}")
-        if step.op in ("Add", "Sub", "Mul", "Neg", "Abs", "ReduceSum", "ReduceProd", "Pow", "Div") and not may_wrap(by_output[step.output]):
+        if step.op in ("Add", "Sub", "Mul", "Neg", "Abs", "ReduceSum", "ReduceProd", "CumSum", "Pow", "Div") and not may_wrap(by_output[step.output]):
             raise Unsupported(f"{step.op} in {step.dtype} whose result may not fit in int32")
 
 

@@ -80,6 +80,9 @@ Results are less exact than on onnxruntime, so use `init_web` where the last ulp
   Functions such as `log` are the GPU's own, which are less accurate; `betaln(1e6, 1)`, a small difference of large terms,
   was off by 0.3%. Subnormal numbers become 0.
 - A quotient may be off by one ulp, and the sign of 0 is not kept.
+- `cumsum` of more than 512 values is added in blocks of 256, which rounds differently from onnxruntime's running
+  sum, though closer to the exact one: for 100,000 values of 0.1 it was off by 3.6e-6 of the value at most, against
+  6.9e-4 on onnxruntime.
 
 The files are checked against `JAX_JS_FILES` (in `jaxort._jax_js`) as those of onnxruntime-web are.
 

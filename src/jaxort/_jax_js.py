@@ -13,6 +13,8 @@ What differs from onnxruntime:
 - WebGPU has no float64, so there the sums that jaxort computes in float64 are computed in float32.
 - jax-js divides by multiplying by the reciprocal, so a quotient may be off by one ulp.
 - jax-js drops additions of 0 and products with 1, so -0 may become 0 and the reverse.
+- jax-js adds a cumulative sum of more than 512 values in blocks of 256, so it rounds differently from onnxruntime's
+  running sum, and is closer to the exact one: off by up to 3.6e-6 of the value for 100,000 values of 0.1, against 6.9e-4.
 - WGSL lets a GPU assume that there is no nan: jax-js's `isnan` was False for every nan on Firefox with an AMD GPU, and
   memo's 0 / 0 became 3.4e38 instead of 0. nan and inf are therefore recognized by their bits here.
 """
@@ -171,6 +173,7 @@ _JS_HELPERS = """
     Log: unary((a) => np.log(a)), Sqrt: unary((a) => np.sqrt(a)), Sin: unary((a) => np.sin(a)),
     Cos: unary((a) => np.cos(a)), Tanh: unary((a) => np.tanh(a)), Reciprocal: unary((a) => np.reciprocal(a)),
     Erf: unary((a) => jax.lax.erf(a)),
+    CumSum: ([x], { axis }) => np.cumsum(x, axis),
     ReduceSum: reduction((x, axes) => np.sum(x, axes)), ReduceProd: reduction((x, axes) => np.prod(x, axes)),
     ReduceMax: reduction((x, axes) => np.max(x, axes)), ReduceMin: reduction((x, axes) => np.min(x, axes)),
     ArgMax: reduction((x, axes) => np.argmax(x, axes[0])), ArgMin: reduction((x, axes) => np.argmin(x, axes[0])),

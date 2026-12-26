@@ -198,3 +198,19 @@ def test_constant_shifts_fold():
     np.testing.assert_array_equal(folded("BitShift", shifted, (2,), np.dtype(np.uint32), {"direction": "LEFT"}), [8, 0])
     np.testing.assert_array_equal(folded("BitShift", shifted, (2,), np.dtype(np.uint32), {"direction": "RIGHT"}), [0, 1])
     np.testing.assert_array_equal(folded("BitwiseNot", [np.array([0, -1], np.int32)], (2,), np.dtype(np.int32), {}), [-1, 0])
+
+
+# jnp.cumsum: float32 and int32 as they are, bool as int32. uint32 is widened to int64 (onnxruntime has no uint32
+# CumSum), and a cast from uint32 to int64 is refused: values above 2^31 do not fit in the int32 that jax-js computes in.
+@pytest.mark.parametrize("dtype", [np.float32, np.int32, np.bool_])
+def test_cumulative_sums_are_planned(dtype):
+    values = np.arange(12).reshape(3, 4).astype(dtype)
+    for axis in (None, 0, -1):
+        plan = make(lambda x, axis=axis: jnp.cumsum(x, axis=axis), values)[1]
+        (step,) = [step for step in plan.steps if step.op == "CumSum"]
+        assert step.attributes["axis"] == (1 if axis is None else 1 + axis % 2)
+
+
+def test_uint32_cumulative_sums_are_refused():
+    with pytest.raises(_plan.Unsupported, match="cast from uint32 to int64"):
+        make(jnp.cumsum, np.arange(4, dtype=np.uint32))
