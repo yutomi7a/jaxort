@@ -200,8 +200,7 @@ def test_constant_shifts_fold():
     np.testing.assert_array_equal(folded("BitwiseNot", [np.array([0, -1], np.int32)], (2,), np.dtype(np.int32), {}), [-1, 0])
 
 
-# jnp.cumsum: float32 and int32 as they are, bool as int32. uint32 is widened to int64 (onnxruntime has no uint32
-# CumSum), and a cast from uint32 to int64 is refused: values above 2^31 do not fit in the int32 that jax-js computes in.
+# jnp.cumsum: float32 and int32 as they are (float32 is added in float64), bool as int32.
 @pytest.mark.parametrize("dtype", [np.float32, np.int32, np.bool_])
 def test_cumulative_sums_are_planned(dtype):
     values = np.arange(12).reshape(3, 4).astype(dtype)
@@ -211,9 +210,39 @@ def test_cumulative_sums_are_planned(dtype):
         assert step.attributes["axis"] == (1 if axis is None else 1 + axis % 2)
 
 
-def test_uint32_cumulative_sums_are_refused():
+# uint32 is widened to int64 to be summed (onnxruntime has no uint32 ReduceSum or CumSum), and shifted into int32 by
+# u - 2^31 in int64 for max and argmax. jax-js computes int64 in int32, where 2^31 becomes -2^31, but both end in a cast
+# back to uint32 or int32, which wraps in the same way.
+@pytest.mark.parametrize("name", ["sum", "prod", "max", "min", "argmax", "argmin", "cumsum"])
+def test_uint32_reductions_are_planned(name):
+    plan = make(getattr(jnp, name), np.array([0, 2**31, 2**32 - 1], np.uint32))[1]
+    assert any(step.op == "Cast" and step.dtype == np.int64 for step in plan.steps)
+
+
+# An index is compared with 0 and clipped. 2^31 would become -2^31 in int32, so x[2^31] would give x[0], where JAX
+# clips it to the last element.
+def test_uint32_indices_are_refused():
     with pytest.raises(_plan.Unsupported, match="cast from uint32 to int64"):
-        make(jnp.cumsum, np.arange(4, dtype=np.uint32))
+        make(lambda table, index: table[index], np.arange(4, dtype=np.float32), np.array([1, 2], np.uint32))
+
+
+# A uint32 value or an int64 constant outside int32 may be used where it wraps (in Add, Sub or Mul, then cast back to
+# 32 bits), but not where it is compared or becomes a float.
+@pytest.mark.parametrize(("last", "dtype", "accepted"), [
+    (("Cast", ["difference"], ["y"], {"to": I32}), I32, True),
+    (("Cast", ["difference"], ["y"], {"to": F32}), F32, False),
+    (("Less", ["difference", "wide"], ["y"], {}), _onnx.BOOL, False),
+])
+@pytest.mark.parametrize(("source", "offset", "message"), [
+    (_onnx.UINT32, 1, "cast from uint32 to int64"), (I32, 2**31, "constant that does not fit")])
+def test_values_outside_int32_are_refused_unless_they_wrap(last, dtype, accepted, source, offset, message):
+    nodes = [("Cast", ["x"], ["wide"], {"to": I64}), ("Sub", ["wide", "offset"], ["difference"], {}), last]
+    arguments = (nodes, [("offset", np.array(offset, np.int64))], [("x", source, ["B"])], [("y", dtype, ["B"])])
+    if accepted:
+        assert [step.op for step in plan_of(*arguments, x=(2,)).steps] == ["Cast", "Sub", "Cast"]
+    else:
+        with pytest.raises(_plan.Unsupported, match=message):
+            plan_of(*arguments, x=(2,))
 
 
 # take_along_axis, and take with traced indices, gather with GatherElements, which keeps the shape of the indices.

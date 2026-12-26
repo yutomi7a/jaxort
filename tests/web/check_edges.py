@@ -61,6 +61,9 @@ results = {
     "integer uint32 right_shift": text(jax.jit(jnp.right_shift)(UINT_LEFT, UINT_RIGHT)),
     "integer invert": text(jax.jit(jnp.invert)(INTS)),
     "integer uint32 invert": text(jax.jit(jnp.invert)(UINTS)),
+    # uint32 is summed in int64 and shifted into int32 by u - 2^31 for max and argmax, which jax-js computes in int32.
+    **{f"integer uint32 {name}": text(jax.jit(getattr(jnp, name))(UINTS))
+       for name in ("sum", "prod", "max", "min", "argmax", "argmin", "cumsum")},
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),

@@ -175,6 +175,9 @@ _REDUCTIONS = ("ReduceSum", "ReduceMax", "ReduceMin", "ReduceProd")
 _ELEMENTWISE = frozenset((*_COMPARISONS, *_LOGICAL, *_ARITHMETIC, *_BITWISE, *_UNARY, "Where", "Not", "IsNaN", "IsInf",
                           "Cast"))
 _MOVES = frozenset(("Reshape", "Expand", "Transpose", "Concat"))
+# Integer operations whose results agree modulo 2^32 when their operands do, so that computing them in int32 instead of
+# int64 changes nothing once the result is cast back to 32 bits.
+_WRAPPING = frozenset(("Add", "Sub", "Mul", "Neg", "ReduceSum", "ReduceProd", "CumSum"))
 _VIEWS = frozenset(("Reshape", "Expand", "Transpose"))  # these only change how an array is indexed
 
 # A value is stored before a step whose result has at least this many elements, and this many times those of the value.
@@ -358,6 +361,9 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
     jaxort widens to int64 where onnxruntime has no int32 kernel, or one that saturates, and to normalize indices.
     Values that come from int32 fit. A sum or product may not: it wraps in int32, which is harmless only where the
     result is cast back to int32 or uint32 (which wraps too) or is an index, which is smaller than the array.
+    Values that come from uint32 may not fit either (2^31 becomes -2^31 in int32), with the same exceptions: jaxort
+    widens uint32 to int64 to sum it (onnxruntime has no uint32 ReduceSum or CumSum) or to shift it into int32 for
+    max and argmax, and both end in a cast back to uint32 or int32.
     """
     by_output = {step.output: step for step in steps}
     consumers: dict[str, list[tuple[Step, int]]] = {}
@@ -376,19 +382,22 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
             elif consumer.op == "Where" and step.op == "Add" and any(
                     name in constants and np.all(constants[name] >= 0) for name in step.inputs):
                 continue  # where(index < 0, index + size, index): index + size is only used where it does not wrap
-            elif consumer.op not in _MOVES and consumer.op not in ("Add", "Sub", "Mul") or not may_wrap(consumer):
+            elif consumer.op not in _MOVES and consumer.op not in _WRAPPING or not may_wrap(consumer):
                 return False
         return True
 
     for step in steps:
         for name in step.inputs:
+            # u - 2^31, which shifts uint32 into int32 for max and argmax, may use -2^31 instead
             if known[name][1] == I64 and name in constants and constants[name].size and (
-                    constants[name].min() < -2**31 or constants[name].max() >= 2**31):
+                    constants[name].min() < -2**31 or constants[name].max() >= 2**31) and not (
+                    step.op in ("Add", "Sub", "Mul") and may_wrap(step)):
                 raise Unsupported("an int64 constant that does not fit in int32")
         if step.dtype not in (I64, U8):
             continue
         source = known[step.inputs[0]][1]
-        if step.op == "Cast" and source not in ((BOOL,) if step.dtype == U8 else (BOOL, I32, I64, U8)):
+        if step.op == "Cast" and source not in ((BOOL,) if step.dtype == U8 else (BOOL, I32, I64, U8)) and not (
+                source == U32 and step.dtype == I64 and may_wrap(step)):
             raise Unsupported(f"a cast from {source} to {step.dtype}")
         if step.op in ("Add", "Sub", "Mul", "Neg", "Abs", "ReduceSum", "ReduceProd", "CumSum", "Pow", "Div") and not may_wrap(by_output[step.output]):
             raise Unsupported(f"{step.op} in {step.dtype} whose result may not fit in int32")

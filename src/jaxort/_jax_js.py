@@ -297,7 +297,7 @@ class _Program:
 def _js_array(name: str, array: np.ndarray) -> list[Any]:
     array = np.asarray(array, order="C")
     dtype = array.dtype
-    if dtype in (_plan.I64, _plan.U8):  # the plan has checked that the values fit
+    if dtype in (_plan.I64, _plan.U8):  # the plan has checked that the values fit, or may wrap
         array = array.astype(np.int32)
     return [name, dtype.name if dtype == _plan.BOOL else array.dtype.name, list(array.shape), array.tobytes()]
 
