@@ -1,7 +1,8 @@
 """Runs models on jax-js (https://github.com/ekzhang/jax-js) in the browser, on WebAssembly or WebGPU.
 
-An alternative to onnxruntime-web, chosen with `await jaxort.init_jax_js()`. It downloads about 170 KB (compressed)
-instead of 3.8 MB, and it has a WebGPU backend, which is faster for models on large grids.
+The default backend in Pyodide, loaded at the first computation or ahead of it with `await jaxort.init_jax_js()`;
+`await jaxort.init_web()` chooses onnxruntime-web instead. It downloads about 170 KB (compressed) instead of 3.8 MB,
+and it has a WebGPU backend, which is faster for models on large grids.
 
 A model is turned into a plan for the shapes of its inputs (`_plan.py`), and each plan into a function that jax-js
 compiles. Models that a plan or jax-js cannot express run on onnxruntime-web instead, which is loaded when the first
@@ -279,7 +280,8 @@ def _js_array(name: str, array: np.ndarray) -> list[Any]:
 
 
 class JaxJsBackend:
-    """Browser: runs on jax-js, and on onnxruntime-web what jax-js cannot run. Make it with `jaxort.init_jax_js`."""
+    """Browser: runs on jax-js, and on onnxruntime-web what jax-js cannot run. The default in Pyodide; jax-js is
+    loaded at the first computation (through run_sync), or ahead of it by `jaxort.init_jax_js`."""
 
     name = "jax-js"
     MAX_PROGRAMS = 64  # live compiled plans (one per model and input shapes), the least recently used evicted
@@ -296,8 +298,11 @@ class JaxJsBackend:
         self.runs: collections.Counter[str] = collections.Counter()  # device (or "onnxruntime-web") -> runs
         self.fallbacks: collections.Counter[str] = collections.Counter()  # reason -> plans that fell back
         self._fallback: _runtime.WebBackend | None = None
+        self.ready = False
 
     async def init(self) -> None:
+        if self.ready:
+            return
         from pyodide.ffi import to_js
 
         files = await _runtime.download_checked(self.url, JAX_JS_FILES, f"jax-js {JAX_JS_VERSION}")
@@ -305,6 +310,7 @@ class JaxJsBackend:
         self.devices = list(await self.helpers.init(*_module_urls(files), to_js(wanted)))
         if self.device != "auto" and self.device not in self.devices:
             raise RuntimeError(f"jax-js cannot use {self.device} here")
+        self.ready = True
 
     def load(self, data: bytes) -> tuple[str, bytes]:
         return _runtime._key(data), data
@@ -321,6 +327,10 @@ class JaxJsBackend:
         if cache_key in self.programs:
             self.programs.move_to_end(cache_key)
             return self.programs[cache_key]
+        if not self.ready:  # the default backend, made without init_jax_js: load jax-js now
+            from pyodide.ffi import run_sync
+
+            run_sync(self.init())
         try:
             plan = _plan.make_plan(_plan.read_model(data), {name: array.shape for name, array in feeds.items()})
             device = self._choose_device(plan)

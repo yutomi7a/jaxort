@@ -1,4 +1,4 @@
-"""Run jaxort with the same stack as the browser (Pyodide + onnxruntime-web) and compare with plain Python.
+"""Run jaxort with the same stack as the browser (Pyodide + jax-js / onnxruntime-web) and compare with plain Python.
 
 Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise.
 """
@@ -271,6 +271,40 @@ def test_web_downloads_only_the_checked_files(wheel, tmp_path):
     # Once for init_web in the runner and once for the backend above; onnxruntime-web downloads nothing itself.
     assert sorted(served) == sorted(list(ORT_FILES) * 2)
 
+
+
+# Without an init function, Pyodide computes on jax-js, which is loaded at the first computation through run_sync, and
+# loads onnxruntime-web only for a model jax-js cannot run (a loop). Each file is downloaded once.
+DEFAULT_SCRIPT = """
+import json
+import __main__
+import numpy as np
+import jaxort
+
+backend = jaxort.get_backend()
+backend.url = backend.ort_url = __main__.ORT_URL  # the files served by the runner, not jsDelivr
+ready_before = backend.ready
+value = jaxort.jit(lambda value: value * 2.0 + 1.0)(np.array([0.0, 3.5], np.float32)).tolist()
+loop = float(jaxort.jit(lambda value: jaxort.lax.fori_loop(0, 3, lambda index, carry: carry * 2.0, value))(np.float32(1.5)))
+again = jaxort.jit(lambda value: value - 1.0)(np.float32(2.0)).tolist()
+print(json.dumps({"name": backend.name, "ready_before": ready_before, "ready": backend.ready, "value": value,
+                  "loop": loop, "again": again, "runs": dict(backend.runs)}))
+"""
+
+
+def test_web_default_backend_is_jax_js(wheel, tmp_path):
+    script = tmp_path / "default_check.py"
+    script.write_text(DEFAULT_SCRIPT)
+    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
+                            capture_output=True, text=True, timeout=600,
+                            env={**os.environ, "JAXORT_BACKEND": "none", "JAXORT_LOG_REQUESTS": "1"})
+    assert result.returncode == 0, result.stderr[-3000:]
+    report = _last_json(result.stdout)
+    assert report["name"] == "jax-js" and not report["ready_before"] and report["ready"]
+    assert report["value"] == [1.0, 8.0] and report["loop"] == 12.0 and report["again"] == 1.0
+    assert report["runs"] == {"wasm": 2, "onnxruntime-web": 1}
+    served = [line.removeprefix("served: ") for line in result.stderr.splitlines() if line.startswith("served: ")]
+    assert sorted(served) == sorted([*JAX_JS_FILES, *ORT_FILES])
 
 @pytest.mark.parametrize("changed", list(ORT_FILES))
 def test_web_rejects_a_changed_file(wheel, tmp_path, changed):

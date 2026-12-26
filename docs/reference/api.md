@@ -67,14 +67,14 @@ Restores the modules as they were before `install()`.
 
 ### `await init_web(ort_url=ORT_URL)`
 
-Pyodide only. Loads onnxruntime-web ahead of the first computation. Raises `RuntimeError` if a file cannot be
-downloaded or differs from its SHA-256 in `ORT_FILES`.
+Pyodide only. Computes every model on onnxruntime-web instead of jax-js, and loads it now. Raises `RuntimeError` if a
+file cannot be downloaded or differs from its SHA-256 in `ORT_FILES`.
 
 ### `await init_jax_js(url=JAX_JS_URL, device="auto", ort_url=ORT_URL)`
 
-Experimental. In the browser, computes on [jax-js](https://github.com/ekzhang/jax-js) instead of onnxruntime-web.
-`device` is `"wasm"`, `"webgpu"`, or `"auto"`, which uses WebGPU for models on large grids. Models that jax-js cannot
-run use onnxruntime-web. See [jax-js and WebGPU](../user_guide/browser.md#jax-js-and-webgpu-experimental).
+Pyodide only. Loads [jax-js](https://github.com/ekzhang/jax-js), the default backend there, ahead of the first
+computation. `device` is `"wasm"`, `"webgpu"`, or `"auto"`, which uses WebGPU for models on large grids. Models that
+jax-js cannot run use onnxruntime-web. See [jax-js and WebGPU](../user_guide/browser.md#jax-js-and-webgpu).
 
 ### `export_onnx(*args)`
 

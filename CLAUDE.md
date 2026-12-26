@@ -1,9 +1,10 @@
 # jaxort
 
 jaxort is a JAX-compatible subset that runs JAX code as ONNX. It needs no JAX/XLA.
-It targets environments where JAX cannot be installed, mainly Pyodide (WASM), where it runs on onnxruntime-web;
-in plain Python it runs on onnxruntime. Use it as `import jaxort as jax` / `import jaxort.numpy as jnp`,
-or call `jaxort.install()` so that third-party libraries doing `import jax` load jaxort instead.
+It targets environments where JAX cannot be installed, mainly Pyodide (WASM), where it runs on jax-js
+(and on onnxruntime-web what jax-js cannot run); in plain Python it runs on onnxruntime.
+Use it as `import jaxort as jax` / `import jaxort.numpy as jnp`, or call `jaxort.install()` so that third-party
+libraries doing `import jax` load jaxort instead.
 Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 
@@ -12,7 +13,7 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
 2. Argument-dependent values (`Traced`) are recorded as ONNX nodes; values that don't depend on arguments (`ConstArray`) are computed eagerly with NumPy.
 3. Every recorded value has a leading batch axis B, so `vmap` folds the mapped axis into B and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18; Pyodide has no `onnx` package).
-5. The model runs on onnxruntime-web (via Pyodide `run_sync`) or onnxruntime; sessions are cached by model bytes.
+5. The model runs on onnxruntime, or in Pyodide on jax-js / onnxruntime-web (via `run_sync`); sessions are cached by model bytes.
 
 ## Layout (src/jaxort, ~8k lines)
 - `_trace/` tracing core and the jnp ops; `__init__.py` re-exports what the other modules use (`core.where`, ...)
@@ -31,9 +32,10 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   checked bytes. A new `ORT_VERSION` needs new hashes (`tests/test_pyodide.py` compares them with node_modules)
 - `_plan.py` turns a model into steps with known shapes for runtimes other than onnxruntime (shapes and int64 indices are
   computed ahead with NumPy), and refuses what does not fit; `_jax_js.py` runs plans on jax-js, on WebAssembly or
-  WebGPU (`init_jax_js`, experimental), and falls back to onnxruntime-web. jax-js regroups float sums with constants and
-  its `isnan` fails on GPUs, so `_jax_js.py` works around both: check a new jax-js release with `check_edges.py`, also
-  on a GPU (`JAXORT_TEST_FIREFOX=1`, see "Testing changes")
+  WebGPU, and falls back to onnxruntime-web. It is the default backend in Pyodide (`init_web` chooses onnxruntime-web
+  for everything). jax-js regroups float sums with constants and its `isnan` fails on GPUs, so `_jax_js.py` works
+  around both: check a new jax-js release with `check_edges.py`, also on a GPU (`JAXORT_TEST_FIREFOX=1`, see
+  "Testing changes")
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
 - Public stand-ins: `numpy` (and `numpy.linalg`), `lax`, `random`, `nn`, `scipy.linalg`, `scipy.special`,
   `scipy.stats` (norm, binom, bernoulli, poisson, gamma, beta, expon, uniform, t, dirichlet, multivariate_normal), `tree`, `tree_util`, `typing`
@@ -76,7 +78,7 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
 ## Tests
 - pytest: numpy ops, grad, lax, random, tree, ONNX writer, and an end-to-end test of a third-party library that imports `jax`
 - `random`, `lax` and `grad` tests compare against real JAX (installed only for tests)
-- `tests/web/`: runs the same checks in Pyodide + onnxruntime-web on Node.js 22
+- `tests/web/`: runs the same checks in Pyodide on onnxruntime-web and on jax-js, on Node.js 22
 - CI: GitHub Actions (`.github/workflows/test.yml`)
 
 ## Naming

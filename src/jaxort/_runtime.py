@@ -311,11 +311,17 @@ def in_pyodide() -> bool:
     return sys.platform == "emscripten" or "pyodide" in sys.modules
 
 
-# Pick the backend that matches the environment.
+# Pick the backend that matches the environment: onnxruntime in Python, jax-js in Pyodide (which runs on
+# onnxruntime-web what it cannot run itself). Each is loaded at its first computation.
 def get_backend() -> Backend:
     global _backend
     if _backend is None:
-        _backend = WebBackend() if in_pyodide() else PythonBackend()
+        if in_pyodide():
+            from ._jax_js import JaxJsBackend  # _jax_js imports this module
+
+            _backend = JaxJsBackend()
+        else:
+            _backend = PythonBackend()
     return _backend
 
 

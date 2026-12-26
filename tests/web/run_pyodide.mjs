@@ -35,12 +35,13 @@ pyodide.FS.writeFile("/tmp/" + memoName, await fetchVerified(MEMO_LANG_WHEEL.url
 // Serve onnxruntime-web from node_modules instead of the CDN, over HTTP because jaxort downloads it with fetch, which
 // Node.js does not implement for file: URLs. JAXORT_ORT_DIR serves another directory and
 // JAXORT_LOG_REQUESTS names each file served on stderr (for the tests of the SHA-256 check).
-// JAXORT_BACKEND=jax-js runs the script on jax-js (its files are served from the same URL) instead of onnxruntime-web.
+// JAXORT_BACKEND=jax-js runs the script on jax-js (its files are served from the same URL) instead of onnxruntime-web,
+// and JAXORT_BACKEND=none calls no init function, so that the script runs on the backend jaxort makes by default.
 const ortDir = process.env.JAXORT_ORT_DIR ?? path.join(here, "node_modules/onnxruntime-web/dist");
 const jaxJsDir = path.join(here, "node_modules/@jax-js/jax/dist");
 // onnxruntime-web defines a global Worker on Node.js, which has none. jax-js looks for one whenever it compiles, and
 // takes its appearance to mean that its memory is shared, which it is not. Browsers have a Worker from the start.
-if (process.env.JAXORT_BACKEND === "jax-js") Object.defineProperty(globalThis, "Worker", { get: () => undefined, set: () => {} });
+if (["jax-js", "none"].includes(process.env.JAXORT_BACKEND)) Object.defineProperty(globalThis, "Worker", { get: () => undefined, set: () => {} });
 const server = http.createServer((request, response) => {
   const fileName = path.basename(new URL(request.url, "http://localhost").pathname);
   const file = [ortDir, jaxJsDir].map((directory) => path.join(directory, fileName)).find((name) => fs.existsSync(name)) ?? fileName;
@@ -71,7 +72,7 @@ import micropip
 await micropip.install("emfs:/tmp/${name}")
 await micropip.install("emfs:/tmp/${memoName}", deps=False)  # memo-lang declares a dependency on jax, hence deps=False
 import jaxort
-${process.env.JAXORT_BACKEND === "jax-js" ? "await jaxort.init_jax_js(ORT_URL, ort_url=ORT_URL)" : "await jaxort.init_web(ORT_URL)"}
+${{ "jax-js": "await jaxort.init_jax_js(ORT_URL, ort_url=ORT_URL)", none: "" }[process.env.JAXORT_BACKEND] ?? "await jaxort.init_web(ORT_URL)"}
 jaxort.install()
 `);
 } catch (error) {

@@ -1,6 +1,7 @@
 # In the browser (Pyodide / marimo WASM)
 
-In Pyodide, jaxort runs its models on onnxruntime-web. The calls stay ordinary synchronous Python functions.
+In Pyodide, jaxort runs its models on [jax-js](https://github.com/ekzhang/jax-js), and on onnxruntime-web the ones
+jax-js cannot run (see [jax-js and WebGPU](#jax-js-and-webgpu)). The calls stay ordinary synchronous Python functions.
 
 ## Requirements
 
@@ -15,8 +16,8 @@ import micropip
 await micropip.install("jaxort-<version>-py3-none-any.whl")   # URL of the wheel
 
 import jaxort
-await jaxort.init_web()    # load onnxruntime-web now (otherwise at the first computation)
-jaxort.install()           # only needed for libraries that `import jax`
+await jaxort.init_jax_js()   # load jax-js now (otherwise at the first computation)
+jaxort.install()              # only needed for libraries that `import jax`
 ```
 
 Libraries that declare a dependency on `jax`, such as [memo](https://github.com/kach/memo), need a mock `jax`
@@ -34,13 +35,15 @@ memo reads the source of a model, so define models in a file or a notebook cell,
 
 ## Where onnxruntime-web comes from
 
-By default it is downloaded from jsDelivr (`jaxort.ORT_URL`, release `jaxort.ORT_VERSION`). To serve it yourself,
+onnxruntime-web runs every model if you choose it with `init_web` in place of `init_jax_js`; otherwise it runs the
+models jax-js cannot. By default it is downloaded from jsDelivr (`jaxort.ORT_URL`, release `jaxort.ORT_VERSION`). To serve it yourself,
 pass the URL of a directory that holds the files of `jaxort.ORT_FILES`, from the `dist/` directory of that release,
 ending in `/`:
 
 <!-- not run -->
 ```python
-await jaxort.init_web("https://example.org/onnxruntime-web/dist/")
+await jaxort.init_web("https://example.org/onnxruntime-web/dist/")              # everything on onnxruntime-web
+await jaxort.init_jax_js(ort_url="https://example.org/onnxruntime-web/dist/")   # what jax-js cannot run
 ```
 
 jaxort downloads three files: onnxruntime-web's module, Emscripten's module and the WebAssembly binary. It checks
@@ -51,15 +54,16 @@ page with a Content Security Policy must allow `data:` in `script-src`.
 
 It runs single-threaded on WebAssembly.
 
-## jax-js and WebGPU (experimental)
+## jax-js and WebGPU
 
-[jax-js](https://github.com/ekzhang/jax-js) can compute the models instead of onnxruntime-web. Use `init_jax_js` in
-place of `init_web`:
+[jax-js](https://github.com/ekzhang/jax-js) computes the models by default. It is loaded at the first computation,
+or ahead of it with `init_jax_js`, which also chooses the device:
 
 <!-- not run -->
 ```python
 await jaxort.init_jax_js()                    # WebGPU for models on large grids, WebAssembly for the others
 await jaxort.init_jax_js(device="wasm")       # or always one of them: "wasm" or "webgpu"
+await jaxort.init_web()                       # or onnxruntime-web for everything, as before 0.5.2
 ```
 
 It downloads about 170 KB compressed, instead of 3.8 MB for onnxruntime-web. With `device="auto"`, a model whose
@@ -70,7 +74,7 @@ Models that jax-js cannot run, such as `lax` loops, factorizations and `jax.rand
 is downloaded when the first of them comes up. `jaxort.get_backend().runs` counts the runs on each, and `.fallbacks`
 the reasons.
 
-Results are less exact than on onnxruntime:
+Results are less exact than on onnxruntime, so use `init_web` where the last ulp or the sign of 0 matters:
 
 - On WebGPU, sums are computed in float32, not float64: a sum of 100,000 equal values was off by 1.5e-4 of its value.
   Functions such as `log` are the GPU's own, which are less accurate; `betaln(1e6, 1)`, a small difference of large terms,

@@ -1,8 +1,8 @@
 """jaxort: a stand-in for `jax` / `jax.numpy` that runs JAX code as ONNX.
 
 Use it as `import jaxort as jax` and `import jaxort.numpy as jnp`. A `jax.jit` function is traced once
-when called, its computation is recorded as an ONNX graph, and the graph is run with onnxruntime
-(onnxruntime-web in the browser via Pyodide). `jax.vmap` folds the mapped axis into the batch axis and runs once.
+when called, its computation is recorded as an ONNX graph, and the graph is run with onnxruntime (in the browser
+via Pyodide: with jax-js, or onnxruntime-web). `jax.vmap` folds the mapped axis into the batch axis and runs once.
 
 For libraries that `import jax` (such as memo-lang), call `jaxort.install()` first so that
 importing `jax` loads jaxort.
@@ -112,14 +112,14 @@ def uninstall() -> None:
 
 
 async def init_web(ort_url: str = ORT_URL) -> None:
-    """In the browser, load onnxruntime-web ahead of time (otherwise it is loaded on the first computation)."""
+    """In the browser, run models on onnxruntime-web instead of jax-js, and load it now."""
     backend = _runtime.WebBackend(ort_url)
     await backend.init()
     set_backend(backend)
 
 
 async def init_jax_js(url: str = _jax_js.JAX_JS_URL, device: str = "auto", ort_url: str = ORT_URL) -> None:
-    """In the browser, run models on jax-js instead of onnxruntime-web (experimental).
+    """In the browser, load jax-js now (the default backend there, otherwise loaded at the first computation).
 
     `device` is "wasm", "webgpu", or "auto": WebGPU, where the browser has it, for models on large grids only. Models
     that jax-js cannot run (such as loops) run on onnxruntime-web, which is then downloaded from `ort_url`.

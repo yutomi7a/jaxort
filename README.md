@@ -4,7 +4,8 @@
 written for JAX run where JAX cannot be installed, above all Python in the browser (Pyodide, marimo's WASM notebooks).
 
 A function decorated with `jax.jit` is traced once, its computation is recorded as an [ONNX](https://onnx.ai/) graph,
-and the graph runs on onnxruntime, or [onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web) in the browser.
+and the graph runs on onnxruntime, or in the browser on [jax-js](https://github.com/ekzhang/jax-js) (WebAssembly or
+WebGPU) and [onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web) for what jax-js cannot run.
 The original goal is to run probabilistic models written in [memo](https://github.com/kach/memo) (memo-lang) in the
 browser **without changing their source**. memo is pure Python and compiles models into `@jax.jit` functions, so
 swapping `jax` for jaxort lets real memo run as is.
@@ -45,7 +46,7 @@ uv build --wheel                # dist/jaxort-<version>-py3-none-any.whl, for Py
 ```
 
 jaxort depends on NumPy (2.0 or newer) and, in plain Python, on onnxruntime. In the browser it needs only NumPy:
-onnxruntime-web is loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
+jax-js and onnxruntime-web are loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
 
 ## How it works
 
@@ -56,8 +57,9 @@ onnxruntime-web is loaded from a CDN instead (see [Using it in the browser](#usi
   mapped axis into B, so N points are computed in one run.
 - **ONNX serialization**: Pyodide has no `onnx` package, so jaxort writes the protobuf itself (`_onnx.py`, IR version 9,
   opset 18). The `onnx` package is only used in tests.
-- **Execution** (`_runtime.py`): onnxruntime in plain Python. In Pyodide, onnxruntime-web runs in JavaScript and is
-  awaited with `pyodide.ffi.run_sync`, so calls stay ordinary synchronous functions.
+- **Execution** (`_runtime.py`, `_jax_js.py`): onnxruntime in plain Python. In Pyodide, jax-js runs in JavaScript
+  (onnxruntime-web for the models it cannot run, such as loops) and is awaited with `pyodide.ffi.run_sync`, so calls
+  stay ordinary synchronous functions.
 - **Sessions**: identical model bytes share one onnxruntime session, so code that re-traces the same model on every
   call (eager `vmap`, loops outside `jit`) does not rebuild it. At most 64 sessions stay live, the least recently used
   is released, and a model whose session was released loads it again when it runs (about 0.5 ms for a small model).
@@ -141,13 +143,15 @@ await micropip.install("jaxort-<version>-py3-none-any.whl")   # URL of the wheel
 micropip.add_mock_package("jax", "0.4.30")                # an empty jax, for memo-lang's dependency on it
 await micropip.install("memo-lang==1.3.3")
 import jaxort
-await jaxort.init_web()   # load onnxruntime-web now (otherwise on the first computation)
+await jaxort.init_jax_js()   # load jax-js now (otherwise on the first computation); init_web() for onnxruntime-web
 jaxort.install()
 ```
 
 - `run_sync` uses WebAssembly JSPI, so the browser must support JSPI (Chrome, Edge, ...).
-- onnxruntime-web is loaded from jsDelivr by default (`jaxort.ORT_URL`); pass another URL with `init_web(ort_url)`.
-  Each file is checked against its SHA-256 (`jaxort.ORT_FILES`) before it is used.
+- jax-js and onnxruntime-web are loaded from jsDelivr by default (`jaxort.ORT_URL` for onnxruntime-web); pass other
+  URLs to `init_jax_js(url, ort_url=...)` or `init_web(ort_url)`. Each file is checked against its SHA-256
+  (`jaxort.ORT_FILES`, `jaxort._jax_js.JAX_JS_FILES`) before it is used. jax-js is less exact than onnxruntime-web
+  (a quotient may be an ulp off, the sign of 0 is not kept, WebGPU sums in float32): see the browser guide.
 - memo reads the model source, so define models in a file or a marimo / Jupyter cell (strings passed to `exec` do not
   work).
 
