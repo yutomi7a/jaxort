@@ -248,6 +248,10 @@ class _Planner:
                 return np.concatenate(values, attributes["axis"])
             if op == "Gather":
                 return np.take(values[0], values[1].astype(np.intp), axis=attributes["axis"])
+            if op == "GatherElements":  # the indices may be shorter than the data along the other axes
+                axis, indices = attributes["axis"], values[1].astype(np.intp)
+                data = values[0][tuple(slice(None) if dim == axis else slice(size) for dim, size in enumerate(indices.shape))]
+                return np.take_along_axis(data, indices, axis)
             if op == "Cast":
                 # What a float out of range becomes as an integer depends on the runtime.
                 return None if values[0].dtype.kind == "f" and dtype.kind in "iu" else values[0].astype(dtype)
@@ -299,6 +303,8 @@ class _Planner:
         elif op_type == "Gather":
             axis = attributes.get("axis", 0) % rank
             self.add("Gather", inputs, output, [*shape[:axis], *self.shape(inputs[1]), *shape[axis + 1:]], dtype, axis=axis)
+        elif op_type == "GatherElements":
+            self.add("GatherElements", inputs, output, self.shape(inputs[1]), dtype, axis=attributes.get("axis", 0) % rank)
         elif op_type == "GatherND":
             batch_dims, index_shape = attributes.get("batch_dims", 0), self.shape(inputs[1])
             self.add("GatherND", inputs, output, [*index_shape[:-1], *shape[batch_dims + index_shape[-1]:]], dtype,
@@ -361,7 +367,7 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
             if consumer.op == "Cast":
                 if consumer.dtype not in (I32, U32):
                     return False
-            elif consumer.op in ("Gather", "GatherND") and position == 1:
+            elif consumer.op in ("Gather", "GatherElements", "GatherND") and position == 1:
                 continue
             elif consumer.op == "Where" and step.op == "Add" and any(
                     name in constants and np.all(constants[name] >= 0) for name in step.inputs):

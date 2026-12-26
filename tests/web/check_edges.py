@@ -49,6 +49,10 @@ results = {
     "integer cumsum wraps": text(jax.jit(jnp.cumsum)(INTS)),
     "cumsum": text(jax.jit(lambda x: jnp.cumsum(x.reshape(2, 7), axis=1))(EDGES)),
     "cumsum of bools": text(jax.jit(lambda x: jnp.cumsum(x > 0))(EDGES)),
+    # Traced indices, negative and out of range among them (filled with nan, or clipped).
+    "take_along_axis": text(jax.jit(lambda x, i: jnp.take_along_axis(x.reshape(2, 7), i, axis=1))(EDGES, INTS.reshape(1, 7) % 9 - 1)),
+    "take_along_axis clipped": text(jax.jit(lambda x, i: jnp.take_along_axis(x.reshape(2, 7), i.reshape(1, 7), axis=1, mode="clip"))(EDGES, INTS)),
+    "integer take": text(jax.jit(lambda x, i: jnp.take(x, i % 7, axis=0))(INTS, INTS[::-1])),
     "integer uint32 left_shift": text(jax.jit(jnp.left_shift)(UINT_LEFT, UINT_RIGHT)),
     "integer uint32 right_shift": text(jax.jit(jnp.right_shift)(UINT_LEFT, UINT_RIGHT)),
     "integer invert": text(jax.jit(jnp.invert)(INTS)),

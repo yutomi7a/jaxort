@@ -214,3 +214,19 @@ def test_cumulative_sums_are_planned(dtype):
 def test_uint32_cumulative_sums_are_refused():
     with pytest.raises(_plan.Unsupported, match="cast from uint32 to int64"):
         make(jnp.cumsum, np.arange(4, dtype=np.uint32))
+
+
+# take_along_axis, and take with traced indices, gather with GatherElements, which keeps the shape of the indices.
+def test_gathers_with_traced_indices_are_planned():
+    table, indices = np.arange(12, dtype=np.float32).reshape(3, 4), np.array([[3, -1], [0, 9], [2, 2]], np.int32)
+    for function, shape in [(lambda x, i: jnp.take_along_axis(x, i, axis=1), (1, 3, 2)),
+                            (lambda x, i: jnp.take(x, i[:, 0], axis=1), (1, 3, 3, 1))]:  # as (prefix, indices, suffix)
+        plan = make(function, table, indices)[1]
+        (step,) = [step for step in plan.steps if step.op == "GatherElements"]
+        assert step.shape == shape and step.attributes["axis"] == 2
+
+
+def test_constant_gathers_fold():
+    data, indices = np.arange(12).reshape(3, 4), np.array([[3, -1], [0, 1]])  # shorter than the data along axis 0
+    folded = _plan._Planner.fold("GatherElements", [data, indices], (2, 2), data.dtype, {"axis": 1})
+    np.testing.assert_array_equal(folded, [[3, 3], [4, 5]])

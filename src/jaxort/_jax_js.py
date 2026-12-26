@@ -130,6 +130,14 @@ _JS_HELPERS = """
       const size = x.shape[axis];
       return x.slice(...Array(axis).fill([]), wrapIndex(index, size));
     },
+    // y[i, j, ...] = x[i, ..., indices[i, j, ...], ...] at `axis`: the other coordinates are those of the output.
+    GatherElements: ([x, indices], { axis }) => {
+      const shape = indices.shape;
+      const args = shape.map((size, dim) => dim === axis ? null : np.broadcastTo(
+        np.arange(size).astype('int32').reshape(shape.map((_, own) => own === dim ? size : 1)), shape));
+      args[axis] = wrapIndex(indices, x.shape[axis]);
+      return x.slice(...args);
+    },
     GatherND: ([x, indices], { batch_dims }) => {
       const outer = indices.shape.slice(0, -1), depth = indices.shape[outer.length];
       const args = [];
