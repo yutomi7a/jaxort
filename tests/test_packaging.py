@@ -77,3 +77,24 @@ def test_version_follows_the_last_tag():
     version = Version(jaxort.__version__)
     major, minor, patch = tag.release
     assert version == tag or (version.is_devrelease and version.release == (major, minor, patch + 1))
+
+
+# Run from a source tree on sys.path (PYTHONPATH=src, or a copy of the package in a project), jaxort has no installed
+# metadata. Importing it must still work, with a version that cannot pass for a release.
+def test_import_without_installed_metadata():
+    import subprocess
+    import sys
+    script = """
+from importlib import metadata
+version = metadata.version
+def without_jaxort(name):
+    if name == "jaxort":
+        raise metadata.PackageNotFoundError(name)
+    return version(name)
+metadata.version = without_jaxort
+import jaxort
+print(jaxort.__version__)
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0+unknown"

@@ -19,8 +19,12 @@ from ._runtime import ORT_FILES, ORT_URL, ORT_VERSION, STATS, get_backend, set_b
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
-# The installed version, which the build takes from the git tag (see pyproject.toml).
-__version__ = _metadata.version("jaxort")
+# The installed version, which the build takes from the git tag (see pyproject.toml). A source tree put on sys.path
+# without installing has no metadata; "0+unknown" sorts before every release.
+try:
+    __version__ = _metadata.version("jaxort")
+except _metadata.PackageNotFoundError:
+    __version__ = "0+unknown"
 __all__ = [
     "STATS",
     "Array",
