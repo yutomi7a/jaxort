@@ -79,14 +79,15 @@ def _vjp_pow(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: T
     return [lhs_grad, rhs_grad]
 
 
-# The rule of Max (less=False) or Min (less=True): the gradient goes to the operand that was selected.
-def _vjp_extremum(less: bool) -> Rule:
-    def rule(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
-        lhs, rhs = _val(inputs[0]), _val(inputs[1])
-        lhs_wins = (lhs < rhs) if less else (lhs > rhs)
-        lhs_weight = core.where(lhs_wins, 1.0, core.where(lhs == rhs, 0.5, 0.0))  # ties split the gradient in half (same as JAX)
-        return [_sum_to(cotangent * lhs_weight, core.shape(lhs)), _sum_to(cotangent * (1.0 - lhs_weight), core.shape(rhs))]
-    return rule
+# The rule of Max and Min: the gradient goes to the operand equal to the result, and ties split it in half. As in
+# JAX, an operand equal to the result receives 1 (0.5 for a tie) and any other 0, so a nan result gives 0 to both
+# (comparing the operands instead gave the whole gradient of max(nan, 1) to the 1).
+def _vjp_extremum(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
+    lhs, rhs, result = _val(inputs[0]), _val(inputs[1]), _val(output)
+    lhs_selected, rhs_selected = lhs == result, rhs == result
+    lhs_weight = core.where(lhs_selected, core.where(rhs_selected, 0.5, 1.0), 0.0)
+    rhs_weight = core.where(rhs_selected, core.where(lhs_selected, 0.5, 1.0), 0.0)
+    return [_sum_to(cotangent * lhs_weight, core.shape(lhs)), _sum_to(cotangent * rhs_weight, core.shape(rhs))]
 
 
 # Adapt "derivative(operand, result, cotangent)" to the common rule signature.
@@ -266,7 +267,7 @@ def _vjp_cast(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: 
 # raises NotImplementedError.
 _RULES: dict[str, Rule] = {
     "Add": _vjp_add, "Sub": _vjp_sub, "Mul": _vjp_mul, "Div": _vjp_div, "Mod": _vjp_mod, "Pow": _vjp_pow,
-    "Max": _vjp_extremum(less=False), "Min": _vjp_extremum(less=True),
+    "Max": _vjp_extremum, "Min": _vjp_extremum,
     "Neg": _unary(lambda operand, result, cotangent: -cotangent),
     "Identity": _unary(lambda operand, result, cotangent: cotangent),
     "Cast": _vjp_cast,

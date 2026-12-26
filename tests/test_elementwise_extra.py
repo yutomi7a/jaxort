@@ -176,3 +176,27 @@ def test_hypot_gradient_for_huge_legs(name):
         np.testing.assert_allclose(np.asarray(got_hessian[0][0]), b * b / r ** 3, rtol=1e-6)
         np.testing.assert_allclose(np.asarray(got_hessian[1][1]), a * a / r ** 3, rtol=1e-6)
         np.testing.assert_allclose(np.asarray(got_hessian[0][1]), -a * b / r ** 3, rtol=1e-6)
+
+
+# The gradient of maximum and minimum goes to the operand equal to the result, half to each for a tie (also +0 and
+# -0), and none for a nan result, as in JAX. The operands used to be compared instead: max(nan, 1) gave its whole
+# gradient to the 1, and so did max(1, nan). fmax / fmin and clip, which build on them, are checked too.
+@pytest.mark.parametrize("name", ["maximum", "minimum", "fmax", "fmin"])
+def test_extremum_gradients(name):
+    function, reference = getattr(jnp, name), getattr(jax.numpy, name)
+    with np.errstate(all="ignore"):
+        got = jaxort.vmap(jaxort.grad(function, argnums=(0, 1)))(FIRST, SECOND)
+        expected = jax.vmap(jax.grad(reference, argnums=(0, 1)))(FIRST, SECOND)
+        for got_part, expected_part in zip(got, expected):
+            same(got_part, expected_part)
+        # a broadcast operand receives the sum of its gradients
+        got = jaxort.grad(lambda x, y: jnp.sum(function(x, y)), argnums=(0, 1))(np.float32(1.0), VALUES)
+        expected = jax.grad(lambda x, y: jax.numpy.sum(reference(x, y)), argnums=(0, 1))(np.float32(1.0), VALUES)
+        for got_part, expected_part in zip(got, expected):
+            same(got_part, expected_part)
+
+
+def test_clip_gradient():
+    with np.errstate(all="ignore"):
+        got = jaxort.vmap(jaxort.grad(lambda x: jnp.clip(x, -1.0, 3.0)))(VALUES)
+        same(got, jax.vmap(jax.grad(lambda x: jax.numpy.clip(x, -1.0, 3.0)))(VALUES))
