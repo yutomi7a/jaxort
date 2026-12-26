@@ -21,10 +21,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The whole history, with the tags: the version is worked out from the last tag (hatch-vcs).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      # setup-uv publishes no major tags since v8, only immutable releases: name the release
+      - uses: astral-sh/setup-uv@v10.4.2
       # Built from this clean checkout: the sdist holds only the paths pyproject.toml names.
       - run: uv build
       # A release publishes the version its tag names: the tag v0.6.0 must build 0.6.0, which it does only if the
@@ -37,7 +38,7 @@ jobs:
           test -f "dist/jaxort-${GITHUB_REF_NAME#v}-py3-none-any.whl" && test -f "dist/jaxort-${GITHUB_REF_NAME#v}.tar.gz"
       # Fails if PyPI could not render the README or the metadata is malformed.
       - run: uvx twine check --strict dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -53,7 +54,7 @@ jobs:
     permissions:
       id-token: write  # for trusted publishing; no other job gets it
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
@@ -71,7 +72,7 @@ jobs:
     permissions:
       id-token: write  # for trusted publishing; no other job gets it
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
