@@ -93,6 +93,26 @@ def test_int64_that_may_not_fit_is_refused(last, dtype, accepted):
             plan_of(*arguments, x=(2,))
 
 
+def broadcast_table(size):
+    """A table of `size` elements that is normalized, seen through views, and multiplied into a size x size grid."""
+    def function(x):
+        table = jnp.exp(x) / jnp.exp(x).sum()
+        return (table.reshape(size, 1) * jnp.sin(x).reshape(1, size)).sum(axis=0)
+    return make(function, np.zeros(size, np.float32))[1]
+
+
+def test_values_broadcast_to_a_large_grid_are_stored():
+    plan = broadcast_table(100)  # 10,000 products
+    by_output = {step.output: step for step in plan.steps}
+    assert [by_output[name].op for name in plan.stored] == ["Div", "Sin"]  # not the views of them
+
+
+def test_values_are_not_stored_for_small_or_equal_sizes():
+    assert broadcast_table(99).stored == []  # 9,801 products
+    # No broadcast: each value is used once per element.
+    assert make(lambda x: jnp.sin(jnp.exp(x)) * jnp.cos(x), np.zeros(20_000, np.float32))[1].stored == []
+
+
 def test_loops_and_empty_arrays_are_refused():
     def loop(x):
         return jaxort.lax.fori_loop(0, 3, lambda _, value: value * 2, x)

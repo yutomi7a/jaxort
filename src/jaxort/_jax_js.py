@@ -180,7 +180,9 @@ _JS_HELPERS = """
 
   // steps: [[op, input names, output name, attributes, shape, dtype]]; constants: [[name, dtype, shape, bytes]].
   // jax-js counts references: every use of a value consumes one, so each use takes a new one with `.ref`.
-  helpers.compile = (stepsJson, constants, outputs, device) => {
+  // stored: names of values that jax-js must compute once and keep in memory. It fuses steps into one loop, where it would
+  // compute them again for every element. It always stores results, so they are returned too, and dropped after the run.
+  helpers.compile = (stepsJson, constants, outputs, stored, device) => {
     const steps = JSON.parse(stepsJson);
     const missing = steps.find(([op]) => !OPS[op]);
     if (missing) throw new Error(`jaxort has no jax-js version of ${missing[0]}`);
@@ -194,10 +196,10 @@ _JS_HELPERS = """
         if (regrouped.has(op) && names.some((name) => constant.has(name))) result = keepRounded(result);
         values.set(output, result.dtype === target ? result : result.astype(target));
       }
-      return outputs.map((name) => values.get(name).ref);
+      return [...outputs, ...stored].map((name) => values.get(name).ref);
     };
     const key = String(helpers.count++);
-    helpers.programs[key] = { call: jax.jit(body), held, device };
+    helpers.programs[key] = { call: jax.jit(body), held, device, outputCount: outputs.length };
     return key;
   };
   helpers.release = (key) => {
@@ -208,8 +210,10 @@ _JS_HELPERS = """
   };
   const call = (key, feeds) => {
     const program = helpers.programs[key];
-    return program.call(Object.fromEntries(feeds.map(([name, dtype, shape, bytes]) =>
+    const arrays = program.call(Object.fromEntries(feeds.map(([name, dtype, shape, bytes]) =>
       [name, toArray(dtype, shape, bytes, program.device)])));
+    for (const array of arrays.splice(program.outputCount)) array.dispose();
+    return arrays;
   };
   // Results as [dtype, bytes]; the plan knows the shapes. jax-js keeps a bool in 4 bytes.
   const result = (dtype, data) => {
@@ -261,7 +265,8 @@ class _Program:
         steps = json.dumps([[step.op, step.inputs, step.output, step.attributes, step.shape, step.dtype.name]
                        for step in plan.steps])
         constants = [_js_array(name, array) for name, array in plan.constants.items() if name in used]
-        self.key = helpers.compile(steps, to_js(constants), to_js(computed), device)
+        stored = [name for name in plan.stored if name not in self.shapes]
+        self.key = helpers.compile(steps, to_js(constants), to_js(computed), to_js(stored), device)
         weakref.finalize(self, helpers.release, self.key)
 
 

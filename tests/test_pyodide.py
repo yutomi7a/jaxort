@@ -138,6 +138,21 @@ def test_jax_js_edge_values(wheel):
     _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=True)
 
 
+# jax-js computed a table again for every element of the grid that it was broadcast to: this model took about 100 times
+# as long as with the table given as an argument.
+def test_jax_js_computes_broadcast_tables_once(wheel):
+    web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_broadcast.py")],
+                         capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_BACKEND": "jax-js"}, check=False)
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert "backend: jax-js" in web.stderr
+    got, expected = _last_json(web.stdout), _run_cpython("check_broadcast.py")
+    assert got.keys() == expected.keys()
+    for name in expected:
+        numpy.testing.assert_allclose(got[name], expected[name], rtol=1e-5, atol=1e-6, err_msg=name)
+    (ratio,) = re.findall(r"ratio: ([\d.]+)", web.stderr)
+    assert float(ratio) < 3
+
+
 # WebGPU needs a real browser and a GPU, which CI does not have. On a GPU, jax-js's isnan was False for nan, and the 0 / 0
 # of a normalization became 3.4e38.
 @pytest.mark.skipif(not os.environ.get("JAXORT_TEST_FIREFOX"), reason="set JAXORT_TEST_FIREFOX=1 to test WebGPU in Firefox")

@@ -162,6 +162,7 @@ class Plan:
     constants: dict[str, np.ndarray]  # those that the steps or the outputs use
     outputs: list[tuple[str, np.dtype]]
     largest: int  # number of elements of the largest value that a step computes
+    stored: list[str]  # values that are broadcast to a much larger one (see `_stored_before_broadcast`)
 
 
 _COMPARISONS = ("Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual")
@@ -174,6 +175,11 @@ _REDUCTIONS = ("ReduceSum", "ReduceMax", "ReduceMin", "ReduceProd")
 _ELEMENTWISE = frozenset((*_COMPARISONS, *_LOGICAL, *_ARITHMETIC, *_BITWISE, *_UNARY, "Where", "Not", "IsNaN", "IsInf",
                           "Cast"))
 _MOVES = frozenset(("Reshape", "Expand", "Transpose", "Concat"))
+_VIEWS = frozenset(("Reshape", "Expand", "Transpose"))  # these only change how an array is indexed
+
+# A value is stored before a step whose result has at least this many elements, and this many times those of the value.
+# Storing it takes one more kernel, which is not worth it for small results.
+STORED_MIN_ELEMENTS, STORED_MIN_RATIO = 10_000, 4
 
 
 def _truncated_divide(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -371,6 +377,27 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
             raise Unsupported(f"{step.op} in {step.dtype} whose result may not fit in int32")
 
 
+def _stored_before_broadcast(steps: Sequence[Step]) -> list[str]:
+    """The computed values that a step broadcasts to a much larger result.
+
+    A runtime that fuses steps into one loop (jax-js) computes such a value again for every element of the result, unless
+    it is told to store it. Views are looked through: what is stored is the value that they show.
+    """
+    by_output = {step.output: step for step in steps}
+    stored: dict[str, None] = {}  # a set that keeps the order
+    for step in steps:
+        size = math.prod(step.shape)
+        if size < STORED_MIN_ELEMENTS or step.op not in _ELEMENTWISE:
+            continue
+        for name in step.inputs:
+            producer = by_output.get(name)
+            while producer is not None and producer.op in _VIEWS:
+                producer = by_output.get(producer.inputs[0])
+            if producer is not None and math.prod(producer.shape) * STORED_MIN_RATIO <= size:
+                stored[producer.output] = None
+    return list(stored)
+
+
 def make_plan(model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> Plan:
     """The plan of `model` for inputs of these shapes (batch axis included). Raises `Unsupported`."""
     planner = _Planner(model, input_shapes)
@@ -390,4 +417,4 @@ def make_plan(model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> Plan
         raise Unsupported("an empty array")
     _check_wide(steps, planner.known, planner.constants)
     return Plan(steps, {name: array for name, array in planner.constants.items() if name in needed}, model.outputs,
-                max((math.prod(step.shape) for step in steps), default=0))
+                max((math.prod(step.shape) for step in steps), default=0), _stored_before_broadcast(steps))
