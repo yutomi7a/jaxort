@@ -292,6 +292,11 @@ def _division_function(numpy_func: _NamedFunction, traced_func: Callable[[ArrayL
 
 floor_divide = _division_function(np.floor_divide, _floordiv, remainder=False)  # floor(x1 / x2)
 mod = remainder = _division_function(np.mod, _mod, remainder=True)  # x1 - floor(x1 / x2) * x2, sign of x2
+
+
+def divmod(x1: ArrayLike, x2: ArrayLike) -> tuple[Array, Array]:
+    """(floor_divide(x1, x2), mod(x1, x2)), with JAX's results for an integer divisor of 0."""
+    return floor_divide(x1, x2), mod(x1, x2)
 pow = float_power = power  # x1 ** x2
 equal = _binary_function(np.equal, _onnx_binary("Equal", output_dtype=BOOL))  # x1 = x2
 # x1 != x2 = not (x1 = x2); nan != nan is True

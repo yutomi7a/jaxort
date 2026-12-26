@@ -38,6 +38,8 @@ class ConstArray(np.ndarray):
     def __rfloordiv__(self, other: ArrayLike) -> Array: return floor_divide(other, self)
     def __mod__(self, other: ArrayLike) -> Array: return mod(self, other)
     def __rmod__(self, other: ArrayLike) -> Array: return mod(other, self)
+    def __divmod__(self, other: ArrayLike) -> tuple[Array, Array]: return floor_divide(self, other), mod(self, other)
+    def __rdivmod__(self, other: ArrayLike) -> tuple[Array, Array]: return floor_divide(other, self), mod(other, self)
     # `mod` matches ndarray's signature; three-argument pow is not supported.
     def __pow__(self, other: ArrayLike, mod: None = None) -> Array: return power(self, other) if mod is None else NotImplemented
     def __rpow__(self, other: ArrayLike, mod: None = None) -> Array: return power(other, self) if mod is None else NotImplemented
@@ -222,6 +224,8 @@ class Traced:
     def __rfloordiv__(self, other: ArrayLike) -> Array: return _floordiv(other, self)
     def __mod__(self, other: ArrayLike) -> Array: return _mod(self, other)  # x - floor(x / y) * y (sign of y)
     def __rmod__(self, other: ArrayLike) -> Array: return _mod(other, self)
+    def __divmod__(self, other: ArrayLike) -> tuple[Array, Array]: return _floordiv(self, other), _mod(self, other)
+    def __rdivmod__(self, other: ArrayLike) -> tuple[Array, Array]: return _floordiv(other, self), _mod(other, self)
     def __eq__(self, other: ArrayLike) -> Traced: return _binary("Equal", self, other, output_dtype=BOOL)
     # x != y = not (x = y), so nan != nan
     def __ne__(self, other: ArrayLike) -> Traced: return _unary("Not", _binary("Equal", self, other, output_dtype=BOOL))

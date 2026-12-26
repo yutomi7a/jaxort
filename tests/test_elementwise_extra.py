@@ -236,3 +236,35 @@ def test_power_gradients(name):
     exponent = np.array([1.5, -0.5, 2.5, -2.0, 0.3], dtype=np.float32)
     assert_tree_close(jaxort.vmap(jaxort.hessian(function, argnums=(0, 1)))(base, exponent),
                       jax.vmap(jax.hessian(reference, argnums=(0, 1)))(base, exponent), tol=2e-6)
+
+
+# jnp.divmod and divmod() of traced values (they raised NotImplementedError and TypeError) are floor_divide and mod,
+# as in JAX, with the same values and gradients. Constants come from NumPy, whose zeros can have the other sign, so
+# they are compared without it. (INT_MIN // -1 is left out: onnxruntime traps on it.)
+def test_divmod():
+    with np.errstate(all="ignore"):
+        expected = jax.numpy.divmod(FIRST, SECOND)
+        for got in (jaxort.jit(jnp.divmod)(FIRST, SECOND), jaxort.jit(lambda a, b: divmod(a, b))(FIRST, SECOND),
+                    jaxort.vmap(jnp.divmod)(FIRST, SECOND)):
+            assert isinstance(got, tuple) and len(got) == 2
+            same(got[0], expected[0])
+            same(got[1], expected[1])
+        for got_part, expected_part in zip(jnp.divmod(FIRST, SECOND), expected):  # constants
+            np.testing.assert_array_equal(np.asarray(got_part), np.asarray(expected_part))
+        got = jaxort.jit(lambda b: divmod(np.float32(5.0), b))(SECOND)  # __rdivmod__
+        expected = jax.numpy.divmod(np.float32(5.0), SECOND)
+        same(got[0], expected[0])
+        same(got[1], expected[1])
+        for index in (0, 1):
+            got = jaxort.vmap(jaxort.grad(lambda a, b: jnp.divmod(a, b)[index], argnums=(0, 1)))(FIRST, SECOND)
+            expected = jax.vmap(jax.grad(lambda a, b: jax.numpy.divmod(a, b)[index], argnums=(0, 1)))(FIRST, SECOND)
+            for got_part, expected_part in zip(got, expected):
+                same(got_part, expected_part)
+    ints = np.array([-7, -1, 0, 3, 9, 2**31 - 1, -2**31 + 1], dtype=np.int32)
+    divisors = np.array([2, -3, 0, 1, -1, 4, 7], dtype=np.int32)
+    first, second = (array.ravel() for array in np.meshgrid(ints, divisors))
+    for operands in ((first, second), (first.astype(np.uint32), np.abs(second).astype(np.uint32)), (first > 0, second > 0)):
+        expected = jax.numpy.divmod(*operands)
+        for got in (jaxort.jit(jnp.divmod)(*operands), jnp.divmod(*operands)):
+            for got_part, expected_part in zip(got, expected):
+                same(got_part, expected_part)

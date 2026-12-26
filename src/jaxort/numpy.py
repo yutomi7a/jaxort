@@ -74,6 +74,7 @@ from ._trace import (  # noqa: F401
     diagonal,
     diff,
     divide,
+    divmod,
     dot,
     dsplit,
     dstack,

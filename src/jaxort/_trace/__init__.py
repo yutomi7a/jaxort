@@ -39,6 +39,7 @@ from ._arithmetic import (  # noqa: F401
     bitwise_or,
     bitwise_xor,
     divide,
+    divmod,
     equal,
     float_power,
     floor_divide,
