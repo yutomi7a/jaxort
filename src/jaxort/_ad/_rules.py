@@ -70,14 +70,15 @@ def _vjp_mod(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: T
     return [_sum_to(cotangent, core.shape(lhs)), _sum_to(-cotangent * quotient, core.shape(rhs))]
 
 
-# d/da a^b = b * a^(b-1); d/db a^b = a^b * log(a), taken as 0 at a = 0. The exponent's
-# gradient is only recorded if the exponent takes part in the differentiation.
+# d/da a^b = b * a^(b-1); d/db a^b = a^b * log(a), with log(1) in place of log(0) as in JAX: 0 at a = 0 where 0^b is
+# finite, and 0 * inf = nan for b < 0 (it used to be 0 there too). The exponent's gradient is only recorded if the
+# exponent takes part in the differentiation.
 def _vjp_pow(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
     lhs, rhs, result = _val(inputs[0]), _val(inputs[1]), _val(output)
     lhs_grad = _sum_to(cotangent * rhs * core.power(lhs, rhs - 1.0), core.shape(lhs))
     rhs_grad = None
     if _needs_grad(inputs[1]):
-        rhs_grad = _sum_to(core.where(lhs == 0, 0.0, cotangent * result * core.log(core.where(lhs == 0, 1.0, lhs))), core.shape(rhs))
+        rhs_grad = _sum_to(cotangent * (core.log(core.where(lhs == 0, 1.0, lhs)) * result), core.shape(rhs))
     return [lhs_grad, rhs_grad]
 
 

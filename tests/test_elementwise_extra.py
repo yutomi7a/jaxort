@@ -217,3 +217,22 @@ def test_remainder_gradients(name):
     second = np.array([3.0, 3.0, -2.0, 7.0, 0.7, -0.1], dtype=np.float32)
     assert_tree_close(jaxort.vmap(jaxort.hessian(function, argnums=(0, 1)))(first, second),
                       jax.vmap(jax.hessian(reference, argnums=(0, 1)))(first, second))
+
+
+# d/db a^b = a^b log a, with log 1 in place of log 0 as in JAX: 0 for 0^b with b > 0, nan for b < 0 (0 * inf) and for
+# a nan exponent. It used to be 0 for every exponent at a = 0. A traced exponent goes through ONNX Pow.
+@pytest.mark.parametrize("name", ["power", "float_power", "operator"])
+def test_power_gradients(name):
+    function = (lambda a, b: a ** b) if name == "operator" else getattr(jnp, name)
+    reference = (lambda a, b: a ** b) if name == "operator" else getattr(jax.numpy, name)
+    values = np.concatenate([VALUES, np.array([-0.5, 2.0], dtype=np.float32)])
+    first, second = (array.ravel() for array in np.meshgrid(values, values))
+    with np.errstate(all="ignore"):
+        got = jaxort.vmap(jaxort.grad(function, argnums=(0, 1)))(first, second)
+        expected = jax.vmap(jax.grad(reference, argnums=(0, 1)))(first, second)
+        for got_part, expected_part in zip(got, expected):
+            same(got_part, expected_part)
+    base = np.array([0.5, 2.0, 3.0, 1.5, 0.1], dtype=np.float32)
+    exponent = np.array([1.5, -0.5, 2.5, -2.0, 0.3], dtype=np.float32)
+    assert_tree_close(jaxort.vmap(jaxort.hessian(function, argnums=(0, 1)))(base, exponent),
+                      jax.vmap(jax.hessian(reference, argnums=(0, 1)))(base, exponent), tol=2e-6)
