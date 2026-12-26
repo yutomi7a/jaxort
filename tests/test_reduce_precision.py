@@ -48,3 +48,15 @@ def test_large_reduction_in_scan():
     scales = np.array([1.0, 2.0], dtype=np.float32)
     _, got = jaxort.jit(lambda xs: jaxort.lax.scan(step, 0.0, xs))(scales)
     assert_accurate(got, scales * VALUES.astype(np.float64).sum())
+
+
+# A cumulative sum of 10^6 values of 0.1 was off by up to 0.96% when it was added in float32.
+CUMULATIVE_ROWS = VALUES[:10**6].reshape(2, -1)
+
+
+@pytest.mark.parametrize(("values", "axis"), [(CUMULATIVE_ROWS, None), (CUMULATIVE_ROWS, 1), (CUMULATIVE_ROWS.T, 0)])
+def test_large_cumulative_sum(values, axis):
+    got = jaxort.jit(lambda x: jnp.cumsum(x, axis=axis))(values)
+    assert_accurate(got, np.cumsum(values.astype(np.float64), axis=axis))
+    got = jaxort.jit(jaxort.vmap(jnp.cumsum))(values)
+    assert_accurate(got, np.cumsum(values.astype(np.float64), axis=1))

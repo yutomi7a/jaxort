@@ -51,7 +51,7 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
 - `cond` / `switch` with a traced predicate evaluate all branches and select with `where`; with a concrete predicate only one branch runs.
 - Float powers with a known integer exponent (`x ** 2`, `jnp.power(x, np.int32(3))`) are multiplications like `lax.integer_pow`,
   bit-exact with JAX in value and gradient; float exponents use ONNX `Pow`.
-- Traced dtypes: float32, int32, int64, uint32, bool (float64 only internally in random and float32 sums), like JAX with x64 disabled.
+- Traced dtypes: float32, int32, int64, uint32, bool (float64 only internally in random and in float32 sums and cumulative sums), like JAX with x64 disabled.
 - `jnp` names not implemented fall back to NumPy and raise NotImplementedError on traced values.
 - Linear algebra matches JAX's conventions: only the read triangle is used, a non-positive-definite `cholesky` is NaN in
   the lower triangle, `slogdet` of a singular matrix is (0, -inf), `det` is sign * exp(logdet) (the pivot product for n <= 3).

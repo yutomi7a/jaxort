@@ -14,8 +14,6 @@ What differs from onnxruntime:
 - jax-js divides by multiplying by the reciprocal, so a quotient may be off by one ulp.
 - jax-js drops additions of 0 and products with 1, so -0 may become 0 and the reverse.
 - Gradients of gathers (ScatterElements) run on WebAssembly, also with `device="webgpu"` (see `_choose_device`).
-- jax-js adds a cumulative sum of more than 512 values in blocks of 256, so it rounds differently from onnxruntime's
-  running sum, and is closer to the exact one: off by up to 3.6e-6 of the value for 100,000 values of 0.1, against 6.9e-4.
 - WGSL lets a GPU assume that there is no nan: jax-js's `isnan` was False for every nan on Firefox with an AMD GPU, and
   memo's 0 / 0 became 3.4e38 instead of 0. nan and inf are therefore recognized by their bits here.
 """

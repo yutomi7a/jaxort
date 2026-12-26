@@ -175,7 +175,9 @@ def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
         x, axis = cast(Traced, reshape(x, (-1,))), 0
     dim = axis % x.ndim
     result_dtype = I32 if x.dtype == BOOL else x.dtype
-    x = _cast(x, _WIDENED.get(x.dtype, x.dtype))
+    # onnxruntime's float32 CumSum is a running float32 sum, whose error grows with the count (6.9e-4 of the value
+    # after 100,000 values of 0.1): add in float64, as `sum` does, and round once.
+    x = _cast(x, np.dtype("float64") if x.dtype == F32 else _WIDENED.get(x.dtype, x.dtype))
     # y_j = sum_{i <= j} x_i along `axis`
     return _cast(Traced(_graph.current.op("CumSum", [x.name, _graph.current.const(dim + 1, I64)]), x.shape, x.dtype), result_dtype)
 
