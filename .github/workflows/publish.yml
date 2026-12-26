@@ -20,19 +20,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # The whole history, with the tags: the version is worked out from the last tag (hatch-vcs).
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
-      # A release publishes the version its tag names: tag v0.6.0 needs 0.6.0 in pyproject.toml and in
-      # jaxort.__version__. PyPI never accepts a file name twice, so a mistake here cannot be fixed by re-uploading.
+      # Built from this clean checkout: the sdist holds only the paths pyproject.toml names.
+      - run: uv build
+      # A release publishes the version its tag names: the tag v0.6.0 must build 0.6.0, which it does only if the
+      # release is made on the tagged commit. PyPI never accepts a file name twice, so a mistake here cannot be fixed by
+      # re-uploading.
       - if: github.event_name == 'release'
         name: Check the version against the tag
         run: |
-          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
-          module_version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/jaxort/__init__.py)
-          echo "tag $GITHUB_REF_NAME, pyproject.toml $version, jaxort.__version__ $module_version"
-          test "$GITHUB_REF_NAME" = "v$version" && test "$module_version" = "$version"
-      # Built from this clean checkout: the sdist holds only the paths pyproject.toml names.
-      - run: uv build
+          ls dist
+          test -f "dist/jaxort-${GITHUB_REF_NAME#v}-py3-none-any.whl" && test -f "dist/jaxort-${GITHUB_REF_NAME#v}.tar.gz"
       # Fails if PyPI could not render the README or the metadata is malformed.
       - run: uvx twine check --strict dist/*
       - uses: actions/upload-artifact@v4

@@ -49,20 +49,22 @@ uv run --group docs zensical serve
 
 ## Releases
 
-A version number names something published on PyPI. Changes collect on `main` under a development version, the next
-patch release with `.dev0` (for example `0.5.1.dev0`); a wheel built from `main` carries it, and pip orders it before
-`0.5.1`. A push, a feature or a fix does not change the version.
+A version number names something published on PyPI. It is not written in any file: the build takes it from the git
+tags with [hatch-vcs](https://github.com/ofek/hatch-vcs). A build at the tag `v0.5.1` is 0.5.1, and a build three commits
+later is `0.5.2.dev3`, which pip orders before `0.5.2`. A push, a feature or a fix does not change anything here.
+`jaxort.__version__` reads the installed metadata; in an editable install it is the version at the last `uv sync`.
+Building needs the history with the tags (a clone, not a ZIP of the files); the sdist carries its version in
+`PKG-INFO`, so a wheel builds from it without git.
 
 While jaxort is 0.x, a release is normally a patch release (0.5.0 to 0.5.1), new features included, as JAX does. A
 minor release (0.5.x to 0.6.0) is for breaking changes or a milestone. Release when users need what has collected,
 not after each change.
 
-A release is a commit "Bump the version to X.Y.Z" that sets the version in `pyproject.toml`, `src/jaxort/__init__.py`
-and `uv.lock` (`tests/test_packaging.py` checks that the first two agree), followed after publishing by a commit
-"Start X.Y.(Z+1).dev0". 0.4.0 and 0.5.0 were set but never published; the first release on PyPI is 0.5.1 or later.
-Publishing a GitHub release with the tag `vX.Y.Z` on that commit runs `.github/workflows/publish.yml`,
-which runs the full test suite on the commit, checks that the tag matches both versions, builds the sdist and the
-wheel, checks them with `twine check`, and uploads them to PyPI. Starting the workflow by hand (Actions > publish >
+A release is a tag `vX.Y.Z` on a commit of `main`; no commit changes a version. (0.5.1 still had its version in
+`pyproject.toml`, set by a "Bump the version" commit; 0.4.0 and 0.5.0 were set but never published.) Publishing a
+GitHub release with that tag runs `.github/workflows/publish.yml`, which runs the full test suite on the commit,
+builds the sdist and the wheel, checks that they carry the tag's version, checks them with `twine check`, and
+uploads them to PyPI. Starting the workflow by hand (Actions > publish >
 Run workflow) uploads to TestPyPI instead; do that first, since PyPI never accepts the same file name twice, even
 after a release is deleted.
 

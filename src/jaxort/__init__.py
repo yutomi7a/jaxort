@@ -10,6 +10,7 @@ importing `jax` loads jaxort.
 from __future__ import annotations
 
 import sys
+from importlib import metadata as _metadata
 from types import ModuleType
 
 from . import _jax_js, _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
@@ -18,8 +19,8 @@ from ._runtime import ORT_FILES, ORT_URL, ORT_VERSION, STATS, get_backend, set_b
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
-# Keep in sync with the version in pyproject.toml.
-__version__ = "0.5.2.dev0"
+# The installed version, which the build takes from the git tag (see pyproject.toml).
+__version__ = _metadata.version("jaxort")
 __all__ = [
     "STATS",
     "Array",

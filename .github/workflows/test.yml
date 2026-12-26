@@ -17,7 +17,10 @@ jobs:
         # Every version that requires-python (>=3.12) admits and that has wheels of the locked dependencies.
         python-version: ["3.12", "3.13", "3.14"]
     steps:
+      # The whole history, with the tags: the version of the package is worked out from the last tag.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}

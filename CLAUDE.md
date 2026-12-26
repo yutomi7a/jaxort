@@ -101,19 +101,17 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
 - Commit messages are in English: a short imperative subject, then a body saying what was wrong
   (with a concrete number or example) and how it is fixed. End with a `Co-Authored-By: Claude` trailer.
 - Code comments, docstrings, error messages and docs are English only.
-- Change the version only for a release, and only when the user asks for one. A push, a new feature or a fix does not
-  need a new version number; features and fixes collect on `main` until the user decides to release them.
-  Between releases the version is the next patch release with `.dev0` (e.g. `0.5.1.dev0`), so a wheel built from
-  `main` is never mistaken for a released one.
-  A release is a separate "Bump the version to X.Y.Z" commit that drops `.devN` (or raises the number) and is
-  tagged `vX.Y.Z` and published; a version that is never published is a wasted number (0.4.0 and 0.5.0 were never
-  published). While jaxort is 0.x, a release is a patch release (0.5.1), new features included, as JAX does; a
-  minor release (0.6.0) is for breaking changes or a milestone, and only when the user asks for one.
-  Right after the release, a "Start X.Y.(Z+1).dev0" commit sets the next development version.
-  The version lives in `pyproject.toml`, `src/jaxort/__init__.py` and `uv.lock` (`tests/test_packaging.py` checks
-  that they agree); `grep -rn <old version>` finds any other place.
-  Publishing is the user's step: a GitHub release `vX.Y.Z` runs `.github/workflows/publish.yml` (see
-  `docs/developer_guide/contributing.md#releases`).
+- The version is not written in any file: the build takes it from the git tags (hatch-vcs). A wheel built at the tag
+  `vX.Y.Z` is X.Y.Z, and one built N commits later is X.Y.(Z+1).devN, so a wheel built from `main` is never
+  mistaken for a released one. A push, a new feature or a fix needs no version change; features and fixes collect
+  on `main` until the user decides to release them. Never write a version into `pyproject.toml` or
+  `src/jaxort/__init__.py` (`__version__` reads the installed metadata), and make no "Bump" or "Start" commits
+  (the last were for 0.5.1; 0.4.0 and 0.5.0 were set but never published).
+  A release is a tag `vX.Y.Z` on a commit of `main`, made only when the user asks for one. While jaxort is 0.x, a
+  release is a patch release (0.5.1), new features included, as JAX does; a minor release (0.6.0) is for breaking
+  changes or a milestone, and only when the user asks for one.
+  Tagging and publishing are the user's steps: a GitHub release `vX.Y.Z` runs `.github/workflows/publish.yml`, which
+  checks that the build carries the tag's version (see `docs/developer_guide/contributing.md#releases`).
 - jaxodide (`../jaxodide`) keeps a copy of `_onnx.py` and `_runtime.py`. A fix to either that applies to jaxodide
   too is committed in both projects, and each commit message names the other's commit.
 - Stop after every commit. Once a commit is made, report its diff summary and test results and end the turn;

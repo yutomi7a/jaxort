@@ -2,6 +2,7 @@
 from importlib import metadata
 
 from packaging.requirements import Requirement
+import pytest
 from packaging.version import Version
 
 import jaxort
@@ -45,9 +46,34 @@ def test_onnxruntime_outside_the_browser_only():
     assert marker.evaluate({"sys_platform": "linux", "extra": ""})
 
 
-# The version is written in pyproject.toml (which sets the installed metadata) and in jaxort.__version__. publish.yml
-# refuses a tag that does not match both, so without this test a drift between them would only show at release time.
-# The version must also be in PEP 440's normal form ("0.5.1.dev0", not "0.5.1-dev"), the form the wheel name carries.
+# The build takes the version from the git tags (hatch-vcs) and jaxort.__version__ reads it from the metadata. It must
+# be in PEP 440's normal form ("0.5.2.dev3", not "0.5.2-dev3"), the form the wheel name carries, without a local part
+# ("+g1234abc"), which PyPI and TestPyPI refuse.
 def test_version_agrees_with_the_metadata():
     assert jaxort.__version__ == metadata.version("jaxort")
-    assert str(Version(jaxort.__version__)) == jaxort.__version__
+    version = Version(jaxort.__version__)
+    assert str(version) == jaxort.__version__ and version.local is None
+
+
+# A version written into pyproject.toml would win over the tags and go stale, as 0.4.0 and 0.5.0 did.
+def test_version_is_not_written_in_pyproject():
+    import pathlib
+    import tomllib
+    project = tomllib.loads((pathlib.Path(__file__).resolve().parent.parent / "pyproject.toml").read_text())["project"]
+    assert "version" not in project and "version" in project["dynamic"]
+
+
+# In a clone, the version is the last tag's, or the next patch release's development version after it. (The number of
+# commits after the tag is that of the last install, so only the release part is compared.)
+def test_version_follows_the_last_tag():
+    import pathlib
+    import subprocess
+    root = pathlib.Path(__file__).resolve().parent.parent
+    described = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v*"], cwd=root,
+                               capture_output=True, text=True, check=False)
+    if described.returncode != 0:
+        pytest.skip("not a git clone with tags")
+    tag = Version(described.stdout.strip().removeprefix("v"))
+    version = Version(jaxort.__version__)
+    major, minor, patch = tag.release
+    assert version == tag or (version.is_devrelease and version.release == (major, minor, patch + 1))

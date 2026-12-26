@@ -94,7 +94,6 @@ wheels = [
 
 [[package]]
 name = "jaxort"
-version = "0.5.2.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
