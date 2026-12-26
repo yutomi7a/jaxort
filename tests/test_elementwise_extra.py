@@ -240,7 +240,7 @@ def test_power_gradients(name):
 
 # jnp.divmod and divmod() of traced values (they raised NotImplementedError and TypeError) are floor_divide and mod,
 # as in JAX, with the same values and gradients. Constants come from NumPy, whose zeros can have the other sign, so
-# they are compared without it. (INT_MIN // -1 is left out: onnxruntime traps on it.)
+# they are compared without it. (INT_MIN // -1 is tested in test_dtypes.py, in a child process.)
 def test_divmod():
     with np.errstate(all="ignore"):
         expected = jax.numpy.divmod(FIRST, SECOND)

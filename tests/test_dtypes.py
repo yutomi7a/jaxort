@@ -202,3 +202,44 @@ def test_eval_shape_dtypes():
                               jax.ShapeDtypeStruct((2,), np.int32))
     for name, value in expected.items():
         assert (got[name].shape, got[name].dtype) == (value.shape, value.dtype), name
+
+
+# INT_MIN // -1 overflows; JAX wraps it to INT_MIN (and INT_MIN % -1 to 0). onnxruntime's integer Div traps with
+# SIGFPE there for the elements it does not divide with SIMD (1 to 3 elements, or the 17th), which killed the
+# process, and onnxruntime-web raised "divide result unrepresentable". Run in a child process, so that the trap
+# fails this test instead of ending the test run.
+INT_MIN_SCRIPT = """
+import json, sys
+import numpy as np
+import jaxort, jaxort.numpy as jnp
+functions = {"floor_divide": jnp.floor_divide, "mod": jnp.mod, "divmod": lambda a, b: jnp.divmod(a, b)[0],
+             "operators": lambda a, b: a // b + a % b, "lax.div": jaxort.lax.div, "lax.rem": jaxort.lax.rem, "fmod": jnp.fmod}
+results = {}
+for size in (1, 3, 17):
+    dividends = np.resize(np.array([-2**31, -2**31, 7, -7, 0, 2**31 - 1], np.int32), size)
+    divisors = np.full(size, -1, np.int32)
+    for name, function in functions.items():
+        results[f"{name} {size}"] = np.asarray(jaxort.jit(function)(dividends, divisors)).tolist()
+        results[f"{name} {size} constant divisor"] = np.asarray(jaxort.jit(lambda a: function(a, np.int32(-1)))(dividends)).tolist()
+        results[f"{name} {size} constant dividend"] = np.asarray(jaxort.jit(lambda b: function(np.int32(-2**31), b))(divisors)).tolist()
+json.dump(results, sys.stdout)
+"""
+
+
+def test_integer_division_overflow():
+    import json
+    import subprocess
+    import sys
+    completed = subprocess.run([sys.executable, "-c", INT_MIN_SCRIPT], capture_output=True, text=True, timeout=300)
+    assert completed.returncode == 0, (completed.returncode, completed.stderr[-2000:])
+    got = json.loads(completed.stdout)
+    functions = {"floor_divide": jax.numpy.floor_divide, "mod": jax.numpy.mod, "divmod": lambda a, b: jax.numpy.divmod(a, b)[0],
+                 "operators": lambda a, b: jax.numpy.asarray(a) // b + jax.numpy.asarray(a) % b, "lax.div": jax.lax.div,
+                 "lax.rem": jax.lax.rem, "fmod": jax.numpy.fmod}
+    for size in (1, 3, 17):
+        dividends = np.resize(np.array([-2**31, -2**31, 7, -7, 0, 2**31 - 1], np.int32), size)
+        divisors = np.full(size, -1, np.int32)
+        for name, function in functions.items():
+            assert got[f"{name} {size}"] == np.asarray(function(dividends, divisors)).tolist(), (name, size)
+            assert got[f"{name} {size} constant divisor"] == np.asarray(function(dividends, np.int32(-1))).tolist(), (name, size)
+            assert got[f"{name} {size} constant dividend"] == np.asarray(function(np.int32(-2**31), divisors)).tolist(), (name, size)
