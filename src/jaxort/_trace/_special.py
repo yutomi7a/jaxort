@@ -7,8 +7,8 @@ import numpy as np
 
 from ._arithmetic import logical_or
 from ._array import Traced, _as_constant
-from ._elementwise import abs, exp, isinf, isnan, log, log1p, maximum, minimum, round, sin
-from ._primitives import _cast, _first_traced, _stop_gradient, _unary, _with_vjp
+from ._elementwise import F64, _where64, abs, exp, floor, isinf, isnan, log, log1p, maximum, minimum, round, signbit, sin
+from ._primitives import _binary, _cast, _first_traced, _stop_gradient, _unary, _with_vjp
 from ._reductions import _reduce
 from ._select import where
 from ._shaping import array
@@ -189,10 +189,85 @@ def _lgamma_float64(x: ArrayLike) -> np.ndarray:
     return np.vectorize(lgamma, otypes=[np.float64])(np.asarray(x, np.float64))
 
 
+def _digamma(x: Traced) -> Array:
+    """digamma(x) = d/dx log |gamma(x)| of a float32 value: nan at the negative integers, -inf at +0 and inf at -0, as
+    in JAX. The value is the derivative of the Lanczos approximation, as XLA computes it, but in float64 and rounded
+    once (in float32 it cancelled to 1e-6 relative); below 1/2 the reflection digamma(1 - x) - pi cot(pi x).
+    The derivative is trigamma."""
+    def add(a: ArrayLike, b: ArrayLike) -> Traced:
+        return _binary("Add", a, b, force=F64)
+
+    def subtract(a: ArrayLike, b: ArrayLike) -> Traced:
+        return _binary("Sub", a, b, force=F64)
+
+    def multiply(a: ArrayLike, b: ArrayLike) -> Traced:
+        return _binary("Mul", a, b, force=F64)
+
+    def divide(a: ArrayLike, b: ArrayLike) -> Traced:
+        return _binary("Div", a, b, force=F64)
+
+    operand = _stop_gradient(x)
+    wide = _cast(operand, F64)
+    reflect = operand < 0.5
+    z = _where64(reflect, _unary("Neg", wide), subtract(wide, np.float64(1)))  # z >= -1/2, so z + k > 0 below
+    numerator, denominator = np.float64(0), np.float64(_LANCZOS_BASE)
+    for index, coefficient in enumerate(_LANCZOS_COEFFICIENTS):
+        shifted = add(z, np.float64(index + 1))
+        numerator = subtract(numerator, divide(np.float64(coefficient), multiply(shifted, shifted)))  # A_g'(z) = -sum c_k / (z + k)^2
+        denominator = add(denominator, divide(np.float64(coefficient), shifted))  # A_g(z) = c_0 + sum c_k / (z + k)
+    t = add(z, np.float64(7.5))  # t = z + g + 1/2
+    # d/dz log gamma(z + 1) = log t + A_g'(z) / A_g(z) - g / t
+    value = subtract(add(_unary("Log", t), divide(numerator, denominator)), divide(np.float64(7), t))
+    # cot(pi x) of x reduced to [-1/2, 1/2] (exactly), with cos(pi r) = sin(pi (1/2 - |r|)): onnxruntime-web has no
+    # float64 Cos. 1/2 where the reflection is not used, to keep the unused branch finite.
+    reduced = _where64(reflect, subtract(wide, _unary("Round", wide)), np.float64(0.5))
+    cosine = _unary("Sin", multiply(subtract(np.float64(0.5), _unary("Abs", reduced)), np.float64(np.pi)))
+    sine = _unary("Sin", multiply(reduced, np.float64(np.pi)))
+    value = _where64(reflect, subtract(value, divide(multiply(cosine, np.float64(np.pi)), sine)), value)
+    value = _cast(value, F32)
+    pole = (operand <= 0) & (operand == floor(operand))
+    value = where(pole, where(operand == 0, where(signbit(operand), np.inf, -np.inf), np.nan), value)
+    return _with_vjp(value, [x], lambda cotangent: [cotangent * _trigamma(x)])
+
+
+def _trigamma(x: Traced) -> Array:
+    """trigamma(x) = d/dx digamma(x) in float32: inf at the poles (0, -1, -2, ...) and at -inf, 0 at inf, as in JAX.
+    For x >= 1/2 the recurrence trigamma(y) = 1 / y^2 + trigamma(y + 1) up to y >= 6, then the asymptotic series;
+    below 1/2 the reflection pi^2 / sin^2(pi x) - trigamma(1 - x). The terms are positive, so float32 keeps its
+    digits. The derivative is that of these formulas (within 1e-3 relative near the negative half-integers, where
+    the derivative of sin^2(pi x) is 0 and the float32 cos(pi / 2) is not)."""
+    reflect = x < 0.5
+    pole = (x <= 0) & (x == floor(x))
+    shifted = where(reflect, 1.0 - x, x)  # >= 1/2
+    reciprocal_squares = 0.0
+    for _ in range(6):
+        below = shifted < 6.0
+        inverse = 1.0 / shifted
+        reciprocal_squares = reciprocal_squares + where(below, inverse * inverse, 0.0)
+        shifted = where(below, shifted + 1.0, shifted)
+    inverse = 1.0 / shifted
+    inverse_squared = inverse * inverse
+    # 1/t + 1/(2 t^2) + 1/(6 t^3) - 1/(30 t^5) + 1/(42 t^7) - 1/(30 t^9)
+    series = inverse + inverse_squared * (0.5 + inverse * (float(1 / 6) + inverse_squared * (
+        float(-1 / 30) + inverse_squared * (float(1 / 42) + inverse_squared * float(-1 / 30)))))
+    positive = reciprocal_squares + series
+    # sin(pi x) of x reduced to [-1/2, 1/2]; 1/2 where the reflection is not used and at the poles
+    reduced = where(reflect & ~pole, x - round(x), 0.5)
+    sine = sin(reduced * float(np.pi))
+    value = where(reflect, float(np.pi ** 2) / (sine * sine) - positive, positive)
+    return where(pole | (x == -np.inf), np.inf, value)
+
+
 def _gammaln(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         return _as_constant(_lgamma_float64(x))
     x = _cast(x, F32)
+    # The value is the formula below; the derivative is digamma, as in JAX. The formula's own derivative was -inf
+    # at -0 (inf in JAX), -inf at -1 and -2 (nan) and nan at inf (inf).
+    return _with_vjp(_gammaln_value(_stop_gradient(x)), [x], lambda cotangent: [cotangent * _digamma(x)])
+
+
+def _gammaln_value(x: Traced) -> Array:
     # Below 0.5, use the reflection formula: lgamma(x) = log(pi / |sin(pi x)|) - lgamma(1 - x).
     reflect = x < 0.5
     z = where(reflect, 1 - x, x) - 1  # z = x - 1 >= -1/2 (or -x after reflection), so gamma(x) = gamma(z + 1)
@@ -203,8 +278,7 @@ def _gammaln(x: ArrayLike) -> Array:
     # Lanczos: log gamma(z + 1) = log sqrt(2 pi) + (z + 1/2) log t - t + log A_g(z)
     result = float(0.5 * np.log(2 * np.pi)) + (z + 0.5) * log(t) - t + log(series)
     # |sin(pi x)| has period 1; reducing x first keeps float32 accurate and gives exactly 0 at the poles.
-    # Where the reflection is not used, pass 0.5 instead (sine = 1): at positive integers log(0) in the
-    # unused branch would otherwise turn the gradient into nan.
+    # Where the reflection is not used, pass 0.5 instead (sine = 1), which keeps the unused branch finite.
     sine = abs(sin(where(reflect, x - round(x), 0.5) * float(np.pi)))  # |sin(pi x)| = |sin(pi (x - round(x)))|
     # log |gamma(x)| = log pi - log |sin(pi x)| - log gamma(1 - x) (Euler reflection)
     result = where(reflect, float(np.log(np.pi)) - log(sine) - result, result)

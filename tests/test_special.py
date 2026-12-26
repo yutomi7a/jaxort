@@ -33,6 +33,41 @@ def test_gammaln_grad(x):
     assert_tree_close(jaxort.grad(jaxort.grad(special.gammaln))(x), jax.grad(jax.grad(real_special.gammaln))(x))
 
 
+
+# The derivative of gammaln is digamma and the second is trigamma, as in JAX: -inf at +0 and inf at -0, nan at the
+# negative integers and at -inf, inf at inf, then inf at all the poles and at -inf, 0 at inf. Differentiating the
+# Lanczos formula gave -inf at -0, -1 and -2 and nan at inf, and nan for every second derivative there.
+POLES = np.array([0.0, -0.0, -1.0, -2.0, -30.0, np.inf, -np.inf, np.nan, 1e-30, -1e-30, -0.9999999, -1.0000001], dtype=np.float32)
+
+
+def test_gammaln_derivatives_at_the_poles():
+    first = jaxort.vmap(jaxort.grad(special.gammaln))(POLES)
+    np.testing.assert_array_equal(np.asarray(first), np.asarray(jax.vmap(jax.grad(real_special.gammaln))(POLES)))
+    second = jaxort.vmap(jaxort.grad(jaxort.grad(special.gammaln)))(POLES)
+    expected = jax.vmap(jax.grad(jax.grad(real_special.gammaln)))(POLES)
+    np.testing.assert_allclose(np.asarray(second), np.asarray(expected), rtol=1e-6)
+
+
+# Against float64, with the error scaled by max(1, |digamma|) since digamma has roots (1.46, and one between each two
+# negative poles). In float32 the formula cancelled to 1.2e-6; digamma is now computed in float64 and rounded once,
+# like XLA's (5.9e-8 here). trigamma has only positive terms, and stays within 4e-7 relative in float32.
+def test_gammaln_derivative_accuracy():
+    scipy_special = pytest.importorskip("scipy.special")
+    values = np.concatenate([np.linspace(-20, 30, 20001), np.geomspace(1e-20, 1e10, 2000), -np.geomspace(1e-20, 1e7, 2000)])
+    values = values.astype(np.float32)
+    values = values[(values > 0) | (values != np.floor(values))]
+    wide = values.astype(np.float64)
+    first = np.asarray(jaxort.vmap(jaxort.grad(special.gammaln))(values), np.float64)
+    reference = scipy_special.digamma(wide)
+    assert np.max(np.abs(first - reference) / np.maximum(1, np.abs(reference))) < 1e-7
+    with np.errstate(over="ignore"):
+        second = np.asarray(jaxort.vmap(jaxort.grad(jaxort.grad(special.gammaln)))(values), np.float64)
+        reference = scipy_special.polygamma(1, wide)
+    finite = reference < 3e38
+    assert np.max(np.abs(second - reference)[finite] / reference[finite]) < 5e-7
+    np.testing.assert_array_equal(second[reference > 3.5e38], np.inf)  # above the largest float32
+
+
 @pytest.mark.parametrize("values", [np.arange(-2, 21, dtype=np.int32), np.array([-0.5, 0.5, 2.5], dtype=np.float32)])
 def test_factorial(values):
     expected = real_special.factorial(values)
