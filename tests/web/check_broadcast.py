@@ -38,9 +38,18 @@ def seconds(function, *arguments):
     return time.perf_counter() - start
 
 
+def sum_special(rows, factors):
+    return (rows.reshape(-1, 1, 3) * factors.reshape(1, -1, 1)).sum(axis=2)
+
+
+# Every row of three special values, times every special value: where the sum of the products is inf or nan.
+special = numpy.array([0, 1, -1, 3e38, -3e38, 1e-30, numpy.inf, -numpy.inf, numpy.nan], numpy.float32)
+rows = numpy.stack(numpy.meshgrid(special, special, special, indexing="ij"), axis=-1).reshape(-1, 3)
+
 table = numpy.asarray(jax.jit(make_table)(values))
 results = {"whole": whole(values, values), "given_table": given_table(table, values)}
 results |= {f"also_result {index}": result for index, result in enumerate(also_result(values, values))}
+results["special"] = jax.jit(sum_special)(rows, special)
 ratio = statistics.median(seconds(whole, values, values) for _ in range(9)) / statistics.median(
     seconds(given_table, table, values) for _ in range(9))
 sys.stderr.write(f"backend: {jax.get_backend().name}\nratio: {ratio:.2f}\n")  # ty: ignore[missing-attribute]

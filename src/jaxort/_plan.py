@@ -398,18 +398,91 @@ def _stored_before_broadcast(steps: Sequence[Step]) -> list[str]:
     return list(stored)
 
 
+def _needed_steps(steps: Sequence[Step], outputs: Sequence[tuple[str, np.dtype]]) -> tuple[list[Step], set[str]]:
+    """The steps that lead to the outputs, and the names of all values that these steps or the outputs use."""
+    needed, kept = {name for name, _ in outputs}, []
+    for step in reversed(steps):
+        if step.output in needed:
+            needed.update(step.inputs)
+            kept.append(step)
+    return kept[::-1], needed
+
+
+def factor_sums(plan: Plan) -> Plan:
+    """The plan with sum(table * other) computed as sum(table) * other, where `other` is constant along the summed axes.
+
+    memo multiplies two tables that share few axes and sums over one of them, so the products can be far more than the
+    elements of the tables and of the result. Only the float64 sums of float32 products that jaxort writes are changed,
+    and only for a runtime that has float64: in float32, sum(table) could overflow where no product does.
+
+    The result may differ in the last bit, since the products are no longer rounded. It is inf or nan exactly where it was:
+    a product is not finite only if that of the largest or of the smallest element of the table is not, and then the sum
+    of these two is the sum of all: inf, or nan for inf - inf and 0 * inf. A nan in the table makes sum(table) nan.
+    """
+    by_output = {step.output: step for step in plan.steps}
+    shapes = {name: array.shape for name, array in plan.constants.items()}
+    shapes.update((step.output, step.shape) for step in plan.steps)
+    steps: list[Step] = []
+
+    def add(op: str, inputs: list[str], name: str, dtype: np.dtype, **attributes: Any) -> str:
+        shape = np.broadcast_shapes(*(shapes[value] for value in inputs))
+        if "axes" in attributes:
+            shape = tuple(1 if axis in attributes["axes"] else size for axis, size in enumerate(shape))
+        shapes[name] = shape
+        steps.append(Step(op, inputs, name, attributes, shape, dtype))
+        return name
+
+    for step in plan.steps:
+        factors = _table_and_factor(step, by_output, shapes)
+        if factors is None:
+            steps.append(step)
+            continue
+        table, other = factors
+        axes, prefix = step.attributes["axes"], f"{step.output}_factored_"
+        total = add("ReduceSum", [add("Cast", [table], prefix + "table", F64)], prefix + "total", F64, axes=axes)
+        result = add("Mul", [total, add("Cast", [other], prefix + "other", F64)], prefix + "result", F64)
+        extremes = []
+        for op in ("ReduceMax", "ReduceMin"):
+            extreme = add(op, [table], prefix + op, F32, axes=axes)
+            product = add("Mul", [extreme, other], f"{prefix}{op}_product", F32)
+            extremes.append(add("Cast", [product], f"{prefix}{op}_wide", F64))
+        special = add("Add", extremes, prefix + "special", F64)
+        not_finite = add("Or", [add("IsNaN", [special], prefix + "special_nan", BOOL),
+                                add("IsInf", [special], prefix + "special_inf", BOOL)], prefix + "not_finite", BOOL)
+        not_nan = add("Not", [add("IsNaN", [result], prefix + "result_nan", BOOL)], prefix + "not_nan", BOOL)
+        use_special = add("And", [not_finite, not_nan], prefix + "use_special", BOOL)
+        guarded = add("Where", [use_special, special, result], prefix + "guarded", F64)
+        steps.append(Step("Reshape", [guarded], step.output, {}, step.shape, F64))
+    steps, _ = _needed_steps(steps, plan.outputs)
+    return dataclasses.replace(plan, steps=steps, stored=_stored_before_broadcast(steps))
+
+
+def _table_and_factor(step: Step, by_output: Mapping[str, Step],
+                      shapes: Mapping[str, tuple[int, ...]]) -> tuple[str, str] | None:
+    """(table, other) if `step` is a sum that `factor_sums` should change: over many more products than table elements."""
+    cast = by_output.get(step.inputs[0]) if step.op == "ReduceSum" and step.dtype == F64 else None
+    product = by_output.get(cast.inputs[0]) if cast is not None and cast.op == "Cast" else None
+    if product is None or product.op != "Mul" or product.dtype != F32:
+        return None
+    size = math.prod(product.shape)
+    if size < STORED_MIN_ELEMENTS or not all(name in shapes for name in product.inputs):
+        return None
+    left, right = product.inputs
+    for table, other in ((left, right), (right, left)):
+        if (len(shapes[table]) == len(shapes[other]) == len(product.shape)
+                and all(shapes[other][axis] == 1 for axis in step.attributes["axes"])
+                and math.prod(shapes[table]) * STORED_MIN_RATIO <= size):
+            return table, other
+    return None
+
+
 def make_plan(model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> Plan:
     """The plan of `model` for inputs of these shapes (batch axis included). Raises `Unsupported`."""
     planner = _Planner(model, input_shapes)
     for node in model.nodes:
         planner.node(*node)
     # Drop what only led to shapes, then the constants that nothing uses any more.
-    needed, steps = {name for name, _ in model.outputs}, []
-    for step in reversed(planner.steps):
-        if step.output in needed:
-            needed.update(step.inputs)
-            steps.append(step)
-    steps.reverse()
+    steps, needed = _needed_steps(planner.steps, model.outputs)
     for name, dtype in model.outputs:
         if dtype not in FEED_DTYPES:
             raise Unsupported(f"an output of dtype {dtype}")

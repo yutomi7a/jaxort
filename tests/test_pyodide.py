@@ -147,8 +147,9 @@ def test_jax_js_computes_broadcast_tables_once(wheel):
     assert "backend: jax-js" in web.stderr
     got, expected = _last_json(web.stdout), _run_cpython("check_broadcast.py")
     assert got.keys() == expected.keys()
-    for name in expected:
-        numpy.testing.assert_allclose(got[name], expected[name], rtol=1e-5, atol=1e-6, err_msg=name)
+    for name in expected:  # nan and inf must be the same; 3e38 - 3e38 + 1 depends on the order of the additions
+        atol = 1e32 if name == "special" else 1e-6
+        numpy.testing.assert_allclose(got[name], expected[name], rtol=1e-5, atol=atol, err_msg=name)
     (ratio,) = re.findall(r"ratio: ([\d.]+)", web.stderr)
     assert float(ratio) < 3
 

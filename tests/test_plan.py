@@ -113,6 +113,66 @@ def test_values_are_not_stored_for_small_or_equal_sizes():
     assert make(lambda x: jnp.sin(jnp.exp(x)) * jnp.cos(x), np.zeros(20_000, np.float32))[1].stored == []
 
 
+def run_with_numpy(plan, **feeds):
+    """The outputs of a plan that has only the operators below."""
+    reductions = {"ReduceSum": np.sum, "ReduceMax": np.max, "ReduceMin": np.min}
+    values = {**plan.constants, **feeds}
+    with np.errstate(all="ignore"):
+        for step in plan.steps:
+            inputs = [values[name] for name in step.inputs]
+            if step.op == "Reshape":
+                result = inputs[0].reshape(step.shape)
+            elif step.op in reductions:
+                result = reductions[step.op](inputs[0], axis=tuple(step.attributes["axes"])).reshape(step.shape)
+            else:
+                functions = {**_plan._FOLD, "IsInf": np.isinf, "Cast": lambda x, dtype=step.dtype: x.astype(dtype)}
+                result = functions[step.op](*inputs)
+            assert (result.shape, result.dtype) == (step.shape, step.dtype), step
+            values[step.output] = result
+    return [values[name] for name, _ in plan.outputs]
+
+
+SPECIAL = np.array([0, 1, -1, 3e38, -3e38, 1e-30, np.inf, -np.inf, np.nan], np.float32)
+
+
+def test_factored_sums_are_inf_and_nan_where_the_sums_were():
+    # Every row of three special values, times every special value.
+    rows = np.stack(np.meshgrid(SPECIAL, SPECIAL, SPECIAL, indexing="ij"), axis=-1).reshape(-1, 3)
+    plan = make(lambda table, other: (table.reshape(-1, 1, 3) * other.reshape(1, -1, 1)).sum(axis=2), rows, SPECIAL)[1]
+    factored = _plan.factor_sums(plan)
+    size = len(rows) * len(SPECIAL) * 3
+    assert plan.largest == size and max(np.prod(step.shape) for step in factored.steps) == size // 3
+    feeds = {"x0": rows[None], "x1": SPECIAL[None]}
+    (expected,), (got,) = run_with_numpy(plan, **feeds), run_with_numpy(factored, **feeds)
+    assert np.isnan(expected).any() and np.isposinf(expected).any() and np.isneginf(expected).any()
+    np.testing.assert_array_equal(np.where(np.isfinite(got), 0, got), np.where(np.isfinite(expected), 0, expected))
+    finite = np.isfinite(expected)
+    np.testing.assert_allclose(got[finite], expected[finite], rtol=3e-7, atol=0)
+
+
+def test_only_sums_with_a_constant_factor_and_a_small_table_are_factored():
+    table, other = np.ones((100, 20), np.float32), np.ones(100, np.float32)
+
+    def sums(table, other):
+        products = table.reshape(100, 1, 20) * other.reshape(1, 100, 1)
+        return products.sum(axis=0), products.sum(axis=2), products.sum(axis=(0, 1))
+
+    plan = make(sums, table, other)[1]
+    factored = _plan.factor_sums(plan)  # axis 0 and axis 2, but both factors vary along (0, 1)
+    assert sum(step.output.endswith("_total") for step in factored.steps) == 2
+    for got, expected in zip(run_with_numpy(factored, x0=table[None], x1=other[None]),
+                             run_with_numpy(plan, x0=table[None], x1=other[None]), strict=True):
+        np.testing.assert_array_equal(got, expected)
+    # Nothing to gain: as many products as table elements, few products, or a factor that varies along the axis.
+    for function, arguments in [
+        (lambda x, y: (x.reshape(200, 100) * y.reshape(200, 1)).sum(axis=1), (np.ones(20_000, np.float32), np.ones(200, np.float32))),
+        (lambda x, y: (x.reshape(9, 1, 9) * y.reshape(1, 9, 1)).sum(axis=2), (np.ones(81, np.float32), np.ones(9, np.float32))),
+        (lambda x, y: (x.reshape(100, 1, 20) * y.reshape(1, 100, 20)).sum(axis=2), (table, table)),
+    ]:
+        plan = make(function, *arguments)[1]
+        assert _plan.factor_sums(plan).steps == plan.steps
+
+
 def test_loops_and_empty_arrays_are_refused():
     def loop(x):
         return jaxort.lax.fori_loop(0, 3, lambda _, value: value * 2, x)

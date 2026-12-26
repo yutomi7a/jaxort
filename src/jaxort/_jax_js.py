@@ -323,7 +323,10 @@ class JaxJsBackend:
             return self.programs[cache_key]
         try:
             plan = _plan.make_plan(_plan.read_model(data), {name: array.shape for name, array in feeds.items()})
-            program = _Program(plan, self._choose_device(plan), self.helpers)
+            device = self._choose_device(plan)
+            if device == "wasm":  # WebGPU has no float64, which `factor_sums` needs
+                plan = _plan.factor_sums(plan)
+            program = _Program(plan, device, self.helpers)
             _runtime.STATS["sessions"] += 1
         except _plan.Unsupported as reason:
             self.fallbacks[str(reason)] += 1
