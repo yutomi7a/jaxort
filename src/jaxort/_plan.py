@@ -168,7 +168,7 @@ class Plan:
 _COMPARISONS = ("Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual")
 _LOGICAL = ("And", "Or", "Xor")
 _ARITHMETIC = ("Add", "Sub", "Mul", "Div", "Max", "Min", "Mod", "Pow")
-_BITWISE = ("BitwiseAnd", "BitwiseOr", "BitwiseXor")
+_BITWISE = ("BitwiseAnd", "BitwiseOr", "BitwiseXor", "BitwiseNot", "BitShift")
 _UNARY = ("Neg", "Abs", "Sign", "Floor", "Ceil", "Round", "Exp", "Log", "Sqrt", "Sin", "Cos", "Tanh", "Erf",
           "Reciprocal")
 _REDUCTIONS = ("ReduceSum", "ReduceMax", "ReduceMin", "ReduceProd")
@@ -196,7 +196,7 @@ _FOLD: dict[str, Callable[..., Any]] = {
     "Min": np.minimum, "Equal": np.equal, "Less": np.less, "LessOrEqual": np.less_equal, "Greater": np.greater,
     "GreaterOrEqual": np.greater_equal, "And": np.logical_and, "Or": np.logical_or, "Xor": np.logical_xor,
     "Not": np.logical_not, "Where": np.where, "Neg": np.negative, "Abs": np.abs, "IsNaN": np.isnan,
-    "BitwiseAnd": np.bitwise_and, "BitwiseOr": np.bitwise_or, "BitwiseXor": np.bitwise_xor,
+    "BitwiseAnd": np.bitwise_and, "BitwiseOr": np.bitwise_or, "BitwiseXor": np.bitwise_xor, "BitwiseNot": np.invert,
 }
 
 
@@ -254,6 +254,8 @@ class _Planner:
             # NumPy raises on, or defines differently, an integer division by zero.
             if op == "Div" and dtype.kind != "f" and not np.all(values[1]):
                 return None
+            if op == "BitShift":  # jaxort shifts uint32 by less than 32, where both directions are defined
+                return (np.left_shift if attributes["direction"] == "LEFT" else np.right_shift)(*values).astype(dtype)
             if op in _FOLD:
                 return np.asarray(_FOLD[op](*values), dtype)
         return None

@@ -35,7 +35,10 @@ binary = {"divide": jnp.divide, "add": jnp.add, "multiply": jnp.multiply, "maxim
           "equal": jnp.equal, "less": jnp.less,
           "less_equal": jnp.less_equal, "greater": jnp.greater, "greater_equal": jnp.greater_equal, "where": lambda a, b: jnp.where(a > b, a, b)}
 integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "add": jnp.add, "multiply": jnp.multiply,
-           "less": jnp.less}
+           "less": jnp.less, "left_shift": jnp.left_shift, "right_shift": jnp.right_shift}
+# Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
+UINTS = INTS.view(numpy.uint32)
+UINT_LEFT, UINT_RIGHT = INT_LEFT.view(numpy.uint32), INT_RIGHT.view(numpy.uint32)
 results = {
     **{f"unary {name}": text(jax.jit(f)(EDGES)) for name, f in unary.items()},
     **{f"binary {name}": text(jax.jit(f)(LEFT, RIGHT)) for name, f in binary.items()},
@@ -43,6 +46,12 @@ results = {
     "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
     "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
     "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),
+    "integer uint32 left_shift": text(jax.jit(jnp.left_shift)(UINT_LEFT, UINT_RIGHT)),
+    "integer uint32 right_shift": text(jax.jit(jnp.right_shift)(UINT_LEFT, UINT_RIGHT)),
+    "integer invert": text(jax.jit(jnp.invert)(INTS)),
+    "integer uint32 invert": text(jax.jit(jnp.invert)(UINTS)),
+    "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
+    "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
     "0 / 0, large": text(jax.jit(lambda x: normalize(x, 0).sum(axis=0))(LARGE)),
 }

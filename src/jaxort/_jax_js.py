@@ -155,7 +155,9 @@ _JS_HELPERS = """
     And: binary((a, b) => np.logicalAnd(a, b)), Or: binary((a, b) => np.logicalOr(a, b)),
     Xor: binary((a, b) => np.notEqual(a, b)), Not: unary((a) => np.logicalNot(a)),
     BitwiseAnd: binary((a, b) => np.bitwiseAnd(a, b)), BitwiseOr: binary((a, b) => np.bitwiseOr(a, b)),
-    BitwiseXor: binary((a, b) => np.bitwiseXor(a, b)),
+    BitwiseXor: binary((a, b) => np.bitwiseXor(a, b)), BitwiseNot: unary((a) => np.invert(a)),
+    // jaxort shifts only uint32, by less than 32: jax-js's right shift of int32 differs between WebAssembly and WebGPU.
+    BitShift: ([a, b], { direction }) => direction === 'LEFT' ? np.leftShift(a, b) : np.rightShift(a, b),
     IsNaN: unary(isNan),
     IsInf: ([x], { detect_negative = 1, detect_positive = 1 }) =>
       detect_negative && detect_positive ? np.logicalOr(isInf(x.ref, 1), isInf(x, -1)) : isInf(x, detect_positive ? 1 : -1),

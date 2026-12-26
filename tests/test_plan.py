@@ -181,3 +181,20 @@ def test_loops_and_empty_arrays_are_refused():
         make(loop, np.float32(1.0))
     with pytest.raises(_plan.Unsupported, match="empty"):
         make(lambda x: x + 1, np.zeros((0, 2), np.float32))
+
+
+# threefry (jax.random with a key that is an argument) shifts uint32 values, and `~x` inverts the bits: both run on jax-js.
+@pytest.mark.parametrize("dtype", [np.int32, np.uint32])
+def test_shifts_and_bitwise_not_are_planned(dtype):
+    values, amounts = np.array([1, 7, -2**31], np.int64).astype(dtype), np.array([0, 3, 40], dtype)
+    plan = make(lambda x, s: (x << s, x >> s, ~x), values, amounts)[1]
+    assert {"BitShift", "BitwiseNot"} <= {step.op for step in plan.steps}
+    make(lambda key: jaxort.random.uniform(key, (3,)), jaxort.random.PRNGKey(0))
+
+
+def test_constant_shifts_fold():
+    folded = _plan._Planner.fold
+    shifted = [np.array([1, 2**31], np.uint32), np.array([3, 31], np.uint32)]
+    np.testing.assert_array_equal(folded("BitShift", shifted, (2,), np.dtype(np.uint32), {"direction": "LEFT"}), [8, 0])
+    np.testing.assert_array_equal(folded("BitShift", shifted, (2,), np.dtype(np.uint32), {"direction": "RIGHT"}), [0, 1])
+    np.testing.assert_array_equal(folded("BitwiseNot", [np.array([0, -1], np.int32)], (2,), np.dtype(np.int32), {}), [-1, 0])
