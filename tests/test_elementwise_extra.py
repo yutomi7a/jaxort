@@ -200,3 +200,20 @@ def test_clip_gradient():
     with np.errstate(all="ignore"):
         got = jaxort.vmap(jaxort.grad(lambda x: jnp.clip(x, -1.0, 3.0)))(VALUES)
         same(got, jax.vmap(jax.grad(lambda x: jax.numpy.clip(x, -1.0, 3.0)))(VALUES))
+
+
+# d/db of the remainders is -trunc(a / b), as in JAX: -inf for 5 mod 0 and for inf mod 3, +inf for -5 mod 0. The rule
+# used to compute the quotient as (a - fmod(a, b)) / b, which is nan wherever the remainder is nan (40 of the pairs).
+@pytest.mark.parametrize("name", ["mod", "remainder", "fmod", "lax.rem"])
+def test_remainder_gradients(name):
+    function = jaxort.lax.rem if name == "lax.rem" else getattr(jnp, name)
+    reference = jax.lax.rem if name == "lax.rem" else getattr(jax.numpy, name)
+    with np.errstate(all="ignore"):
+        got = jaxort.vmap(jaxort.grad(function, argnums=(0, 1)))(FIRST, SECOND)
+        expected = jax.vmap(jax.grad(reference, argnums=(0, 1)))(FIRST, SECOND)
+        for got_part, expected_part in zip(got, expected):
+            same(got_part, expected_part)
+    first = np.array([5.0, -5.0, 7.5, 1e6, -2.5, 0.3], dtype=np.float32)
+    second = np.array([3.0, 3.0, -2.0, 7.0, 0.7, -0.1], dtype=np.float32)
+    assert_tree_close(jaxort.vmap(jaxort.hessian(function, argnums=(0, 1)))(first, second),
+                      jax.vmap(jax.hessian(reference, argnums=(0, 1)))(first, second))

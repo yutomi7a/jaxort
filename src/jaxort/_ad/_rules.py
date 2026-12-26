@@ -63,8 +63,10 @@ def _asinh_derivative(operand: Array) -> Array:
 # fmod(a, b) = a - trunc(a / b) * b, where the truncated quotient is constant. (Integer Mod has no
 # gradient and never reaches this rule.)
 def _vjp_mod(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
-    lhs, rhs, result = _val(inputs[0]), _val(inputs[1]), _val(output)
-    quotient = core.round((lhs - result) / rhs)
+    # As in JAX, the quotient is trunc(a / b) of the rounded division, so d/db is -inf for 5 mod 0 and for inf mod 3.
+    # (a - fmod(a, b)) / b was nan there, since the remainder is nan.
+    lhs, rhs = _val(inputs[0]), _val(inputs[1])
+    quotient = core._stop_gradient(core.trunc(lhs / rhs))
     return [_sum_to(cotangent, core.shape(lhs)), _sum_to(-cotangent * quotient, core.shape(rhs))]
 
 
