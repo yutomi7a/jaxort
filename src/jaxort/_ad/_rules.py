@@ -197,12 +197,14 @@ def _vjp_reduce_prod(inputs: list[str], output: str, attrs: dict[str, Any], cota
     return [_restore_axes(cotangent, list(axes), attrs.get("keepdims", 1)) * others, None]
 
 
+# ScatterElements(data, indices, updates, reduction=add), from x.at[i].add and from the transpose of a gather
+# (_scatter_add, whose data is zeros): y = data + scatter(updates), so the data gets the cotangent as it is and each
+# update the cotangent at its index.
 def _vjp_scatter(inputs: list[str], output: str, attrs: dict[str, Any], cotangent: Traced) -> list[Array | None]:
-    # Gradient w.r.t. the "updates" input of ScatterElements(0, indices, updates, reduction=add) (second derivative of what _vjp_gather produces)
     updates = _val(inputs[2])
     graph = _current_graph()
     gathered = graph.op("GatherElements", [cotangent.name, inputs[1]], axis=attrs.get("axis", 0))
-    return [None, None, Traced(gathered, updates.shape, F32)]
+    return [cotangent, None, Traced(gathered, updates.shape, F32)]
 
 
 # Inverse of _gather_traced's lookup: build a one-hot matrix of the picked rows and

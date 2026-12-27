@@ -370,6 +370,29 @@ def diff(a: ArrayLike, n: int = 1, axis: int = -1, prepend: ArrayLike | None = N
     return a
 
 
+def _traced_slots(keys: Sequence[Any], shape_of_x: Sequence[int], dropped: int) -> Array:
+    """For a key of integer indices (some of them traced in `_at_set`), the slot that each update writes: the row-major position over the indexed
+    axes, or `dropped` where an index is outside its axis (after counting a negative one from the end once)."""
+    if len(keys) > len(shape_of_x):
+        raise IndexError("too many indices")
+    flat_index: ArrayLike | None = None
+    valid: ArrayLike | None = None
+    for entry, dim_size in zip(keys, shape_of_x):
+        if isinstance(entry, slice) or entry is None or entry is Ellipsis:
+            raise NotImplementedError("mixing slices and traced indices")
+        if isinstance(entry, Traced) and entry.dtype == BOOL:
+            raise NotImplementedError("a traced boolean mask as an index: its length is only known at run time, use jnp.where")
+        if isinstance(entry, Traced) and entry.dtype.kind not in "iu":
+            raise TypeError(f"indices must be integers, not {entry.dtype}")
+        index = _cast(cast(Traced, _signed_index(entry, dim_size)), I64) if isinstance(entry, Traced) else np.asarray(entry).astype(np.int64)
+        index = where(less(index, 0), add(index, dim_size), index)  # i < 0 -> i + d
+        in_range = logical_and(greater_equal(index, 0), less(index, dim_size))
+        valid = in_range if valid is None else logical_and(valid, in_range)
+        flat_index = index if flat_index is None else add(multiply(flat_index, dim_size), index)  # row-major over the indexed axes
+    # the loop ran at least once: some key entry is traced
+    return where(cast("ArrayLike", valid), cast("ArrayLike", flat_index), dropped)
+
+
 def _at_set(x: ArrayLike, key: Any, values: ArrayLike) -> Array:
     """`x.at[key].set(values)` when `x`, an index or `values` is traced. The result is built from `where`, gathers and
     `take`, so vmap and gradients (with respect to `x` and `values`) come for free.
@@ -394,26 +417,9 @@ def _at_set(x: ArrayLike, key: Any, values: ArrayLike) -> Array:
         touched[positions.ravel()] = True
         picked = _gather_positions(flat_updates, source) if isinstance(flat_updates, Traced) else flat_updates[source]
         return reshape(where(touched, picked, ravel(x)), shape_of_x)  # y = x except y[touched] = updates[source[touched]]
-    if len(keys) > len(shape_of_x):
-        raise IndexError("too many indices")
     sizes, rest = shape_of_x[:len(keys)], shape_of_x[len(keys):]
-    flat_index: ArrayLike | None = None
-    valid: ArrayLike | None = None
-    for entry, dim_size in zip(keys, sizes):
-        if isinstance(entry, slice) or entry is None or entry is Ellipsis:
-            raise NotImplementedError("mixing slices and traced indices")
-        if isinstance(entry, Traced) and entry.dtype == BOOL:
-            raise NotImplementedError("a traced boolean mask as an index: its length is only known at run time, use jnp.where")
-        if isinstance(entry, Traced) and entry.dtype.kind not in "iu":
-            raise TypeError(f"indices must be integers, not {entry.dtype}")
-        index = _cast(cast(Traced, _signed_index(entry, dim_size)), I64) if isinstance(entry, Traced) else np.asarray(entry).astype(np.int64)
-        index = where(less(index, 0), add(index, dim_size), index)  # i < 0 -> i + d
-        in_range = logical_and(greater_equal(index, 0), less(index, dim_size))
-        valid = in_range if valid is None else logical_and(valid, in_range)
-        flat_index = index if flat_index is None else add(multiply(flat_index, dim_size), index)  # row-major over the indexed axes
     num_slots = int(np.prod(sizes))  # S = d_0 ... d_{k-1}
-    # the loop ran at least once: some key entry is traced. An update with an index out of range matches no slot.
-    flat_index = where(cast("ArrayLike", valid), cast("ArrayLike", flat_index), -1)
+    flat_index = _traced_slots(keys, shape_of_x, -1)  # an update with an index out of range matches no slot
     index_shape = shape(flat_index)
     num_updates = int(np.prod(index_shape))  # J
     updates = reshape(broadcast_to(values, index_shape + rest), (num_updates,) + rest)
@@ -428,3 +434,45 @@ def _at_set(x: ArrayLike, key: Any, values: ArrayLike) -> Array:
         picked = take(updates, last, axis=0, mode="clip")  # (S, *rest)
     touched = reshape(touched, (num_slots,) + (1,) * len(rest))
     return reshape(where(touched, picked, reshape(x, (num_slots,) + rest)), shape_of_x)
+
+
+def _at_add(x: ArrayLike, key: Any, values: ArrayLike) -> Array:
+    """`x.at[key].add(values)` when `x`, an index or `values` is traced: an ONNX ScatterElements that adds the updates
+    one after another, as JAX's scatter-add does, so a repeated index adds every update.
+
+    A key of integers and integer arrays, traced or not, may hold indices outside their axes: their updates are
+    dropped, as in JAX (they go to one more slot after the last, which is cut off again). Any other key (slices, None,
+    a boolean mask) is resolved with NumPy."""
+    x = array(x)
+    if x.dtype == BOOL:
+        raise TypeError("x.at[...].add does not accept booleans")  # as JAX's scatter-add
+    keys = key if isinstance(key, tuple) else (key,)
+    shape_of_x = tuple(x.shape)
+    values = values.astype(x.dtype) if isinstance(values, Traced) else np.asarray(values).astype(x.dtype)  # JAX casts to x's dtype
+    reference = cast(Traced, _first_traced(x, values, *keys))
+    def is_integer(entry: Any) -> bool:
+        if isinstance(entry, Traced):
+            return True  # _traced_slots rejects the other dtypes
+        return not isinstance(entry, slice) and entry is not None and entry is not Ellipsis and np.asarray(entry).dtype.kind in "iu"
+
+    if not builtins.all(is_integer(entry) for entry in keys):
+        # the row-major position of the element that each update adds to, over all of x
+        num_slots, rest = int(np.prod(shape_of_x)), ()
+        flat_index: ArrayLike = np.asarray(np.arange(num_slots).reshape(shape_of_x)[key])
+    else:
+        sizes, rest = shape_of_x[:len(keys)], shape_of_x[len(keys):]
+        num_slots = int(np.prod(sizes))  # S = d_0 ... d_{k-1}
+        flat_index = _traced_slots(keys, shape_of_x, num_slots)  # slot S takes the dropped updates
+    num_updates = int(np.prod(shape(flat_index)))  # J
+    if num_updates == 0:
+        return x
+    updates = reshape(broadcast_to(values, shape(flat_index) + rest), (num_updates,) + rest)
+    # ScatterElements wants indices shaped like the updates: index j repeated over the trailing axes
+    indices = broadcast_to(reshape(flat_index, (num_updates,) + (1,) * len(rest)), (num_updates,) + rest)
+    data = concatenate([reshape(x, (num_slots,) + rest), np.zeros((1,) + rest, x.dtype)])  # (S + 1, *rest)
+    data, indices, updates = (value if isinstance(value, Traced) else _batch_const(np.asarray(value), reference)
+                              for value in (data, indices, updates))
+    # y[s] = x[s] + sum of the updates j with index_j = s (axis 1: after the batch axis)
+    output = _graph.current.op("ScatterElements", [data.name, _cast(indices, I64).name, updates.name], axis=1, reduction="add")
+    scattered = Traced(output, (num_slots + 1,) + rest, x.dtype)
+    return reshape(_take_constant(scattered, np.arange(num_slots), 0), shape_of_x)

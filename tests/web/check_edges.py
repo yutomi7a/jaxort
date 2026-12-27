@@ -69,6 +69,11 @@ results = {
     "uint32 take": text(jax.jit(lambda x, i: jnp.take(x, i))(EDGES, UINTS)),
     "uint32 take_along_axis": text(jax.jit(lambda x, i: jnp.take_along_axis(x, i, axis=0))(EDGES, UINTS)),
     "uint32 at set": text(jax.jit(lambda x, i: x.at[i].set(5.0))(EDGES, UINTS)),
+    # x.at[i].add: repeated indices add up, indices out of range are dropped (powers of 2 add up exactly in any order).
+    "at add": text(jax.jit(lambda x, i: x.at[i % 9 - 1].add(2.0 ** jnp.arange(7)))(EDGES, INTS)),
+    "grad at add": text(jax.jit(jax.grad(lambda v, i: (jnp.zeros(14).at[i % 9 - 1].add(v) * jnp.arange(14)).sum()))(
+        2.0 ** jnp.arange(7), INTS)),
+    "integer at add": text(jax.jit(lambda x, i: x.at[i % 9 - 1].add(x))(INTS, INTS)),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),

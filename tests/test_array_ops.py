@@ -253,6 +253,67 @@ def test_traced_index_out_of_bounds_grad():
         assert_tree_close(got, expected, exact=True)
 
 
+# x.at[index].add(values): a repeated index adds every update, negative indices count from the end, and an index out
+# of range drops its update, also in a constant key. -0.0 + -0.0 stays -0.0, inf is added as it is and int32 wraps.
+AT_ADD_X = np.array([[0.5, -0.0, 2.0], [3.0, 0.25, np.inf]], dtype=np.float32)
+AT_ADD_VALUES = np.array([1.0, -0.0, 4.0], dtype=np.float32)
+AT_ADD_INDICES = np.array([[1, 1], [0, -1], [2, -3], [5, 0], [-7, 1]], dtype=np.int32)
+AT_ADD_FUNCTIONS = {
+    "row": lambda module, x, v, i: x.at[i[0]].add(v),
+    "element": lambda module, x, v, i: x.at[i[0], i[1]].add(v[1]),
+    "element_static_column": lambda module, x, v, i: x.at[i[0], 1].add(v[2]),
+    "repeated": lambda module, x, v, i: x.ravel().at[i].add(v[:2]),
+    "one_value_for_several": lambda module, x, v, i: x.ravel().at[i].add(v[0]),
+    "constant_array": lambda module, x, v, i: module.zeros(4).at[i].add(v[:2]),
+    "constant_key": lambda module, x, v, i: x.ravel().at[np.array([0, 0, 9, -1])].add(v[0]),
+    "static_slice": lambda module, x, v, i: x.at[:, 1].add(v[:2]),
+    "static_mask": lambda module, x, v, i: x.at[np.array([True, False])].add(v),
+    "integer_array": lambda module, x, v, i: module.arange(6, dtype=np.int32).at[i].add(np.int32(2**31 - 1)),
+    "uint32_array": lambda module, x, v, i: module.arange(6, dtype=np.uint32).at[i].add(np.uint32(2**32 - 1)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(AT_ADD_FUNCTIONS))
+def test_at_add(name):
+    function = AT_ADD_FUNCTIONS[name]
+    ours = jaxort.jit(lambda x, v, i: function(jnp, jnp.asarray(x), v, i))
+    theirs = jax.jit(lambda x, v, i: function(jax.numpy, jax.numpy.asarray(x), v, i))
+    for indices in AT_ADD_INDICES:
+        assert_tree_close(ours(AT_ADD_X, AT_ADD_VALUES, indices), theirs(AT_ADD_X, AT_ADD_VALUES, indices), exact=True)
+    stacked = (np.stack([AT_ADD_X] * 5), np.stack([AT_ADD_VALUES] * 5), AT_ADD_INDICES)
+    assert_tree_close(jaxort.vmap(lambda x, v, i: function(jnp, jnp.asarray(x), v, i))(*stacked),
+                      jax.vmap(lambda x, v, i: function(jax.numpy, jax.numpy.asarray(x), v, i))(*stacked), exact=True)
+
+
+# Without anything traced, NumPy adds (np.add.at): a repeated index adds every update.
+def test_at_add_constant():
+    got = jnp.zeros(3).at[np.array([0, 0, -1])].add(np.float32(2.0))
+    np.testing.assert_array_equal(got, jax.numpy.zeros(3).at[np.array([0, 0, -1])].add(np.float32(2.0)))
+
+
+# The gradient reaches the array unchanged and each value at its index (zero for a dropped one); second derivatives too.
+def test_at_add_grad():
+    def loss(module, x, values, i):
+        updated = module.asarray(x).at[i].add(values[:2, None] * x[0])
+        return module.sum(updated * updated * module.arange(1, 7, dtype=np.float32).reshape(2, 3))
+    x = np.arange(1, 7, dtype=np.float32).reshape(2, 3)
+    for indices in AT_ADD_INDICES:
+        expected = jax.grad(lambda x, v: loss(jax.numpy, x, v, indices), argnums=(0, 1))(x, AT_ADD_VALUES)
+        got = jaxort.grad(lambda x, v, i: loss(jnp, x, v, i), argnums=(0, 1))(x, AT_ADD_VALUES, indices)
+        assert_tree_close(got, expected, tol=1e-6)
+        expected = jax.hessian(lambda v: loss(jax.numpy, x, v, indices))(AT_ADD_VALUES)
+        assert_tree_close(jaxort.hessian(lambda v: loss(jnp, x, v, indices))(AT_ADD_VALUES), expected, tol=1e-6)
+
+
+def test_at_add_rejects_booleans_like_jax():
+    with pytest.raises(TypeError):
+        jax.numpy.zeros(3, bool).at[0].add(True)
+    with pytest.raises(TypeError, match="does not accept booleans"):
+        jaxort.jit(lambda i: jnp.zeros(3, bool).at[i].add(True))(np.int32(0))
+    with pytest.raises(TypeError, match="does not accept booleans"):
+        jnp.zeros(3, bool).at[0].add(True)
+
+
 def test_at_set_errors():
     with pytest.raises(NotImplementedError, match="slices and traced indices"):
         jaxort.jit(lambda x, i: x.at[i, 1:].set(0.0))(FLOATS, np.int32(0))

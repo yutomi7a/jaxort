@@ -100,7 +100,7 @@ class _At:
 
 
 class _AtIndex:
-    """`x.at[key]`. Only `set` is supported."""
+    """`x.at[key]`. Only `set` and `add` are supported."""
 
     def __init__(self, array: Array, key: Any) -> None:
         self.array, self.key = array, key
@@ -114,6 +114,19 @@ class _AtIndex:
             return _at_set(self.array, self.key, values)
         result = np.array(cast(ConstArray, self.array))
         result[self.key] = values  # y = x except y[key] = values
+        return result.view(ConstArray)
+
+    def add(self, values: ArrayLike) -> Array:
+        """Return a copy of the array with `values` added at `key`; a repeated index adds every value. With constants
+        only, an index out of bounds raises IndexError, unlike JAX, which drops the update. With a traced array, index
+        or value, the update is recorded (see _at_add), and a traced index out of bounds is dropped as in JAX."""
+        keys = self.key if isinstance(self.key, tuple) else (self.key,)
+        if _first_traced(self.array, *keys, *tree_leaves(values)) is not None:
+            return _at_add(self.array, self.key, values)
+        if np.asarray(self.array).dtype == np.bool_:
+            raise TypeError("x.at[...].add does not accept booleans")  # as JAX's scatter-add
+        result = np.array(cast(ConstArray, self.array))
+        np.add.at(result, self.key, np.asarray(values).astype(result.dtype))  # y = x, then y[k_j] += v_j for each j
         return result.view(ConstArray)
 
 
@@ -301,7 +314,7 @@ from ._arithmetic import (  # noqa: E402
     subtract,
 )
 from ._elementwise import abs, negative  # noqa: E402
-from ._indexing import _at_set, _gather_const, _gather_positions, _gather_traced  # noqa: E402
+from ._indexing import _at_add, _at_set, _gather_const, _gather_positions, _gather_traced  # noqa: E402
 from ._primitives import _binary, _bitwise, _cast, _first_traced, _shift, _unary  # noqa: E402
 from ._products import matmul  # noqa: E402
 from ._reductions import _reduce, mean  # noqa: E402

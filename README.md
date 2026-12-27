@@ -177,7 +177,7 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
 - `grad` records the function before differentiating it, so a differentiated function cannot use a Python `if` on the
   differentiated values (or recursion whose depth depends on them). Use `lax.cond` or `jnp.where`. Recursion whose depth
   is set by a Python number is unrolled when tracing and can be differentiated.
-- `x.at[...]` has only `set`. A traced index cannot be combined with a slice.
+- `x.at[...]` has only `set` and `add`. A traced index cannot be combined with a slice.
 - `vmap` supports only `in_axes` of 0 or None and `out_axes` of 0.
 - Some `jax.numpy` functions cannot be used on traced values. Untraced values fall back to NumPy. In `jnp.linalg` these
   include `eigh`, `svd`, `qr`, `lstsq` and the matrix norms that need singular values (`ord=2`, `-2`, `'nuc'`).

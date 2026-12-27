@@ -98,7 +98,7 @@ A negative index counts from the end. A traced index that is still out of bounds
 
 ## Updating arrays
 
-`x.at[key].set(values)` is the only `.at` operation. It works on constants and on traced values:
+`x.at[key].set(values)` and `x.at[key].add(values)` are the `.at` operations. They work on constants and on traced values:
 
 ```python
 ones_at_start = jnp.zeros(3).at[0].set(1.0)
@@ -107,6 +107,7 @@ def set_element(v, index, value):
     return v.at[index].set(value)
 
 updated = jax.jit(set_element)(jnp.zeros(3), 1, 5.0)     # [0. 5. 0.]
+counts = jax.jit(lambda i: jnp.zeros(3).at[i].add(1.0))(jnp.array([0, 2, 2]))  # [1. 0. 2.]
 ```
 
 The key, the array and the values may each be traced. As in JAX, a negative traced index counts from the end and an update
@@ -114,5 +115,9 @@ whose traced index is out of range is dropped. Several updates to one element ke
 mixed with a slice (`x.at[i, 1:]`); use `jnp.where` with a mask there. With constants only, an index out of bounds raises
 `IndexError`.
 
-The update is recorded as `where` over the elements, so it costs O(size of `x`) per update and is differentiable with
-respect to both `x` and `values`.
+`add` adds every update, also several to one element. When the array or the values are traced, an index out of range drops
+its update as in JAX, in a constant key of integers too (a key with a slice raises `IndexError` for it). Booleans raise
+`TypeError`, as in JAX.
+
+`set` is recorded as `where` over the elements, so it costs O(size of `x`) per update; `add` is one ONNX
+`ScatterElements`. Both are differentiable with respect to both `x` and `values`.
