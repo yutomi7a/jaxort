@@ -130,6 +130,11 @@ results = {
         jax.random.PRNGKey(7))),
     "integer choice without replacement": text(jax.jit(lambda key: jax.random.choice(
         key, 7, (4,), replace=False, p=jnp.array([0.1, 0.3, 0.0, 0.2, 0.1, 0.2, 0.1])))(jax.random.PRNGKey(7))),
+    # uint32 is selected in int64 (onnxruntime has no uint32 Where), and uint32 // 0 selects 2^32 - 1.
+    "integer uint32 where": text(jax.jit(lambda u, v: jnp.where(u > v, u, 3))(UINT_LEFT, UINT_RIGHT)),
+    "integer uint32 floor_divide": text(jax.jit(jnp.floor_divide)(UINT_LEFT, UINT_RIGHT)),
+    "integer uint32 remainder": text(jax.jit(jnp.remainder)(UINT_LEFT, UINT_RIGHT)),
+    "integer uint32 lax div": text(jax.jit(jax.lax.div)(UINT_LEFT, numpy.where(UINT_RIGHT == 0, numpy.uint32(1), UINT_RIGHT))),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),

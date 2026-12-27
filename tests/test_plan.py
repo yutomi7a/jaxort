@@ -288,6 +288,29 @@ def test_uint32_indices_are_planned(function):
     assert any(step.op == "Min" and step.dtype == np.uint32 for step in plan.steps)
 
 
+# onnxruntime has no uint32 Where, so jaxort selects uint32 values in int64 (where, and the 2^32 - 1 of uint32 // 0)
+# and casts the result back: selecting a value changes nothing modulo 2^32.
+@pytest.mark.parametrize("function", [lambda u, v: jnp.where(u > 1, u, 3), lambda u, v: u // v, lambda u, v: jnp.divmod(u, v)[0],
+                                      lambda u, v: jaxort.lax.div(u, v)], ids=["where", "floor_divide", "divmod", "lax_div"])
+def test_uint32_selections_are_planned(function):
+    values = np.array([1, 2**31, 2**32 - 1], np.uint32)
+    make(function, values, np.array([3, 0, 2**31], np.uint32))
+
+
+@pytest.mark.parametrize(("last", "dtype", "accepted"), [
+    (("Cast", ["selected"], ["y"], {"to": _onnx.UINT32}), _onnx.UINT32, True),
+    (("Cast", ["selected"], ["y"], {"to": F32}), F32, False)])
+def test_selections_outside_int32_wrap(last, dtype, accepted):
+    nodes = [("Cast", ["x"], ["wide"], {"to": I64}), ("Where", ["condition", "largest", "wide"], ["selected"], {}), last]
+    arguments = (nodes, [("largest", np.array(2**32 - 1, np.int64))], [("condition", _onnx.BOOL, ["B"]), ("x", _onnx.UINT32, ["B"])],
+                 [("y", dtype, ["B"])])
+    if accepted:
+        assert [step.op for step in plan_of(*arguments, condition=(2,), x=(2,)).steps] == ["Cast", "Where", "Cast"]
+    else:
+        with pytest.raises(_plan.Unsupported):
+            plan_of(*arguments, condition=(2,), x=(2,))
+
+
 # A uint32 value or an int64 constant outside int32 may be used where it wraps (in Add, Sub or Mul, then cast back to
 # 32 bits), but not where it is compared or becomes a float.
 @pytest.mark.parametrize(("last", "dtype", "accepted"), [

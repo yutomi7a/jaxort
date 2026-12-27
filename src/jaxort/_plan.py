@@ -176,8 +176,9 @@ _ELEMENTWISE = frozenset((*_COMPARISONS, *_LOGICAL, *_ARITHMETIC, *_BITWISE, *_U
                           "Cast"))
 _MOVES = frozenset(("Reshape", "Expand", "Transpose", "Concat"))
 # Integer operations whose results agree modulo 2^32 when their operands do, so that computing them in int32 instead of
-# int64 changes nothing once the result is cast back to 32 bits.
-_WRAPPING = frozenset(("Add", "Sub", "Mul", "Neg", "ReduceSum", "ReduceProd", "CumSum"))
+# int64 changes nothing once the result is cast back to 32 bits. Where selects (onnxruntime has no uint32 Where, so jaxort
+# selects uint32 values in int64).
+_WRAPPING = frozenset(("Add", "Sub", "Mul", "Neg", "ReduceSum", "ReduceProd", "CumSum", "Where"))
 _VIEWS = frozenset(("Reshape", "Expand", "Transpose"))  # these only change how an array is indexed
 
 # A value is stored before a step whose result has at least this many elements, and this many times those of the value.
@@ -427,10 +428,11 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
 
     for step in steps:
         for name in step.inputs:
-            # u - 2^31, which shifts uint32 into int32 for max and argmax, may use -2^31 instead
+            # u - 2^31, which shifts uint32 into int32 for max and argmax, may use -2^31 instead, and the 2^32 - 1 that
+            # uint32 // 0 selects may be -1
             if known[name][1] == I64 and name in constants and constants[name].size and (
                     constants[name].min() < -2**31 or constants[name].max() >= 2**31) and not (
-                    step.op in ("Add", "Sub", "Mul") and may_wrap(step)):
+                    step.op in ("Add", "Sub", "Mul", "Where") and may_wrap(step)):
                 raise Unsupported("an int64 constant that does not fit in int32")
         if step.dtype not in (I64, U8):
             continue
