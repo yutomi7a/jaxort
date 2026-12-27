@@ -47,6 +47,7 @@ _ERFCX_R = [-1.047766399936249e1, 1.297719955372516e1, -7.495518717768503e0, 2.9
 _SQRT_HALF = np.float32(np.sqrt(0.5))
 _SQRT_2 = np.float32(np.sqrt(2.0))
 _INV_SQRT_2PI = np.float32(1 / np.sqrt(2 * np.pi))
+_MINUS_TWO_OVER_SQRT_PI = np.float32(-2 / np.sqrt(np.pi))
 
 
 def _polynomial(coefficients: list[float], value: Array) -> Array:
@@ -63,15 +64,19 @@ def _erfcx_large(u: Array) -> Array:
     return reciprocal * where(u < 2.0, _polynomial(_ERFCX_P, reciprocal_squared), _polynomial(_ERFCX_R, reciprocal_squared))
 
 
-# e^(-x^2 / 2) without rounding x^2 first: rounding it costs ~x^2 ulps (8e-6 relative at x = 12). x = hi + lo with hi
-# holding the upper 12 bits (Veltkamp's split), so hi^2 is exact and x^2 = hi^2 + lo (2 hi + lo). From |x| = 16 on the
-# result is 0 in float32, so |x| is capped there (which also keeps 4097 |x| finite).
-def _exp_neg_half_square(x: Array) -> Array:
+# e^(-s x^2) (s = 1/2 or 1) without rounding x^2 first: rounding it costs ~x^2 ulps (8e-6 relative for s = 1/2 at
+# x = 12). x = hi + lo with hi holding the upper 12 bits (Veltkamp's split), so hi^2 is exact and x^2 = hi^2 + lo (2 hi
+# + lo). From |x| = 16 on the result is 0 in float32, so |x| is capped there (which also keeps 4097 |x| finite).
+def _exp_neg_scaled_square(x: Array, scale: float) -> Array:
     magnitude = minimum(abs(x), 16.0)
     scaled = magnitude * 4097.0
     high = scaled - (scaled - magnitude)
     low = magnitude - high
-    return exp(-0.5 * (high * high)) * exp(-0.5 * (low * (high + magnitude)))
+    return exp(-scale * (high * high)) * exp(-scale * (low * (high + magnitude)))
+
+
+def _exp_neg_half_square(x: Array) -> Array:
+    return _exp_neg_scaled_square(x, 0.5)
 
 
 def _as_float32(x: ArrayLike) -> Array:
@@ -97,6 +102,35 @@ def _ndtr(x: ArrayLike) -> Array:
         return result
     # d/dx ndtr(x) = e^(-x^2 / 2) / sqrt(2 pi)
     return _with_vjp(result, [x], lambda cotangent: [cotangent * _INV_SQRT_2PI * _exp_neg_half_square(x)])
+
+
+# erfc(x) = 1 - erf(x), as XLA computes it in float32: 1 - erf(x) for |x| < 1, and outside e^(-x^2) erfcx(|x|) (or 2
+# minus it for x < 0), which keeps its relative accuracy in the right tail, where 1 - erf(x) is 0 from x = 4 on
+# (erfc(4) = 1.5e-8). e^(-x^2) does not round x^2 first, unlike XLA's.
+def _erfc_value(value: Array) -> Array:
+    magnitude = abs(value)
+    small = 1.0 - _erf(minimum(maximum(value, -1.0), 1.0))
+    tail = _exp_neg_scaled_square(value, 1.0) * _erfcx_large(magnitude)  # erfc(|x|)
+    result = where(magnitude < 1.0, small, where(value < 0, 2.0 - tail, tail))
+    return where(isnan(value), np.float32(np.nan), result)
+
+
+def _erfc(x: ArrayLike) -> Array:
+    if not isinstance(x, Traced):
+        import math
+        return _as_constant(np.vectorize(math.erfc)(np.asarray(x, dtype=np.float64)).astype(F32))  # in float64, narrowed
+    x = _cast(x, F32)
+    result = _erfc_value(_stop_gradient(x))
+    return _with_vjp(result, [x], lambda cotangent: [cotangent * _erfc_derivative(x)])
+
+
+# d/dx erfc(x) = -2 / sqrt(pi) e^(-x^2), and its own derivative -2 x times it, as JAX differentiates it (that of the
+# split e^(-x^2) goes through |x|, and gave +0 instead of -0 at x = -0). x is clamped to |x| <= 16, where the derivative
+# is already 0, so that it is 0 at inf too (not -inf * 0 = nan).
+def _erfc_derivative(x: Traced) -> Array:
+    derivative = _MINUS_TWO_OVER_SQRT_PI * _exp_neg_scaled_square(_stop_gradient(x), 1.0)
+    output = _with_vjp(derivative, [x], lambda cotangent: [cotangent * (-2.0 * minimum(maximum(x, -16.0), 16.0)) * output])
+    return output
 
 
 # log ndtr(x), as JAX's log_ndtr: log1p(-ndtr(-x)) for x > 0 (log(ndtr(x)) rounds ndtr(x) to 1 first: it was -2.98e-7

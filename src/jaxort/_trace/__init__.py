@@ -279,7 +279,7 @@ from ._shaping import (  # noqa: F401
     zeros_like,
 )
 from ._sorting import _ascending_order, _top_k_indices, argsort, sort  # noqa: F401
-from ._special import _betaln, _erf, _factorial, _gammaln, _log_ndtr, _logsumexp, _ndtr, _sigmoid, _xlog1py, _xlogy  # noqa: F401
+from ._special import _betaln, _erf, _erfc, _factorial, _gammaln, _log_ndtr, _logsumexp, _ndtr, _sigmoid, _xlog1py, _xlogy  # noqa: F401
 from ._transforms import ShapeDtypeStruct, eval_shape, jit, vmap  # noqa: F401
 from ._types import (  # noqa: F401
     Array,

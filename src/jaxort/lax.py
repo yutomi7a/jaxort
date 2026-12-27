@@ -281,7 +281,7 @@ exp, log, log1p, expm1, sqrt, tanh = core.exp, core.log, core.log1p, core.expm1,
 sin, cos, abs, sign, floor, ceil, round = core.sin, core.cos, core.abs, core.sign, core.floor, core.ceil, core.round
 tan, sinh, cosh, asin, acos, atan, asinh, acosh, atanh = (core.tan, core.sinh, core.cosh, core.asin, core.acos, core.atan,
                                                            core.asinh, core.acosh, core.atanh)
-max, min, pow, square, erf = core.maximum, core.minimum, core.power, core.square, core._erf
+max, min, pow, square, erf, erfc = core.maximum, core.minimum, core.power, core.square, core._erf, core._erfc
 exp2, cbrt, atan2 = core.exp2, core.cbrt, core.arctan2
 logistic = core._sigmoid
 def eq(x: ArrayLike, y: ArrayLike) -> Array:

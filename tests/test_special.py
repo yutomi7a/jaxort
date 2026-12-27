@@ -183,3 +183,44 @@ def test_xlogy_broadcasts_with_constant_operand():
         return lambda value: (f.xlogy(value, np.float32(3.0)) + f.xlogy(np.float32(2.0), value + 1)).sum()
 
     assert_tree_close(jaxort.grad(loss(special))(x), jax.grad(loss(real_special))(x), tol=1e-6)
+
+
+# erfc against float64, from -6 to the end of the normal float32 range (x = 9.2) and below 1e-7. 1 - erf(x) is 0 from
+# x = 4 on (erfc(4) = 1.5e-8) and off by 3.7% at x = 3.5. jaxort's errors are at most 3.8 ulp (3.5e-7); JAX's are 5 ulp,
+# as its e^(-x^2) rounds x^2 first. Below that, float32 subnormals are left out: XLA gives 0 there, jaxort erfc(9.5) =
+# 3.77e-41.
+ERFC_POINTS = np.concatenate([np.linspace(-6, 11, 20001), np.logspace(-8, 1, 2000), -np.logspace(-8, 1, 500)]).astype(np.float32)
+
+
+def test_erfc_against_float64():
+    import math
+    expected = np.array([math.erfc(float(point)) for point in ERFC_POINTS])
+    normal = expected > 1.2e-38
+    ulp = np.spacing(expected.astype(np.float32)).astype(np.float64)
+    for got in (jaxort.jit(special.erfc)(ERFC_POINTS), special.erfc(ERFC_POINTS), jaxort.lax.erfc(ERFC_POINTS)):
+        error = (np.abs(np.asarray(got, np.float64) - expected) / ulp)[normal]
+        assert error.max() < 4, (ERFC_POINTS[normal][error.argmax()], error.max())
+    # d/dx erfc(x) = -2 / sqrt(pi) e^(-x^2)
+    expected_grad = np.array([-2 / math.sqrt(math.pi) * math.exp(-float(point) ** 2) for point in ERFC_POINTS])
+    got_grad = np.asarray(jaxort.jit(jaxort.vmap(jaxort.grad(special.erfc)))(ERFC_POINTS), np.float64)
+    normal = np.abs(expected_grad) > 1.2e-38
+    assert (np.abs(got_grad - expected_grad)[normal] / np.abs(expected_grad[normal])).max() < 3e-7
+
+
+# Edge values and up to third derivatives, against JAX: erfc(inf) = 0, erfc(-inf) = 2, derivatives 0 at +-inf (they
+# were nan, -inf * 0, at second order) and the second -0 at -0 (it was +0).
+ERFC_EDGES = np.array([0.0, -0.0, 1e-30, -1e-30, 0.5, 1.0, -1.0, 2.5, -3.5, 9.0, 80.0, 1e30, -1e30, np.inf, -np.inf, np.nan],
+                      np.float32)
+
+
+def test_erfc_matches_jax():
+    assert_tree_close(jaxort.jit(special.erfc)(ERFC_EDGES), real_special.erfc(ERFC_EDGES), tol=1e-6)
+    ours, theirs = special.erfc, real_special.erfc
+    for order in range(1, 4):
+        ours, theirs = jaxort.grad(ours), jax.grad(theirs)
+        got, expected = np.asarray(jaxort.vmap(ours)(ERFC_EDGES)), np.asarray(jax.vmap(theirs)(ERFC_EDGES))
+        np.testing.assert_allclose(got, expected, rtol=2e-7, atol=0, err_msg=f"derivative {order}")
+        # the sign of an underflowed 0 depends on the order of the products, and that of nan does not matter
+        signed = ((expected != 0) | (ERFC_EDGES == 0)) & ~np.isnan(expected)
+        np.testing.assert_array_equal(np.signbit(got[signed]), np.signbit(expected[signed]), err_msg=f"derivative {order}")
+    assert special.erfc(1) == np.float32(real_special.erfc(1)) and jaxort.jit(special.erfc)(np.int32(1)).dtype == np.float32

@@ -74,6 +74,9 @@ results = {
     "logsumexp": text(jax.jit(lambda x: jax.scipy.special.logsumexp(x, axis=1))(LOGSUMEXP_ROWS)),
     "softmax": text(jax.jit(lambda x: jax.nn.softmax(x, axis=1))(LOGSUMEXP_ROWS)),
     "logsumexp of all": text(jax.jit(jax.scipy.special.logsumexp)(EDGES[:11])),
+    # erfc keeps its relative accuracy in the right tail (erfc(9) = 4.1e-37), where 1 - erf(x) is 0.
+    "erfc": text(jax.jit(jax.scipy.special.erfc)(numpy.concatenate([EDGES, MODERATE[MODERATE < 10], [9.0, -9.0]]))),
+    "grad of erfc": text(jax.jit(jax.vmap(jax.grad(jax.scipy.special.erfc)))(numpy.concatenate([EDGES, MODERATE]))),
     # fmod of float32 is exact, as onnxruntime's: pairs over the whole range, compared with NumPy here and on CPython.
     "integer fmod is exact": text(exact_fmod(*REMAINDER_PAIRS)),
     # Empty arrays: inside a model, as an argument and as a result. jaxort's cumprod pads with empty pieces.

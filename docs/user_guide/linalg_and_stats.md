@@ -70,7 +70,7 @@ values = special.gammaln(x) + special.xlogy(x, x) + special.logsumexp(x)
 probabilities = jax.nn.softmax(x)
 ```
 
-`jax.scipy.special`: `betaln`, `erf`, `expit`, `factorial` (not `exact=True`), `gammaln`, `logsumexp`, `xlog1py`,
+`jax.scipy.special`: `betaln`, `erf`, `erfc`, `expit`, `factorial` (not `exact=True`), `gammaln`, `logsumexp`, `xlog1py`,
 `xlogy`.
 
 `jax.nn`: `log_sigmoid`, `log_softmax`, `logsumexp`, `one_hot`, `relu`, `sigmoid`, `softmax`, `softplus`.
