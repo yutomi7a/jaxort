@@ -1,6 +1,7 @@
 # ADR 0001: jaxort stays a stand-in for JAX that needs no JAX
 
-- Status: accepted
+- Status: accepted; its target and its follow-up on real programs are narrowed by
+  [ADR 0002](0002_memo_on_jax_js.md)
 - Date: 2026-12-22
 
 ## Context

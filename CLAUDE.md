@@ -7,6 +7,10 @@ Use it as `import jaxort as jax` / `import jaxort.numpy as jnp`, or call `jaxort
 libraries doing `import jax` load jaxort instead.
 Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
+Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchanged in the browser on jax-js, with a
+light package. Plain Python on onnxruntime is not a goal; the final step drops the onnxruntime-web fallback, after
+handing over to jaxodide what it can use. Priorities: silent differences from JAX, then what memo needs on jax-js,
+then browser size and speed. API coverage for its own sake is not a goal.
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.
