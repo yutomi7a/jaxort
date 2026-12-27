@@ -300,3 +300,18 @@ def test_scatters_run_on_webassembly():
     table = np.arange(12, dtype=np.float32).reshape(3, 4)
     assert backend._choose_device(make(lambda x: jaxort.grad(lambda v: v[0].sum())(x), table)[1]) == "wasm"
     assert backend._choose_device(make(lambda x: x + 1, table)[1]) == "webgpu"
+
+
+# The remainders of floats (jnp.mod, fmod, remainder, floor_divide, sinc) are exact only in float64, which WebGPU lacks.
+@pytest.mark.parametrize("function", [lambda x: jnp.mod(x, 0.3), lambda x: jnp.fmod(x, x[::-1]),
+                                      lambda x: jnp.floor_divide(x, 0.3), jnp.sinc],
+                         ids=["mod", "fmod", "floor_divide", "sinc"])
+def test_float_remainders_are_planned_on_webassembly(function):
+    from jaxort import _jax_js
+    backend = object.__new__(_jax_js.JaxJsBackend)
+    backend.device, backend.devices = "webgpu", ["wasm", "webgpu"]
+    plan = make(function, np.linspace(-2.0, 2.0, 6, dtype=np.float32))[1]
+    assert any(step.op == "Mod" and step.dtype.kind == "f" for step in plan.steps)
+    assert backend._choose_device(plan) == "wasm"
+    integers = make(lambda x: jnp.mod(x, 3), np.arange(6, dtype=np.int32))[1]
+    assert backend._choose_device(integers) == "webgpu"

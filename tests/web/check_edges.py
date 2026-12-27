@@ -32,15 +32,27 @@ def text(value):
 unary = {"nan_to_num": jnp.nan_to_num, "isnan": jnp.isnan, "isinf": jnp.isinf, "isposinf": jnp.isposinf, "exp": jnp.exp,
          "log": jnp.log, "abs": jnp.abs, "sign": jnp.sign, "round": jnp.round, "floor": jnp.floor, "sqrt": jnp.sqrt,
          "arcsin": jnp.arcsin, "arccos": jnp.arccos, "arctan": jnp.arctan, "sinh": jnp.sinh,
-         "cosh": jnp.cosh, "arcsinh": jnp.arcsinh, "arccosh": jnp.arccosh, "arctanh": jnp.arctanh}
+         "cosh": jnp.cosh, "arcsinh": jnp.arcsinh, "arccosh": jnp.arccosh, "arctanh": jnp.arctanh, "sinc": jnp.sinc}
 binary = {"divide": jnp.divide, "add": jnp.add, "multiply": jnp.multiply, "maximum": jnp.maximum, "minimum": jnp.minimum,
-          "equal": jnp.equal, "less": jnp.less, "arctan2": jnp.arctan2,
+          "equal": jnp.equal, "less": jnp.less, "arctan2": jnp.arctan2, "mod": jnp.mod, "fmod": jnp.fmod,
+          "floor_divide": jnp.floor_divide,
           "less_equal": jnp.less_equal, "greater": jnp.greater, "greater_equal": jnp.greater_equal, "where": lambda a, b: jnp.where(a > b, a, b)}
 integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "fmod": jnp.fmod, "add": jnp.add, "multiply": jnp.multiply,
            "less": jnp.less, "left_shift": jnp.left_shift, "right_shift": jnp.right_shift}
 LOGSUMEXP_ROWS = numpy.array([[1, 2, 3], [1000, 1000, 999], [-numpy.inf] * 3, [-numpy.inf, 0, 1], [numpy.inf, 0, 1],
                               [numpy.inf, -numpy.inf, 0], [numpy.nan, 0, 1], [numpy.inf, numpy.inf, 0], [-1e30] * 3,
                               [3e38, 3e38, 0]], numpy.float32)
+REMAINDER_PAIRS = tuple((numpy.random.default_rng(seed).uniform(-1, 1, 2000)
+                         * 2.0 ** numpy.random.default_rng(seed + 1).integers(-149, 128, 2000)).astype(numpy.float32)
+                        for seed in (0, 2))
+
+
+def exact_fmod(a, b):
+    """Whether each fmod agrees with NumPy's bit for bit (nan where NumPy is nan)."""
+    got, expected = numpy.asarray(jax.jit(jnp.fmod)(a, b)), numpy.fmod(a, b)
+    return (got == expected) | (numpy.isnan(got) & numpy.isnan(expected))
+
+
 MODERATE = numpy.array([1e-7, 1e-4, 0.1, 0.5, 0.9, 0.999, 1.001, 1.5, 3.0, 20.0, 88.0, 3000.0, 1e20], numpy.float32)
 MODERATE = numpy.concatenate([MODERATE, -MODERATE])
 # Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
@@ -59,6 +71,8 @@ results = {
     "logsumexp": text(jax.jit(lambda x: jax.scipy.special.logsumexp(x, axis=1))(LOGSUMEXP_ROWS)),
     "softmax": text(jax.jit(lambda x: jax.nn.softmax(x, axis=1))(LOGSUMEXP_ROWS)),
     "logsumexp of all": text(jax.jit(jax.scipy.special.logsumexp)(EDGES[:11])),
+    # fmod of float32 is exact, as onnxruntime's: pairs over the whole range, compared with NumPy here and on CPython.
+    "integer fmod is exact": text(exact_fmod(*REMAINDER_PAIRS)),
     "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
     "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
     "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),

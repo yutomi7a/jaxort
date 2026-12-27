@@ -341,8 +341,6 @@ class _Planner:
             elif op_type == "Where":
                 dtype = self.known[inputs[1]][1]
             kept = {name: value for name, value in attributes.items() if name != "to"}
-            if op_type == "Mod" and self.known[inputs[0]][1].kind == "f":
-                raise Unsupported("Mod of floats")
             self.add(op_type, inputs, output, np.broadcast_shapes(*map(self.shape, inputs)), dtype, **kept)
         else:
             raise Unsupported(f"the operator {op_type}")

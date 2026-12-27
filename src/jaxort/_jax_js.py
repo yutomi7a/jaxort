@@ -14,7 +14,8 @@ What differs from onnxruntime:
 - jax-js divides by multiplying by the reciprocal, so a quotient may be off by one ulp.
 - jax-js's sin and cos do not reduce large arguments exactly: from |x| = 1e10 on they are wrong (sin(1e20) = -3.3e27).
 - jax-js drops additions of 0 and products with 1, so -0 may become 0 and the reverse.
-- Gradients of gathers (ScatterElements) run on WebAssembly, also with `device="webgpu"` (see `_choose_device`).
+- Gradients of gathers (ScatterElements) and remainders of floats (Mod) run on WebAssembly, also with
+  `device="webgpu"` (see `_choose_device`).
 - WGSL lets a GPU assume that there is no nan: jax-js's `isnan` was False for every nan on Firefox with an AMD GPU, and
   memo's 0 / 0 became 3.4e38 instead of 0. nan and inf are therefore recognized by their bits here.
 """
@@ -99,6 +100,28 @@ _JS_HELPERS = """
   // The remainder with the sign of the dividend (ONNX Mod with fmod = 1), and with the sign of the divisor (fmod = 0).
   // jax-js's own adds the divisor first, which overflows for large ones.
   const truncatedRemainder = (a, b) => a.ref.sub(divide(a, b.ref).mul(b));
+  // C's fmod of float32, exactly, as onnxruntime computes it; jaxort makes jnp.mod and remainder from it. a - trunc(a / b) b
+  // in float32 was off by 3.6e-6 for fmod(100.7, 0.3), and gave -1024 for fmod(1e10, 3). In float64 instead, |a| is reduced
+  // modulo |b| 2^(28 k) for k = 10, ..., 0: each quotient has at most 29 bits, so that its product with |b| (24 bits) and
+  // the difference are exact, and a quotient one too large or too small is corrected. 2^280 covers |a| / |b| up to
+  // 3.4e38 / 1.4e-45. Under jit, jax-js keeps a number in the code as float32, where 2^280 is inf: multiply by 2^28 instead.
+  const floatRemainder = (a, b) => {
+    let scaled = np.abs(b.ref).astype('float64');
+    for (let step = 0; step < 10; step++) scaled = scaled.mul(2 ** 28);
+    let rest = np.abs(a.ref).astype('float64');
+    for (let step = 10; step >= 0; step--) {  // scaled = |b| 2^(28 step)
+      const reduced = rest.ref.sub(np.floor(rest.div(scaled.ref)).mul(scaled.ref));
+      const raised = np.where(np.less(reduced.ref, 0), reduced.ref.add(scaled.ref), reduced);
+      rest = np.where(np.greaterEqual(raised.ref, scaled.ref), raised.ref.sub(scaled.ref), raised);
+      scaled = scaled.mul(2 ** -28);
+    }
+    scaled.dispose();
+    const result = rest.astype('float32');  // < |b| and a multiple of its last bit: exact in float32
+    const invalid = np.logicalOr(np.logicalOr(isNan(a.ref), isNan(b.ref)),
+      np.logicalOr(np.logicalOr(isInf(a.ref, 1), isInf(a.ref, -1)), np.equal(b.ref, 0)));  // nan, as C's fmod
+    const infiniteDivisor = np.logicalOr(isInf(b.ref, 1), isInf(b, -1));  // fmod(a, inf) = a
+    return np.where(invalid, NaN, np.where(infiniteDivisor, a.ref, np.where(np.less(a, 0), result.ref.neg(), result)));
+  };
   const remainder = (a, b) => {
     const rest = truncatedRemainder(a, b.ref);
     if (rest.dtype === 'uint32') { b.dispose(); return rest; }
@@ -220,7 +243,11 @@ _JS_HELPERS = """
     Cast: ([x], _, shape, dtype) => x.dtype === dtype ? x : dtype === 'bool' ? np.notEqual(x, 0) : x.astype(dtype),
     Add: binary((a, b) => a.add(b)), Sub: binary((a, b) => a.sub(b)), Mul: binary((a, b) => a.mul(b)),
     Div: binary((a, b) => isFloat(a) ? quotient(a, b) : divide(a, b)),
-    Mod: ([a, b], { fmod = 0 }) => fmod ? truncatedRemainder(a, b) : remainder(a, b), Pow: binary((a, b) => np.power(a, b)),
+    // Float Mod always has fmod = 1. jaxort's only float64 Mod (in sinc) divides integers by 2, where a - trunc(a / b) b
+    // is exact.
+    Mod: ([a, b], { fmod = 0 }) => a.dtype === 'float32' ? floatRemainder(a, b)
+      : isFloat(a) ? a.ref.sub(np.trunc(np.divide(a, b.ref)).mul(b)) : fmod ? truncatedRemainder(a, b) : remainder(a, b),
+    Pow: binary((a, b) => np.power(a, b)),
     Max: binary(extremum((a, b) => np.maximum(a, b))), Min: binary(extremum((a, b) => np.minimum(a, b))),
     Equal: comparison((a, b) => np.equal(a, b)), Less: comparison((a, b) => np.less(a, b)),
     LessOrEqual: comparison((a, b) => np.lessEqual(a, b)), Greater: comparison((a, b) => np.greater(a, b)),
@@ -397,7 +424,8 @@ class JaxJsBackend:
     def _choose_device(self, plan: _plan.Plan) -> str:
         # jax-js adds float32 into a scatter with a WGSL function that takes a pointer to storage, which needs the
         # unrestricted_pointer_parameters extension: Firefox rejected the shader. WebAssembly is always loaded.
-        if any(step.op == "ScatterElements" for step in plan.steps):
+        # The remainder of floats is exact only in float64, which WebGPU does not have.
+        if any(step.op == "ScatterElements" or step.op == "Mod" and step.dtype.kind == "f" for step in plan.steps):
             return "wasm"
         if self.device != "auto":
             return self.device
