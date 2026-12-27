@@ -39,6 +39,8 @@ class Model:
     constants: dict[str, np.ndarray]
     inputs: list[tuple[str, np.dtype]]
     outputs: list[tuple[str, np.dtype]]
+    # the declared dims of the inputs and outputs: sizes, or "B" for the batch axis
+    dims: dict[str, list[int | str]] = dataclasses.field(default_factory=dict)
 
 
 def _varint(data: bytes, position: int) -> tuple[int, int]:
@@ -97,8 +99,8 @@ def _read_attribute(data: bytes) -> tuple[str, Any]:
             value = content
         elif field == 4:
             value = content.decode()
-        elif field == 6:
-            raise Unsupported("a subgraph (Loop)")
+        elif field == 6:  # the body of a Loop
+            value = _read_graph(content)
         elif field == 7:
             floats.append(float(np.frombuffer(content, "<f4")[0]))
         elif field == 8:
@@ -112,10 +114,26 @@ def _read_value_info(data: bytes) -> tuple[str, np.dtype]:
     return fields[1].decode(), _onnx.ONNX_TO_DTYPE[tensor_type[1]]
 
 
+def _read_dims(data: bytes) -> list[int | str]:
+    """The dims of a ValueInfoProto: a size (dim_value), or a symbolic name (dim_param) such as "B"."""
+    tensor_type = dict(_fields(dict(_fields(dict(_fields(data))[2]))[1]))
+    shape = tensor_type.get(2, b"")
+    dims: list[int | str] = []
+    for field, dimension in _fields(shape):
+        if field == 1:
+            kind, value = next(_fields(dimension), (1, 0))
+            dims.append(bytes(value).decode() if kind == 2 else int(value))
+    return dims
+
+
 def read_model(data: bytes) -> Model:
     """Read a model written by `_onnx.model` (not any ONNX model: only the fields that it writes)."""
+    return _read_graph(next(value for field, value in _fields(data) if field == 7))
+
+
+def _read_graph(graph: bytes) -> Model:
+    """A GraphProto: the model's, or the body of a Loop (which reads the values of the graphs around it by name)."""
     model = Model([], {}, [], [])
-    graph = next(value for field, value in _fields(data) if field == 7)
     for field, value in _fields(graph):
         if field == 1:
             inputs, outputs, op_type, attributes = [], [], "", {}
@@ -133,10 +151,9 @@ def read_model(data: bytes) -> Model:
         elif field == 5:
             name, array = _read_tensor(value)
             model.constants[name] = array
-        elif field == 11:
-            model.inputs.append(_read_value_info(value))
-        elif field == 12:
-            model.outputs.append(_read_value_info(value))
+        elif field in (11, 12):
+            (model.inputs if field == 11 else model.outputs).append(_read_value_info(value))
+            model.dims[_read_value_info(value)[0]] = _read_dims(value)
     return model
 
 
@@ -204,6 +221,11 @@ _FOLD: dict[str, Callable[..., Any]] = {
 }
 
 
+# Loops are unrolled into at most this many nodes of their bodies: jax-js compiles a plan as one function, which takes
+# longer the more steps it has. In Node.js on WebAssembly, a scan of 1,000 steps with a body of 25 nodes took 1.2 s to
+# plan and compile, and 27 ms a run (3,000 steps: 3.6 s and 170 ms).
+UNROLL_LIMIT = 20_000
+
 # What a reduction over no elements gives (as in ONNX), and a product with an inner size of 0.
 _EMPTY_RESULTS = {"ReduceSum": 0.0, "ReduceProd": 1.0, "ReduceMax": -np.inf, "ReduceMin": np.inf, "ReduceLogSumExp": -np.inf,
                   "MatMul": 0.0}
@@ -223,6 +245,9 @@ class _Planner:
                 raise Unsupported(f"an input of dtype {dtype}")
             self.known[name] = (tuple(input_shapes[name]), dtype)
         self.steps: list[Step] = []
+        self.batch = next(iter(input_shapes.values()), (1,))[0] if input_shapes else 1  # the size of B
+        self.renames: dict[str, str] = {}  # inside an unrolled Loop: the names of the values of the bodies around it
+        self.unrolled = 0  # nodes of Loop bodies planned so far
 
     def shape(self, name: str) -> tuple[int, ...]:
         return self.known[name][0]
@@ -294,6 +319,9 @@ class _Planner:
     def node(self, op_type: str, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
         if op_type == "TopK":
             self.top_k(inputs, outputs, attributes)
+            return
+        if op_type == "Loop":
+            self.loop(inputs, outputs, attributes["body"])
             return
         if len(outputs) != 1:  # every other operator that the plan knows has one output
             raise Unsupported(f"the operator {op_type}")
@@ -373,6 +401,60 @@ class _Planner:
             self.add(op_type, inputs, output, np.broadcast_shapes(*map(self.shape, inputs)), dtype, **kept)
         else:
             raise Unsupported(f"the operator {op_type}")
+
+    def loop(self, inputs: list[str], outputs: list[str], body: Model) -> None:
+        """A Loop with a known number of iterations, unrolled: the body once per iteration, with the iteration as a
+        constant (so that what depends on it alone, such as the rows of a factorization, is computed here). jaxort writes
+        a counted loop (fori_loop, scan, map, the factorizations) with a trip count and a body that passes the condition
+        on; a while loop has no trip count."""
+        trip_count, condition, *initial = inputs
+        if not trip_count or condition and not (condition in self.constants and bool(self.constants[condition])):
+            raise Unsupported("a Loop that runs while a condition holds")
+        count = int(self.constant(trip_count, "Loop").item())
+        iteration_input, condition_input, *carry_inputs = [name for name, _ in body.inputs]
+        condition_output, *body_outputs = [name for name, _ in body.outputs]
+        producers = {output: node for node in body.nodes for output in node[2]}
+        if producers.get(condition_output, ("", [], [], {}))[:2] != ("Identity", [condition_input]):
+            raise Unsupported("a Loop that runs while a condition holds")
+        for name, array in body.constants.items():
+            self.constants[name] = array
+            self.known[name] = (array.shape, array.dtype)
+        carries, stacked = list(initial), [[] for _ in body_outputs[len(initial):]]
+        enclosing = self.renames
+        for iteration in range(count):
+            self.unrolled += len(body.nodes)
+            if self.unrolled > UNROLL_LIMIT:
+                raise Unsupported("a Loop too long to unroll")
+            prefix = f"{outputs[0]}@{iteration}/"  # the Loop's first output is a name of its own
+            self.constants[prefix + "iteration"] = np.array(iteration, I64)
+            self.constants[prefix + "condition"] = np.array(True)
+            for name in ("iteration", "condition"):
+                self.known[prefix + name] = ((), self.constants[prefix + name].dtype)
+            names = {**enclosing, iteration_input: prefix + "iteration", condition_input: prefix + "condition",
+                     **dict(zip(carry_inputs, carries))}
+            self.renames = names
+            for op_type, node_inputs, node_outputs, node_attributes in body.nodes:
+                renamed = [names.get(name, name) for name in node_inputs]
+                names.update((name, prefix + name) for name in node_outputs)
+                self.node(op_type, renamed, [prefix + name for name in node_outputs], node_attributes)
+            results = [names.get(name, name) for name in body_outputs]
+            carries = results[:len(carries)]
+            for column, value in zip(stacked, results[len(carries):]):
+                column.append(value)
+        self.renames = enclosing
+        for output, carry in zip(outputs, carries):  # the final carries
+            self.add("Reshape", [carry], output, self.shape(carry), self.known[carry][1])
+        for output, name, column in zip(outputs[len(carries):], body_outputs[len(carries):], stacked):
+            # the per-iteration outputs, stacked along axis 0
+            dtype = dict(body.outputs)[name]
+            if not column:  # no iterations: empty, of the declared shape
+                sizes = [self.batch if size == "B" else int(size) for size in body.dims[name]]
+                self.add("Concat", [], output, (0, *sizes), dtype, axis=0)
+                continue
+            shape = self.known[column[0]][0]
+            for iteration, value in enumerate(column):
+                self.add("Reshape", [value], f"{output}@{iteration}", (1, *shape), dtype)
+            self.add("Concat", [f"{output}@{iteration}" for iteration in range(count)], output, (count, *shape), dtype, axis=0)
 
     def top_k(self, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
         """TopK as a step that gives the indices (the lower index first among equal values, as in ONNX), and the values

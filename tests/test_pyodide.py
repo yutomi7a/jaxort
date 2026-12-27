@@ -274,7 +274,7 @@ def test_web_downloads_only_the_checked_files(wheel, tmp_path):
 
 
 # Without an init function, Pyodide computes on jax-js, which is loaded at the first computation through run_sync, and
-# loads onnxruntime-web only for a model jax-js cannot run (a loop). Each file is downloaded once.
+# loads onnxruntime-web only for a model jax-js cannot run (a while loop). Each file is downloaded once.
 DEFAULT_SCRIPT = """
 import json
 import __main__
@@ -285,7 +285,8 @@ backend = jaxort.get_backend()
 backend.url = backend.ort_url = __main__.ORT_URL  # the files served by the runner, not jsDelivr
 ready_before = backend.ready
 value = jaxort.jit(lambda value: value * 2.0 + 1.0)(np.array([0.0, 3.5], np.float32)).tolist()
-loop = float(jaxort.jit(lambda value: jaxort.lax.fori_loop(0, 3, lambda index, carry: carry * 2.0, value))(np.float32(1.5)))
+loop = float(jaxort.jit(lambda value: jaxort.lax.while_loop(lambda carry: carry < 10.0, lambda carry: carry * 2.0, value))(
+    np.float32(1.5)))
 again = jaxort.jit(lambda value: value - 1.0)(np.float32(2.0)).tolist()
 print(json.dumps({"name": backend.name, "ready_before": ready_before, "ready": backend.ready, "value": value,
                   "loop": loop, "again": again, "runs": dict(backend.runs)}))

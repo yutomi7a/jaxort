@@ -72,8 +72,11 @@ milliseconds however small the model is. Gradients of gathers (`x[i]`, `take_alo
 any `device`: jax-js's WebGPU shader for them failed to compile in Firefox. So do remainders of floats (`%`, `jnp.mod`,
 `fmod`, `floor_divide`, `sinc`), which are exact only in float64, which WebGPU lacks.
 
-Models that jax-js cannot run, such as `lax` loops, factorizations and the `jax.random` samplers that loop
-(`gamma`, `beta`, `dirichlet`, `poisson`), run on onnxruntime-web, which is downloaded when the first of them comes up.
+Loops with a known number of iterations (`fori_loop`, `scan`, `map`, the factorizations of `jnp.linalg`, and their
+gradients) are unrolled: the first call of such a model compiles every iteration, which took 1.2 s for a `scan` of
+1,000 steps. Models that jax-js cannot run, such as `while_loop`, loops of more than 20,000 nodes in all and the
+`jax.random` samplers that loop (`gamma`, `beta`, `dirichlet`, `poisson`), run on onnxruntime-web, which is downloaded
+when the first of them comes up.
 `jaxort.get_backend().runs` counts the runs on each, and `.fallbacks` the reasons.
 
 Results are less exact than on onnxruntime, so use `init_web` where the last ulp or the sign of 0 matters:

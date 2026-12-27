@@ -222,12 +222,28 @@ def test_top_k_values_are_gathered():
         plan_of(unsorted, *arguments[1:], x=(1, 5))
 
 
-def test_loops_are_refused():
-    def loop(x):
-        return jaxort.lax.fori_loop(0, 3, lambda _, value: value * 2, x)
+# A Loop with a known number of iterations is unrolled: the body once per iteration, with the iteration as a constant.
+# Per-iteration outputs are stacked along the first axis (B, the batch, comes second in a Loop), nested loops are
+# unrolled within, and the gradient's Loop too.
+@pytest.mark.parametrize(("function", "shape"), [
+    (lambda x: jaxort.lax.fori_loop(0, 3, lambda i, value: value * 2 + i, x), (1, 4)),
+    (lambda x: jaxort.lax.scan(lambda carry, value: (carry + value, carry * value), 0.0, x)[1], (1, 4)),
+    (lambda x: jaxort.lax.fori_loop(0, 2, lambda i, value: jaxort.lax.fori_loop(0, 3, lambda j, inner: inner + i * j, value), x), (1, 4)),
+    (lambda x: jaxort.grad(lambda v: jaxort.lax.scan(lambda carry, value: (carry * value, carry), 1.0, v)[0])(x), (1, 4)),
+    (lambda x: jnp.linalg.cholesky(jnp.eye(4) * 2 + x[:, None] * x[None, :] * 0.1), (1, 4, 4))],
+    ids=["fori_loop", "scan", "nested", "grad", "cholesky"])
+def test_counted_loops_are_unrolled(function, shape):
+    plan = make(function, np.linspace(0.5, 2.0, 4, dtype=np.float32))[1]
+    assert "Loop" not in [step.op for step in plan.steps]
+    (output,) = plan.outputs
+    assert plan.steps[-1].output == output[0] and plan.steps[-1].shape == shape
 
-    with pytest.raises(_plan.Unsupported, match="Loop"):
-        make(loop, np.float32(1.0))
+
+def test_loops_that_cannot_be_unrolled_are_refused():
+    with pytest.raises(_plan.Unsupported, match="runs while a condition holds"):
+        make(lambda x: jaxort.lax.while_loop(lambda value: value < 10, lambda value: value * 2, x), np.float32(1.0))
+    with pytest.raises(_plan.Unsupported, match="too long to unroll"):
+        make(lambda x: jaxort.lax.fori_loop(0, _plan.UNROLL_LIMIT, lambda _, value: value * 2, x), np.float32(1.0))
 
 
 # threefry (jax.random with a key that is an argument) shifts uint32 values, and `~x` inverts the bits: both run on jax-js.

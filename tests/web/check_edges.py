@@ -139,6 +139,16 @@ results = {
     "at set on two axes": text(jax.jit(lambda x, i: jnp.stack([x.reshape(2, 7).at[i[k] % 3, i[6 - k] % 9 - 1].set(5.0)
                                                               for k in range(7)]))(EDGES, INTS)),
     "grad on two axes": text(jax.jit(jax.grad(lambda x, i, j: (x.reshape(2, 7)[i, j] * 3.0)))(EDGES, INTS[3], INTS[4])),
+    # Loops with a known number of iterations are unrolled on jax-js.
+    "fori_loop": text(jax.jit(lambda x: jax.lax.fori_loop(0, 5, lambda i, value: value * 0.5 + i, x))(EDGES)),
+    "scan": text(jax.jit(lambda x: jnp.concatenate([part.ravel() for part in jax.lax.scan(
+        lambda carry, value: (carry + value, carry * value), jnp.zeros(2), x.reshape(7, 2))]))(EDGES)),
+    "nested loops": text(jax.jit(lambda x: jax.lax.fori_loop(0, 3, lambda i, value: jax.lax.fori_loop(
+        0, 2, lambda j, inner: inner * 0.5 + i - j, value), x))(EDGES)),
+    "scan of no steps": text(jax.jit(lambda x: jax.lax.scan(lambda carry, value: (carry + value, value), x[:2], x[:0].reshape(0, 2))[0])(EDGES)),
+    "grad through scan": text(jax.jit(jax.grad(lambda x: jax.lax.scan(lambda carry, value: (jnp.sin(carry) * value, carry), 1.0,
+                                                                      x)[0]))(MODERATE[:6])),
+    "map": text(jax.jit(lambda x: jax.lax.map(lambda row: row.sum() * row, x.reshape(2, 7)))(EDGES)),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
