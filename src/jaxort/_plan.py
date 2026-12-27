@@ -291,6 +291,8 @@ class _Planner:
         return None
 
     def node(self, op_type: str, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
+        if len(outputs) != 1:  # TopK: every operator that the plan knows has one output
+            raise Unsupported(f"the operator {op_type}")
         (output,) = outputs
         shape, dtype = self.known[inputs[0]]
         rank = len(shape)

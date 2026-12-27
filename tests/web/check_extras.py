@@ -44,6 +44,10 @@ results = {
     "normal": jax.jit(lambda key_in: random.normal(key_in, (8,)))(key),
     "categorical": jax.jit(lambda key_in: random.categorical(key_in, jnp.log(jnp.array([0.2, 0.3, 0.5])), shape=(8,)))(key),
     "randint": jax.jit(lambda key_in: random.randint(key_in, (8,), 0, 100))(key),
+    # TopK (two outputs) ranks the draws; jax-js cannot run it, so these run on onnxruntime-web.
+    "permutation": jax.jit(lambda key_in: random.permutation(key_in, 8))(key),
+    "choice without replacement": jax.jit(lambda key_in, p: random.choice(key_in, 6, (3,), replace=False, p=p))(
+        key, jnp.array([0.1, 0.2, 0.3, 0.1, 0.2, 0.1])),
     "scan_ys": lax.scan(lambda carry, value: (carry * 0.5 + value, carry), 0.0, jnp.arange(5.0))[1],
     "while": lax.while_loop(lambda state: state < 50.0, lambda state: state * 1.7, 1.0),
     "grad": jax.grad(lambda value: jnp.sum(jnp.sin(value) * value[::-1] ** 2))(jnp.array([0.1, 0.5, 2.0])),

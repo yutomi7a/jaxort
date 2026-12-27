@@ -173,6 +173,16 @@ def test_only_sums_with_a_constant_factor_and_a_small_table_are_factored():
         assert _plan.factor_sums(plan).steps == plan.steps
 
 
+# TopK has two outputs. The plan refused it with a ValueError, which the browser backend does not catch, so
+# jax.random.permutation, shuffle and choice(replace=False) raised on jax-js instead of running on onnxruntime-web.
+@pytest.mark.parametrize("function", [lambda key: jaxort.random.permutation(key, 5),
+                                      lambda key: jaxort.random.choice(key, 5, (2,), replace=False, p=jnp.full(5, 0.2))],
+                         ids=["permutation", "choice"])
+def test_operators_with_several_outputs_are_refused(function):
+    with pytest.raises(_plan.Unsupported, match="the operator TopK"):
+        make(function, np.asarray(jaxort.random.PRNGKey(0)))
+
+
 def test_loops_are_refused():
     def loop(x):
         return jaxort.lax.fori_loop(0, 3, lambda _, value: value * 2, x)
