@@ -394,6 +394,62 @@ class _Planner:
         self.add(op, inputs, output, shape, dtype, axes=axes)
 
 
+_TYPE_BOUNDS = {BOOL: (0, 1), U8: (0, 255), I32: (-2**31, 2**31 - 1), U32: (0, 2**32 - 1), I64: (-2**63, 2**63 - 1)}
+
+
+def _integer_bounds(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...], np.dtype]],
+                    constants: Mapping[str, np.ndarray]) -> dict[str, tuple[int, int]]:
+    """Lower and upper bounds of the integer values that the steps compute, from those of their inputs.
+
+    jaxort brings indices into range with Max and Min before it multiplies them by strides, so that a flat index is
+    known to be smaller than the array, although it is computed in int64. A step without a rule gets the bounds of its
+    type. Python's integers do not overflow, so the bounds are exact for the rules below."""
+    bounds: dict[str, tuple[int, int]] = {}
+
+    def of(name: str) -> tuple[int, int]:
+        if name in bounds:
+            return bounds[name]
+        if name in constants and constants[name].dtype.kind in "biu":
+            values = constants[name]
+            return (int(values.min()), int(values.max())) if values.size else (0, 0)
+        return _TYPE_BOUNDS.get(known[name][1], _TYPE_BOUNDS[I64])
+
+    for step in steps:
+        if step.dtype.kind not in "biu":
+            continue
+        inputs = [of(name) if known[name][1].kind in "biu" else _TYPE_BOUNDS[I64] for name in step.inputs]
+        low, high = _TYPE_BOUNDS.get(step.dtype, _TYPE_BOUNDS[I64])
+        if step.op in ("Reshape", "Expand", "Transpose", "Cast", "Gather", "GatherElements", "GatherND", "ReduceMax",
+                       "ReduceMin") and inputs:
+            low, high = inputs[0]
+        elif step.op == "Concat":
+            low, high = min(bound[0] for bound in inputs), max(bound[1] for bound in inputs)
+        elif step.op == "Where":
+            low, high = min(inputs[1][0], inputs[2][0]), max(inputs[1][1], inputs[2][1])
+        elif step.op in ("Max", "Min"):
+            pick = max if step.op == "Max" else min
+            low, high = pick(bound[0] for bound in inputs), pick(bound[1] for bound in inputs)
+        elif step.op == "Add":
+            low, high = inputs[0][0] + inputs[1][0], inputs[0][1] + inputs[1][1]
+        elif step.op == "Sub":
+            low, high = inputs[0][0] - inputs[1][1], inputs[0][1] - inputs[1][0]
+        elif step.op == "Mul":
+            corners = [a * b for a in inputs[0] for b in inputs[1]]
+            low, high = min(corners), max(corners)
+        elif step.op == "Neg":
+            low, high = -inputs[0][1], -inputs[0][0]
+        elif step.op in ("ReduceSum", "CumSum"):  # a sum of at most `count` values
+            count = math.prod(known[step.inputs[0]][0]) // max(math.prod(step.shape), 1) if step.op == "ReduceSum" else (
+                known[step.inputs[0]][0][step.attributes["axis"]])
+            low, high = min(inputs[0][0], inputs[0][0] * count), max(inputs[0][1], inputs[0][1] * count)
+        elif step.op in ("ArgMax", "ArgMin", "TopK"):  # positions along the axis
+            low, high = 0, max(known[step.inputs[0]][0]) - 1
+        type_low, type_high = _TYPE_BOUNDS.get(step.dtype, _TYPE_BOUNDS[I64])
+        # a result outside its type wraps (a cast to int32, say): then only the bounds of the type are known
+        bounds[step.output] = (low, high) if type_low <= low and high <= type_high else (type_low, type_high)
+    return bounds
+
+
 def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...], np.dtype]],
                 constants: Mapping[str, np.ndarray]) -> None:
     """Raise unless every int64 and uint8 value may be computed in int32.
@@ -404,7 +460,9 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
     Values that come from uint32 may not fit either (2^31 becomes -2^31 in int32), with the same exceptions: jaxort
     widens uint32 to int64 to sum it (onnxruntime has no uint32 ReduceSum or CumSum) or to shift it into int32 for
     max and argmax, and both end in a cast back to uint32 or int32.
+    A result whose bounds (see `_integer_bounds`) fit in int32 needs neither.
     """
+    bounds = _integer_bounds(steps, known, constants)
     by_output = {step.output: step for step in steps}
     consumers: dict[str, list[tuple[Step, int]]] = {}
     for step in steps:
@@ -440,7 +498,9 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
         if step.op == "Cast" and source not in ((BOOL,) if step.dtype == U8 else (BOOL, I32, I64, U8)) and not (
                 source == U32 and step.dtype == I64 and may_wrap(step)):
             raise Unsupported(f"a cast from {source} to {step.dtype}")
-        if step.op in ("Add", "Sub", "Mul", "Neg", "Abs", "ReduceSum", "ReduceProd", "CumSum", "Pow", "Div") and not may_wrap(by_output[step.output]):
+        fits = -2**31 <= bounds[step.output][0] and bounds[step.output][1] < 2**31
+        if step.op in ("Add", "Sub", "Mul", "Neg", "Abs", "ReduceSum", "ReduceProd", "CumSum", "Pow", "Div") and not fits and not (
+                may_wrap(by_output[step.output])):
             raise Unsupported(f"{step.op} in {step.dtype} whose result may not fit in int32")
 
 

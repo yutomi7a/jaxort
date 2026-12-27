@@ -93,6 +93,33 @@ def test_int64_that_may_not_fit_is_refused(last, dtype, accepted):
             plan_of(*arguments, x=(2,))
 
 
+# A flat index i * 7 + j in int64 that is compared (a one-hot match): it fits in int32 when i and j were brought into
+# [0, 6] by Max and Min first (see _plan._integer_bounds), and may not otherwise.
+@pytest.mark.parametrize("clamped", [True, False])
+def test_int64_values_with_known_bounds_are_planned(clamped):
+    names = {"i": "i_low", "j": "j_low"} if clamped else {"i": "wide_i", "j": "wide_j"}
+    nodes = [("Cast", ["i"], ["wide_i"], {"to": I64}), ("Cast", ["j"], ["wide_j"], {"to": I64}),
+             ("Max", ["wide_i", "zero"], ["i_high"], {}), ("Min", ["i_high", "six"], ["i_low"], {}),
+             ("Max", ["wide_j", "zero"], ["j_high"], {}), ("Min", ["j_high", "six"], ["j_low"], {}),
+             ("Mul", [names["i"], "seven"], ["row"], {}), ("Add", ["row", names["j"]], ["flat"], {}),
+             ("Equal", ["flat", "slots"], ["y"], {})]
+    constants = [("zero", np.array(0, np.int64)), ("six", np.array(6, np.int64)), ("seven", np.array(7, np.int64)),
+                 ("slots", np.arange(49, dtype=np.int64))]
+    arguments = (nodes, constants, [("i", I32, ["B"]), ("j", I32, ["B"])], [("y", _onnx.BOOL, ["B", 49])])
+    if clamped:
+        assert "Mul" in [step.op for step in plan_of(*arguments, i=(1,), j=(1,)).steps]
+    else:
+        with pytest.raises(_plan.Unsupported, match="Mul in int64"):
+            plan_of(*arguments, i=(1,), j=(1,))
+
+
+# x.at[i, j].set matches the clamped flat index with each slot, and the gradient of x[i, j] does the same.
+@pytest.mark.parametrize("function", [lambda x, i, j: x.at[i, j].set(0.0), jaxort.grad(lambda x, i, j: x[i, j] ** 2)],
+                         ids=["at_set", "grad"])
+def test_indices_on_several_axes_are_planned(function):
+    make(function, np.arange(12, dtype=np.float32).reshape(3, 4), np.int32(1), np.int32(-9))
+
+
 def broadcast_table(size):
     """A table of `size` elements that is normalized, seen through views, and multiplied into a size x size grid."""
     def function(x):

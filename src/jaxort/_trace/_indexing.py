@@ -388,7 +388,10 @@ def _traced_slots(keys: Sequence[Any], shape_of_x: Sequence[int], dropped: int) 
         index = where(less(index, 0), add(index, dim_size), index)  # i < 0 -> i + d
         in_range = logical_and(greater_equal(index, 0), less(index, dim_size))
         valid = in_range if valid is None else logical_and(valid, in_range)
-        flat_index = index if flat_index is None else add(multiply(flat_index, dim_size), index)  # row-major over the indexed axes
+        # The position of an index out of range is replaced by `dropped` below. Clamped, the flat index is known to be
+        # smaller than the array, which lets jax-js compute it in int32 (see _plan._integer_bounds).
+        position = clip(index, 0, dim_size - 1)
+        flat_index = position if flat_index is None else add(multiply(flat_index, dim_size), position)  # row-major over the indexed axes
     # the loop ran at least once: some key entry is traced
     return where(cast("ArrayLike", valid), cast("ArrayLike", flat_index), dropped)
 

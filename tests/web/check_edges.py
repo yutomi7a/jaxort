@@ -135,6 +135,10 @@ results = {
     "integer uint32 floor_divide": text(jax.jit(jnp.floor_divide)(UINT_LEFT, UINT_RIGHT)),
     "integer uint32 remainder": text(jax.jit(jnp.remainder)(UINT_LEFT, UINT_RIGHT)),
     "integer uint32 lax div": text(jax.jit(jax.lax.div)(UINT_LEFT, numpy.where(UINT_RIGHT == 0, numpy.uint32(1), UINT_RIGHT))),
+    # Traced indices on two axes, negative and out of range among them: the flat index is computed from clamped ones.
+    "at set on two axes": text(jax.jit(lambda x, i: jnp.stack([x.reshape(2, 7).at[i[k] % 3, i[6 - k] % 9 - 1].set(5.0)
+                                                              for k in range(7)]))(EDGES, INTS)),
+    "grad on two axes": text(jax.jit(jax.grad(lambda x, i, j: (x.reshape(2, 7)[i, j] * 3.0)))(EDGES, INTS[3], INTS[4])),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
