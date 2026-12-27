@@ -23,7 +23,12 @@ halved = jax.lax.while_loop(lambda v: v > 1.0, lambda v: v / 2.0, 40.0)         
 squares = jax.lax.map(lambda v: v * v, jnp.arange(4.0))
 ```
 
-- The carry must keep its structure, shapes and dtypes, as in JAX.
+- The carry must keep its structure, shapes and dtypes, as in JAX: a body that changes a dtype raises TypeError. As
+  in JAX, an initial carry that is a Python int or float is weakly typed and takes the dtype the body gives it
+  (`fori_loop(0, 3, lambda i, c: c + x, 0)` with a float32 `x` is float32). jaxort has no weak arrays, so two cases
+  differ: `jnp.asarray(0)` as initial carry, which is weak in JAX, raises instead; and inside the body the carry is
+  int32, so `c + u` with a uint32 `u` stays int32 (uint32 in JAX). A Python scalar passed to a `jit` function is
+  int32 or float32 there, not weak.
 - `scan` supports `length` and `reverse`; `unroll` is ignored.
 - `map` does not take `batch_size`.
 - Under `vmap`, a `while_loop` runs until every batch element is finished; finished elements keep their value.

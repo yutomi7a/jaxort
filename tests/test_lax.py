@@ -86,6 +86,58 @@ def test_carry_shape_change_is_an_error():
         jaxort.jit(lambda factor: jaxort_lax.fori_loop(0, 3, lambda index, vec: jnp.stack([vec, vec]), factor))(np.float32(1.0))
 
 
+# A Python int or float as initial carry is weakly typed: JAX promotes it to the dtype that the body gives it, and
+# traces the body again. jaxort kept it int32 and cast every new carry back, so fori_loop(0, 3, c + 1.5, 0) was 3
+# instead of 4.5, silently. Python bools are not weak, and the second pass must give every carry its dtype.
+WEAK_CARRIES = {
+    "fori_loop_int_to_float": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c + v, 0),
+    "fori_loop_float_stays": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c * v, 1.0),
+    "fori_loop_int_stays": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c + i, 0),
+    "fori_loop_no_iterations": lambda lax, v: lax.fori_loop(2, 2, lambda i, c: c + v, 0),
+    "fori_loop_traced_bound": lambda lax, v: lax.fori_loop(0, (v * 2).astype(np.int32), lambda i, c: c + v, 0),
+    "scan": lambda lax, v: lax.scan(lambda c, x: (c + x * v, c), 0, np.arange(3, dtype=np.float32)),
+    "while_loop": lambda lax, v: lax.while_loop(lambda c: c < 5, lambda c: c + v, 0),
+    "tuple_partly_weak": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: (c[0] + v, c[1] + 1), (0, 0)),
+    "list": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: [c[0] * v], [1]),
+    "python_float_to_int_body": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c + 1, 0.5),
+}
+
+
+@pytest.mark.parametrize("jit", [True, False], ids=["jit", "eager"])
+@pytest.mark.parametrize("name", WEAK_CARRIES)
+def test_weak_carries_are_promoted(name, jit):
+    def run(module):
+        function = lambda v: WEAK_CARRIES[name](module.lax, v)
+        return (module.jit(function) if jit else function)(np.float32(1.5))
+    got, expected = run(jaxort), run(jax)
+    assert [np.asarray(leaf).dtype for leaf in jax.tree_util.tree_leaves(got)] == \
+           [np.asarray(leaf).dtype for leaf in jax.tree_util.tree_leaves(expected)]
+    assert_tree_close(got, expected, exact=True)
+
+
+# A body that changes the dtype of a strongly typed carry (a NumPy or jnp value, a Python bool), or that turns a weak
+# carry into a dtype it cannot be promoted to, is an error in JAX; jaxort cast it back silently.
+STRONG_CARRIES = {
+    "numpy_int32": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c + v, np.int32(0)),
+    "python_bool": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c + v, True),
+    "jnp_array": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c + v, np.zeros(2, np.int32)),
+    "weak_float_to_int": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: (c * 0).astype(np.int32), 0.5),
+    "weak_int_to_bool": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: c > v, 0),
+    "body_returns_python_int": lambda lax, v: lax.fori_loop(0, 3, lambda i, c: 0, v),
+    "scan": lambda lax, v: lax.scan(lambda c, x: (c + x * v, c), np.int32(0), np.arange(3, dtype=np.float32)),
+    "while_loop": lambda lax, v: lax.while_loop(lambda c: c < 5, lambda c: c + v, np.int32(0)),
+}
+
+
+@pytest.mark.parametrize("name", STRONG_CARRIES)
+def test_carry_dtype_changes_are_errors(name):
+    message = "while_loop body" if name == "while_loop" else "scan body"
+    with pytest.raises(TypeError, match=f"{message} function carry input and carry output must have equal types"):
+        jax.jit(lambda v: STRONG_CARRIES[name](jax.lax, v))(np.float32(1.5))
+    with pytest.raises(TypeError, match=f"{message} function carry input and carry output must have equal types"):
+        jaxort.jit(lambda v: STRONG_CARRIES[name](jaxort.lax, v))(np.float32(1.5))
+
+
 # A loop body must return its state with the structure it was given.
 @pytest.mark.parametrize("what, loop", [
     ("scan: carry", lambda value: jaxort_lax.scan(lambda carry, _: ((carry, carry), None), value, None, length=3)),

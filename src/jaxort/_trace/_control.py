@@ -10,7 +10,7 @@ from .. import _onnx
 from . import _graph
 from ._array import Traced, _as_constant
 from ._graph import Graph, LoopInfo
-from ._primitives import _batch_const, _cast
+from ._primitives import _batch_const, _cast, _promote
 from ._select import where
 from ._types import ArrayLike, BOOL, I32, I64, _ONNX_TYPE
 
@@ -24,16 +24,60 @@ def _to_traced(value: ArrayLike, batch_ref: Traced) -> Traced:
     return value if isinstance(value, Traced) else _batch_const(_as_constant(value), batch_ref)
 
 
+class _Promote(Exception):
+    """Raised inside the recording of a body to record the loop again from carries of these dtypes."""
+
+    def __init__(self, dtypes: list[np.dtype]) -> None:
+        super().__init__()
+        self.dtypes = dtypes
+
+
+def _type_name(value: Traced) -> str:
+    return f"{value.dtype}[{','.join(str(size) for size in value.shape)}]"
+
+
+def _carry_dtypes(carries: Sequence[Traced], new_carries: Sequence[Traced], weak: Sequence[bool] | None, name: str) -> None:
+    """Check the dtypes that the body gives its carries, as JAX does for lax loops (weak is None for jaxort's own
+    loops, whose carries are cast back). A weakly typed initial carry (a Python int or float) whose dtype the body
+    changes is promoted to the dtype of both, and the loop is recorded again; any other change raises TypeError."""
+    if weak is None:
+        return
+    if any(is_weak and new.dtype != old.dtype for old, new, is_weak in zip(carries, new_carries, weak)):
+        raise _Promote([_promote(0 if old.dtype.kind in "iu" else 0.0, np.zeros((), new.dtype)) if is_weak else old.dtype
+                        for old, new, is_weak in zip(carries, new_carries, weak)])
+    differences = [f"The input carry leaf {index} has type {_type_name(old)} but the corresponding output carry "
+                   f"component has type {_type_name(new)}, so the dtypes do not match"
+                   for index, (old, new) in enumerate(zip(carries, new_carries)) if new.dtype != old.dtype]
+    if differences:
+        raise TypeError(f"{name} function carry input and carry output must have equal types, but they differ:\n\n"
+                        + ";\n".join(differences) + ".\n\nRevise the function so that all output types match the "
+                        "corresponding input types.")
+
+
 def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
-          while_cond: Callable[[Sequence[Traced]], ArrayLike] | None = None) -> tuple[list[Traced], list[Traced]]:
+          while_cond: Callable[[Sequence[Traced]], ArrayLike] | None = None, weak: Sequence[bool] | None = None,
+          name: str = "scan body") -> tuple[list[Traced], list[Traced]]:
     """Record an ONNX Loop.
 
     n_iter: number of iterations (int). If None, loop while while_cond(carries) is true (for any batch element).
     carries: values passed between iterations (a list of traced values).
     body(iteration, carries) -> (list of new carries, list of per-iteration outputs). iteration is an int32 traced value.
     For while, batch elements whose condition became false keep their values (same as a vmapped JAX while_loop).
+    weak: for the loops of lax, which initial carries are weakly typed; the dtypes are then checked as in JAX
+    (_carry_dtypes), with `name` in the error. None casts each new carry to its carry's dtype.
     Returns: (list of final carries, list of per-iteration outputs stacked along the leading axis)
     """
+    try:
+        return _record_loop(n_iter, carries, body, while_cond, weak, name)
+    except _Promote as promotion:
+        # as JAX: trace the body again with the promoted carries, and require equal dtypes this time
+        promoted = [_cast(carry, dtype) for carry, dtype in zip(carries, promotion.dtypes)]
+        return _record_loop(n_iter, promoted, body, while_cond, [False] * len(carries), name)
+
+
+def _record_loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
+                 while_cond: Callable[[Sequence[Traced]], ArrayLike] | None, weak: Sequence[bool] | None,
+                 name: str) -> tuple[list[Traced], list[Traced]]:
     parent = _graph.current
     batch_ref = parent.batch_ref
     assert batch_ref is not None, "loop recorded outside a trace"
@@ -54,10 +98,12 @@ def _loop(n_iter: int | None, carries: Sequence[Traced], body: LoopBody,
             raise TypeError("the number of loop carries changed")
         # A carry must keep its shape and dtype from one iteration to the next.
         next_carries: list[Traced] = []
+        new_carries = [_to_traced(new_carry, batch_ref) for new_carry in new_carries]
         for carry, new_carry in zip(body_carries, new_carries):
-            new_carry = _to_traced(new_carry, batch_ref)
             if new_carry.shape != carry.shape:
                 raise TypeError(f"loop carry shape changed: {carry.shape} -> {new_carry.shape} (this is an error in JAX too)")
+        _carry_dtypes(body_carries, new_carries, weak, name)
+        for carry, new_carry in zip(body_carries, new_carries):
             next_carries.append(_cast(new_carry, carry.dtype))
         # while: finished batch elements keep their old carry, and the loop continues as long as
         # any element is still active. A counted loop passes its condition through unchanged.

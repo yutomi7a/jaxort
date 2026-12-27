@@ -31,13 +31,31 @@ def _ref(*trees: Any) -> Traced | None:
 
 
 def _auto_jit(func: Callable[..., Any], *args: Any) -> Any:
-    """Compute a loop called outside jit as a single ONNX model."""
-    return core.jit(func)(*args)
+    """Compute a loop called outside jit as a single ONNX model. Python ints and floats stay Python values inside it,
+    so that they stay weakly typed (as inputs of the model they would be int32 or float32 from the start)."""
+    leaves, treedef = tree_flatten(args)
+    weak = _weak_leaves(leaves)
+
+    strong = [leaf for leaf, is_weak in zip(leaves, weak) if not is_weak]
+
+    def with_weak_leaves(*strong_leaves: Any) -> Any:
+        remaining = iter(strong_leaves)
+        return func(*treedef.unflatten([leaf if is_weak else next(remaining) for leaf, is_weak in zip(leaves, weak)]))
+
+    if not strong:  # jit traces only with an input: give it one that the loop ignores
+        return core.jit(lambda placeholder: with_weak_leaves())(np.float32(0))
+    return core.jit(with_weak_leaves)(*strong)
 
 
 # A loop whose state has no array leaves has nothing to feed to a model.
 def _has_leaves(*trees: Any) -> bool:
     return any(len(tree_leaves(tree)) for tree in trees)
+
+
+# Python ints and floats are weakly typed in JAX (bools are not): a loop promotes such an initial carry to the dtype its
+# body gives it, where JAX would (see core._loop).
+def _weak_leaves(leaves: Sequence[Any]) -> list[bool]:
+    return [isinstance(leaf, (int, float)) and not isinstance(leaf, (bool, np.generic)) for leaf in leaves]
 
 
 # A loop body must hand its state to the next iteration with the same structure.
@@ -91,7 +109,7 @@ def scan(f: Callable[[Any, Any], tuple[Any, Any]], init: Any, xs: Any = None, le
         return new_carries, y_leaves
 
     # With reverse=True the outputs come out last-first, so flip them back into xs order.
-    final, step_outputs = core._loop(length, carries, body)
+    final, step_outputs = core._loop(length, carries, body, weak=_weak_leaves(init_leaves), name="scan body")
     if reverse:
         step_outputs = [stacked_y[::-1] for stacked_y in step_outputs]
     return carry_treedef.unflatten(final), ys_treedefs[0].unflatten(step_outputs)
@@ -147,8 +165,6 @@ def fori_loop(lower: ArrayLike, upper: ArrayLike, body_fun: Callable[[Any, Any],
             for index in range(start, stop):
                 value = body_fun(as_index(index), value)
             return value
-        if num_iters == 0:
-            return init_val
         leaves, treedef = tree_flatten(init_val)
         carries = [core._to_traced(leaf, batch_ref) for leaf in leaves]
 
@@ -157,7 +173,8 @@ def fori_loop(lower: ArrayLike, upper: ArrayLike, body_fun: Callable[[Any, Any],
             state = body_fun(iteration + start, treedef.unflatten(carries_in))
             return _next_leaves(state, treedef, "fori_loop: value"), []
 
-        final, _ = core._loop(num_iters, carries, body)
+        # recorded for no iterations too: as in JAX, the body decides the dtype of a weakly typed value
+        final, _ = core._loop(num_iters, carries, body, weak=_weak_leaves(leaves), name="scan body")
         return treedef.unflatten(final)
     # traced trip count: implement with while_loop
     lower = core.array(lower, dtype=np.int32)
@@ -194,7 +211,7 @@ def while_loop(cond_fun: Callable[[Any], ArrayLike], body_fun: Callable[[Any], A
     def body(iteration: Traced, carries_in: list[Traced]) -> tuple[list[Any], list[Any]]:
         return _next_leaves(body_fun(treedef.unflatten(carries_in)), treedef, "while_loop: value"), []
 
-    final, _ = core._loop(None, carries, body, while_cond=cond)
+    final, _ = core._loop(None, carries, body, while_cond=cond, weak=_weak_leaves(leaves), name="while_loop body")
     return treedef.unflatten(final)
 
 
