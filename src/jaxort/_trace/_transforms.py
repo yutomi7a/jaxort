@@ -42,8 +42,11 @@ def eval_shape(f: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
             value = value if isinstance(value, Traced) else _as_constant(value)
             return ShapeDtypeStruct(value.shape, value.dtype)
 
-        output = f(*[as_traced(a) for a in args], **{name: as_traced(arg_value) for name, arg_value in kwargs.items()})
-        return tree_map(describe, output)
+        traced_args = [as_traced(a) for a in args]
+        traced_kwargs = {name: as_traced(arg_value) for name, arg_value in kwargs.items()}
+        # the batch axis of loops and of constants made traced, as in jit (without it, a loop raised AssertionError)
+        _graph.current.batch_ref = _first_traced(*traced_args, *traced_kwargs.values())
+        return tree_map(describe, f(*traced_args, **traced_kwargs))
 
 
 def _run_graph(graph: Graph, inputs: Sequence[tuple[str, np.dtype, list[int]]], output_values: Sequence[Any],

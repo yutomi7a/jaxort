@@ -204,6 +204,37 @@ def test_eval_shape_dtypes():
         assert (got[name].shape, got[name].dtype) == (value.shape, value.dtype), name
 
 
+# Loops inside eval_shape, with carries, bounds and keyword arguments that come from the ShapeDtypeStructs, the loops
+# of linalg and random, and loops under grad and vmap. eval_shape set no batch axis reference, so recording any of them
+# raised "AssertionError: loop recorded outside a trace".
+def _spec(module, shape, dtype=np.float32):
+    return module.ShapeDtypeStruct(shape, dtype)
+
+
+EVAL_SHAPE_LOOPS = {
+    "fori_loop": lambda m: (lambda x: m.lax.fori_loop(0, 3, lambda i, c: c * 2, x), [_spec(m, (2,))], {}),
+    "fori_loop_traced_bound": lambda m: (lambda x, n: m.lax.fori_loop(0, n, lambda i, c: c * 2, x),
+                                         [_spec(m, (2,)), _spec(m, (), np.int32)], {}),
+    "constant_carry": lambda m: (lambda x: m.lax.fori_loop(0, 3, lambda i, c: c + x.sum(), 0.0), [_spec(m, (2,))], {}),
+    "while_loop": lambda m: (lambda x: m.lax.while_loop(lambda c: c.sum() < 10, lambda c: c * 2, x), [_spec(m, (3,))], {}),
+    "scan": lambda m: (lambda x: m.lax.scan(lambda c, v: (c + v, c * v), 0.0, x), [_spec(m, (5,))], {}),
+    "map": lambda m: (lambda x: m.lax.map(lambda v: v * 2, x), [_spec(m, (4, 3))], {}),
+    "cholesky": lambda m: (lambda x: m.numpy.linalg.cholesky(x @ x.T + 3 * m.numpy.eye(3)), [_spec(m, (3, 3))], {}),
+    "gamma": lambda m: (lambda key, a: m.random.gamma(key, a), [_spec(m, (2,), np.uint32), _spec(m, (4,))], {}),
+    "grad_of_scan": lambda m: (m.grad(lambda x: m.lax.scan(lambda c, v: (c * v, None), 1.0, x)[0]), [_spec(m, (5,))], {}),
+    "vmap_of_fori_loop": lambda m: (m.vmap(lambda x: m.lax.fori_loop(0, 3, lambda i, c: c * 2, x)), [_spec(m, (4, 2))], {}),
+    "keyword": lambda m: (lambda x=None: m.lax.fori_loop(0, 3, lambda i, c: c * 2, x), [], {"x": _spec(m, (2,))}),
+}
+
+
+@pytest.mark.parametrize("name", EVAL_SHAPE_LOOPS)
+def test_eval_shape_of_loops(name):
+    def described(module):
+        function, args, kwargs = EVAL_SHAPE_LOOPS[name](module)
+        return [(leaf.shape, leaf.dtype) for leaf in module.tree_util.tree_leaves(module.eval_shape(function, *args, **kwargs))]
+    assert described(jaxort) == described(jax)
+
+
 # INT_MIN // -1 overflows; JAX wraps it to INT_MIN (and INT_MIN % -1 to 0). onnxruntime's integer Div traps with
 # SIGFPE there for the elements it does not divide with SIMD (1 to 3 elements, or the 17th), which killed the
 # process, and onnxruntime-web raised "divide result unrepresentable". Run in a child process, so that the trap
