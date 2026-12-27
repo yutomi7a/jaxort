@@ -36,7 +36,7 @@ onnxruntime / onnxruntime-web session      _runtime.py
 | `_trace/_primitives.py` | casts, broadcasting operators, `_with_vjp` |
 | `_trace/_transforms.py` | `jit`, `vmap`, `eval_shape` |
 | `_trace/_control.py` | the ONNX `Loop` |
-| `_trace/_shaping.py`, `_select.py`, `_elementwise.py`, `_arithmetic.py`, `_reductions.py`, `_products.py`, `_indexing.py`, `_assembly.py` | the `jnp` functions |
+| `_trace/_shaping.py`, `_select.py`, `_elementwise.py`, `_arithmetic.py`, `_reductions.py`, `_products.py`, `_indexing.py`, `_assembly.py`, `_sorting.py` | the `jnp` functions |
 | `_trace/_special.py` | functions behind `jax.nn` and `jax.scipy.special` |
 | `_trace/_namespace.py` | names taken from NumPy |
 | `_ad/_values.py` | looking up recorded values; `_sum_to` and the other shape helpers of the rules |

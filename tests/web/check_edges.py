@@ -8,7 +8,8 @@ import sys
 import jax
 import jax.numpy as jnp
 import numpy
-from jaxort import random as jaxort_random  # its private helpers, for TopK
+from jaxort import _trace as jaxort_core  # its private helpers, for TopK
+from jaxort import random as jaxort_random
 
 sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
 
@@ -122,9 +123,21 @@ results = {
                                                          for k in range(7)]))(EDGES, INTS)),
     # TopK: the lower index first among equal values, largest and smallest; the stable sort of uint32 keys (permutation)
     # with equal keys at 0, 2^31 and 2^32 - 1.
-    "integer top k": text(jax.jit(lambda x: jaxort_random._top_k_indices(x, 5, largest=True))(TIES)),
-    "integer bottom k": text(jax.jit(lambda x: jaxort_random._top_k_indices(x, 5, largest=False))(TIES)),
+    "integer top k": text(jax.jit(lambda x: jaxort_core._top_k_indices(x, 5, largest=True))(TIES)),
+    "integer bottom k": text(jax.jit(lambda x: jaxort_core._top_k_indices(x, 5, largest=False))(TIES)),
     "integer sort of uint32 keys": text(jax.jit(jaxort_random._stable_argsort_u32)(numpy.concatenate([UINTS, UINTS[::-1]]))),
+    # Sorts: nan last (first when descending), -0 and 0 equal, equal values in their order; integers and uint32 above
+    # 2^31; gradients follow the values.
+    "sort": text(jax.jit(jnp.sort)(numpy.concatenate([EDGES, -EDGES[::-1]]))),
+    "sort descending": text(jax.jit(lambda x: jnp.sort(x, descending=True))(numpy.concatenate([EDGES, -EDGES[::-1]]))),
+    "integer argsort": text(jax.jit(jnp.argsort)(numpy.concatenate([EDGES, -EDGES[::-1]]))),
+    "integer argsort descending": text(jax.jit(lambda x: jnp.argsort(x, descending=True))(
+        numpy.concatenate([EDGES, -EDGES[::-1]]))),
+    "integer argsort along axis 0": text(jax.jit(lambda x: jnp.argsort(x, axis=0))(TIES)),
+    "integer sort of int32": text(jax.jit(jnp.sort)(INT_LEFT)),
+    "integer sort of uint32": text(jax.jit(jnp.sort)(UINTS)),
+    "integer sort of bool": text(jax.jit(jnp.sort)(EDGES > 0)),
+    "grad of sort": text(jax.jit(jax.grad(lambda x: (jnp.sort(x) * jnp.arange(9.0)).sum()))(TIES[0])),
     "integer permutation": text(jax.jit(lambda key: jax.random.permutation(key, 9))(jax.random.PRNGKey(7))),
     "integer shuffle": text(jax.jit(lambda key: jax.random.permutation(key, INTS.reshape(1, 7), axis=1, independent=True))(
         jax.random.PRNGKey(7))),

@@ -798,33 +798,19 @@ def _weighted_indices_without_replacement(key: Key, weights: Traced | np.ndarray
     log_weights = core.where(weights > 0, core.log(core.where(weights > 0, weights, np.float32(1.0))), np.float32(-np.inf))
     scores = log_weights + gumbel(key, (size,))
     if isinstance(scores, Traced):
-        return _top_k_indices(scores, draws, largest=True)
+        return core._top_k_indices(scores, draws, largest=True)
     return np.argsort(-np.asarray(scores), kind="stable")[:draws].astype(np.int32)
-
-
-def _top_k_indices(values: Traced, k: int, largest: bool) -> Traced:
-    """int32 indices of the k largest (or smallest) values along the last axis, best first; ties keep their order."""
-    graph = core._graph.current
-    top_values, indices = graph.fresh(), graph.fresh()
-    graph.nodes.append(("TopK", [values.name, graph.const([k], core.I64)], [top_values, indices],
-                        {"axis": -1, "largest": int(largest), "sorted": 1}))
-    return core._cast(Traced(indices, values.shape[:-1] + (k,), core.I64), I32)
 
 
 def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
     """Stable ascending argsort of uint32 keys along the last axis, as int32 indices.
 
-    Traced keys use TopK of the smallest, which puts the lower index first among equal values (in ONNX, onnxruntime and
-    jax-js), so equal keys keep their order like JAX's stable sort. onnxruntime's TopK has no uint32 kernel: the keys are
-    shifted into int32 by u - 2^31, which keeps their order (an int64 composite key * n + position would not fit in the
-    int32 that jax-js computes in).
+    Traced keys are sorted as jnp.argsort sorts them (core._ascending_order): equal keys keep their order like
+    JAX's stable sort.
     """
     if not isinstance(sort_keys, Traced):
         return np.argsort(np.asarray(sort_keys), axis=-1, kind="stable").astype(np.int32)
-    graph = core._graph.current
-    wide = core._cast(sort_keys, core.I64)
-    shifted = Traced(graph.op("Sub", [wide.name, graph.const(np.int64(2**31))]), sort_keys.shape, core.I64)
-    return _top_k_indices(core._cast(shifted, I32), sort_keys.shape[-1], largest=False)
+    return core._cast(core._ascending_order(sort_keys, sort_keys.ndim - 1), I32)
 
 
 def _shuffle(key: Key, x: ArrayLike, axis: int) -> Array:

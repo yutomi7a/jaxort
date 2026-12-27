@@ -20,7 +20,7 @@ JAX or jaxlib at run time. Running real JAX as the front end belongs to the sepa
   - `_array.py` (`Traced`, `ConstArray`), `_graph.py` (the graph being recorded), `_types.py` (aliases, dtypes)
   - `_primitives.py` (casts, broadcasting ops, `_with_vjp`), `_transforms.py` (jit, vmap, eval_shape), `_control.py` (Loop)
   - jnp ops: `_shaping.py`, `_select.py` (`where`), `_elementwise.py`, `_arithmetic.py`, `_reductions.py`,
-    `_products.py`, `_indexing.py`, `_assembly.py` (stacking, splitting, grids, `select`); `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
+    `_products.py`, `_indexing.py`, `_assembly.py` (stacking, splitting, grids, `select`), `_sorting.py` (`sort`, `argsort` by TopK); `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
 - `_ad/` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
   - `_values.py` (value lookup, `_sum_to`), `_rules.py` (one VJP rule per ONNX op), `_loops.py` (Loop differentiation),
     `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian)

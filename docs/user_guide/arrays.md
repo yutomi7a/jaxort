@@ -27,18 +27,18 @@ jaxort implements a part of `jax.numpy` for traced values. The other names are N
 constants, and raise `NotImplementedError` on traced values.
 
 ```python
-ordered = jnp.sort(x)                # fine: x is a constant
+middle = jnp.median(x)               # fine: x is a constant
 ```
 
 <!-- jaxort only -->
 ```python
-def sort_rows(v):
-    return jnp.sort(v)
+def middle_of(v):
+    return jnp.median(v)
 
 try:
-    jax.jit(sort_rows)(x)
+    jax.jit(middle_of)(x)
 except NotImplementedError as error:
-    message = str(error)             # jnp.sort on a traced value is not supported yet
+    message = str(error)             # jnp.median on a traced value is not supported yet
 ```
 
 The full list is in [API coverage](../reference/coverage.md).

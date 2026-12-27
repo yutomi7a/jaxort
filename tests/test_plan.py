@@ -213,6 +213,18 @@ def test_top_k_is_planned(function, largest):
     assert step.attributes["largest"] == largest and step.dtype == np.int64
 
 
+# jnp.sort and argsort are TopK of the smallest along their axis: floats twice (the second moves nan behind inf).
+@pytest.mark.parametrize(("value", "sorts"), [(np.array([[2.0, np.nan], [-0.0, 1.0]], np.float32), 2),
+                                              (np.array([[3, -1], [0, 2]], np.int32), 1),
+                                              (np.array([[2**31, 1], [0, 5]], np.uint32), 1)], ids=["float32", "int32", "uint32"])
+@pytest.mark.parametrize("function", [lambda x: jnp.sort(x, axis=0), lambda x: jnp.argsort(x, descending=True)],
+                         ids=["sort", "argsort"])
+def test_sorts_are_planned(function, value, sorts):
+    plan = make(function, value)[1]
+    steps = [step for step in plan.steps if step.op == "TopK"]
+    assert len(steps) == sorts and all(step.attributes["largest"] == 0 for step in steps)
+
+
 def test_top_k_values_are_gathered():
     nodes = [("TopK", ["x", "k"], ["values", "indices"], {"axis": -1, "largest": 1, "sorted": 1})]
     arguments = (nodes, [("k", np.array([2], np.int64))], [("x", F32, ["B", 5])], [("values", F32, ["B", 2])])
