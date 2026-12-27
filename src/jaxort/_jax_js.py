@@ -168,6 +168,17 @@ _JS_HELPERS = """
     const a = np.abs(x.ref);
     return np.where(np.greater(a.ref, 1), NaN, signed(x, np.log1p(a.ref.mul(2).div(np.subtract(1, a))).mul(0.5)));
   });
+  // log sum e^x = m + log sum e^(x - m) with m the maximum, or 0 where it is not finite: all -inf gives log 0 = -inf, and
+  // +inf gives log inf = inf, where x - m would be nan. jax-js's own logsumexp is nan for all -inf. A nan is kept by its
+  // bits, which a GPU's max may drop.
+  const logSumExp = (x, axes) => {
+    const nan = np.greater(np.max(isNan(x.ref).astype('int32'), axes, { keepdims: true }), 0);
+    const top = np.max(x.ref, axes, { keepdims: true });
+    const infinite = np.logicalOr(np.logicalOr(isInf(top.ref, 1), isInf(top.ref, -1)), isNan(top.ref));
+    const shift = np.where(infinite, 0, top);
+    const result = np.log(np.sum(np.exp(x.sub(shift.ref)), axes, { keepdims: true })).add(shift);
+    return np.where(nan, NaN, result);
+  };
 
   const OPS = {
     Reshape: ([x], _, shape) => x.reshape(shape),
@@ -236,6 +247,7 @@ _JS_HELPERS = """
     CumSum: ([x], { axis }) => np.cumsum(x, axis),
     ReduceSum: reduction((x, axes) => np.sum(x, axes)), ReduceProd: reduction((x, axes) => np.prod(x, axes)),
     ReduceMax: reduction((x, axes) => np.max(x, axes)), ReduceMin: reduction((x, axes) => np.min(x, axes)),
+    ReduceLogSumExp: reduction(logSumExp),
     ArgMax: reduction((x, axes) => np.argmax(x, axes[0])), ArgMin: reduction((x, axes) => np.argmin(x, axes[0])),
   };
 

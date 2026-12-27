@@ -208,6 +208,15 @@ def test_trigonometric_functions_are_planned(name):
     assert len(plan.steps) == 1
 
 
+# logsumexp, softmax and log_softmax reduce with ReduceLogSumExp, which jax-js computes from max, exp, sum and log.
+@pytest.mark.parametrize("function", [lambda x: jaxort.scipy.special.logsumexp(x, axis=1), jaxort.nn.softmax,
+                                      jaxort.nn.log_softmax, lambda x: jaxort.scipy.special.logsumexp(x, axis=(0, 1))],
+                         ids=["logsumexp", "softmax", "log_softmax", "logsumexp_of_all"])
+def test_log_sum_exp_is_planned(function):
+    plan = make(function, np.arange(12, dtype=np.float32).reshape(3, 4))[1]
+    assert "ReduceLogSumExp" in [step.op for step in plan.steps]
+
+
 # jnp.cumsum: float32 and int32 as they are (float32 is added in float64), bool as int32.
 @pytest.mark.parametrize("dtype", [np.float32, np.int32, np.bool_])
 def test_cumulative_sums_are_planned(dtype):

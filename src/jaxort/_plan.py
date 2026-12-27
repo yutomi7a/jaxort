@@ -171,7 +171,7 @@ _ARITHMETIC = ("Add", "Sub", "Mul", "Div", "Max", "Min", "Mod", "Pow")
 _BITWISE = ("BitwiseAnd", "BitwiseOr", "BitwiseXor", "BitwiseNot", "BitShift")
 _UNARY = ("Neg", "Abs", "Sign", "Floor", "Ceil", "Round", "Exp", "Log", "Sqrt", "Sin", "Cos", "Tan", "Asin", "Acos",
           "Atan", "Sinh", "Cosh", "Tanh", "Asinh", "Acosh", "Atanh", "Erf", "Reciprocal")
-_REDUCTIONS = ("ReduceSum", "ReduceMax", "ReduceMin", "ReduceProd")
+_REDUCTIONS = ("ReduceSum", "ReduceMax", "ReduceMin", "ReduceProd", "ReduceLogSumExp")
 _ELEMENTWISE = frozenset((*_COMPARISONS, *_LOGICAL, *_ARITHMETIC, *_BITWISE, *_UNARY, "Where", "Not", "IsNaN", "IsInf",
                           "Cast"))
 _MOVES = frozenset(("Reshape", "Expand", "Transpose", "Concat"))

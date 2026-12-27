@@ -38,6 +38,9 @@ binary = {"divide": jnp.divide, "add": jnp.add, "multiply": jnp.multiply, "maxim
           "less_equal": jnp.less_equal, "greater": jnp.greater, "greater_equal": jnp.greater_equal, "where": lambda a, b: jnp.where(a > b, a, b)}
 integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "add": jnp.add, "multiply": jnp.multiply,
            "less": jnp.less, "left_shift": jnp.left_shift, "right_shift": jnp.right_shift}
+LOGSUMEXP_ROWS = numpy.array([[1, 2, 3], [1000, 1000, 999], [-numpy.inf] * 3, [-numpy.inf, 0, 1], [numpy.inf, 0, 1],
+                              [numpy.inf, -numpy.inf, 0], [numpy.nan, 0, 1], [numpy.inf, numpy.inf, 0], [-1e30] * 3,
+                              [3e38, 3e38, 0]], numpy.float32)
 MODERATE = numpy.array([1e-7, 1e-4, 0.1, 0.5, 0.9, 0.999, 1.001, 1.5, 3.0, 20.0, 88.0, 3000.0, 1e20], numpy.float32)
 MODERATE = numpy.concatenate([MODERATE, -MODERATE])
 # Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
@@ -52,6 +55,10 @@ results = {
     # Moderate values, where jax-js's own sinh, arctanh, ... lost most digits (sinh(1e-7), arctanh(1e-7)) or overflowed
     # (cosh(88), arccosh(1e20)).
     **{f"accurate {name}": text(jax.jit(f)(MODERATE)) for name, f in unary.items() if name.startswith(("arc", "sinh", "cosh"))},
+    # logsumexp of rows with -inf only, +inf, both, nan, and values too large for exp; softmax divides by it.
+    "logsumexp": text(jax.jit(lambda x: jax.scipy.special.logsumexp(x, axis=1))(LOGSUMEXP_ROWS)),
+    "softmax": text(jax.jit(lambda x: jax.nn.softmax(x, axis=1))(LOGSUMEXP_ROWS)),
+    "logsumexp of all": text(jax.jit(jax.scipy.special.logsumexp)(EDGES[:11])),
     "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
     "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
     "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),
