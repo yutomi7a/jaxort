@@ -34,7 +34,8 @@ accepts. [API coverage](coverage.md) lists every name.
 Besides control flow (`scan`, `fori_loop`, `while_loop`, `map`, `cond`, `switch`, `select`), `lax` has the elementwise
 operators (`add`, `mul`, `exp`, `eq`, `shift_left`, ...), `div` and `rem` (which truncate toward zero), `clamp`,
 `integer_pow`, `rsqrt`, `cumsum`, `dot`, `reduce_sum`, `reduce_max`, `reduce_min`, shape operations (`reshape`,
-`transpose`, `broadcast`, `expand_dims`, `squeeze`, `concatenate`) and `convert_element_type`.
+`transpose`, `broadcast`, `expand_dims`, `squeeze`, `concatenate`), `dynamic_slice` (with traced starts, clamped as in
+JAX) and `convert_element_type`.
 
 `lax.full`, `lax.full_like` and `lax.iota` build constants: their fill value and sizes cannot be traced.
 

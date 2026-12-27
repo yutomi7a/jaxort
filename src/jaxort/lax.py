@@ -16,7 +16,7 @@ from . import _trace as core
 from ._trace import Array, ArrayLike, ConstArray, DTypeLike, ShapeLike, Traced
 from ._tree import PyTreeDef, tree_flatten, tree_leaves, tree_map
 
-__all__ = ["cond", "fori_loop", "map", "scan", "select", "stop_gradient", "switch", "while_loop"]
+__all__ = ["cond", "dynamic_slice", "fori_loop", "map", "scan", "select", "stop_gradient", "switch", "while_loop"]
 
 
 def _ref(*trees: Any) -> Traced | None:
@@ -358,6 +358,58 @@ def squeeze(x: ArrayLike, dimensions: Sequence[int]) -> Array:
 
 def concatenate(operands: Sequence[ArrayLike], dimension: int) -> Array:
     return core.concatenate(operands, dimension)
+
+
+def dynamic_slice(operand: ArrayLike, start_indices: ArrayLike | Sequence[ArrayLike], slice_sizes: Sequence[int], *,
+                  allow_negative_indices: bool | Sequence[bool] = True) -> Array:
+    """The block of `slice_sizes` that starts at `start_indices`, which may be traced. As in JAX, a negative start
+    counts from the end once, and a start is then clamped so that the block fits: start = clip(start, 0, size of the
+    axis - size of the block). Where `allow_negative_indices` is False, a negative known start raises and a negative
+    traced one is clamped to 0."""
+    value = core.array(operand)
+    rank, sizes = value.ndim, [int(size) for size in slice_sizes]
+    if isinstance(start_indices, Traced):  # an array of the starts, one per axis
+        starts: list[ArrayLike] = [start_indices[dim] for dim in range(start_indices.shape[0])] if start_indices.ndim else [start_indices]
+    elif isinstance(start_indices, (list, tuple)):
+        starts = list(start_indices)
+    else:  # a NumPy array of the starts
+        known = np.asarray(start_indices)
+        starts = list(known) if known.ndim else [known]
+    if len(starts) != rank:
+        raise ValueError(f"Length of slice indices must match number of operand dimensions ({len(starts)} vs {tuple(value.shape)})")
+    if len(sizes) != rank:
+        raise ValueError(f"Length of slice sizes must match number of operand dimensions ({len(sizes)} vs {tuple(value.shape)})")
+    if any(not 0 <= size <= dim_size for size, dim_size in zip(sizes, value.shape)):
+        raise TypeError("slice slice_sizes must be less than or equal to operand shape, "
+                        f"got slice_sizes {tuple(sizes)} for operand shape {tuple(value.shape)}.")
+    negatives = [allow_negative_indices] * rank if isinstance(allow_negative_indices, bool) else list(allow_negative_indices)
+    for start in starts:
+        dtype = start.dtype if isinstance(start, Traced) else np.asarray(start).dtype
+        if dtype.kind not in "iu":
+            raise TypeError(f"index arguments to dynamic_slice must be integers, got {dtype}")
+    # Known starts first, as one slice; then a gather along each axis whose start is traced.
+    blocks: list[slice] = []
+    for start, size, dim_size, negative in zip(starts, sizes, value.shape, negatives):
+        if isinstance(start, Traced):
+            blocks.append(slice(None))
+            continue
+        first = int(np.asarray(start))
+        if first < 0 and not negative:
+            raise ValueError(f"Index {first} is out of bounds for dimension {dim_size} if allow_negative_indices=False")
+        first = first + dim_size if first < 0 else first  # i < 0 -> i + d
+        first = builtins.min(builtins.max(first, 0), dim_size - size)  # clip(i, 0, d - s)
+        blocks.append(slice(first, first + size))
+    value = value[tuple(blocks)]
+    for dim, (start, size, dim_size, negative) in enumerate(zip(starts, sizes, value.shape, negatives)):
+        if not isinstance(start, Traced):
+            continue
+        if start.dtype == np.uint32:  # min(u, d) fits in int32, where 2^31 and above would be negative
+            start = core.minimum(start, np.uint32(dim_size)).astype(np.int32)
+        if negative:
+            start = core.where(start < 0, start + dim_size, start)  # i < 0 -> i + d
+        start = core.clip(start, 0, dim_size - size)  # clip(i, 0, d - s)
+        value = core.take(value, start + np.arange(size, dtype=np.int32), axis=dim, mode="clip")  # y = x[i : i + s]
+    return value
 
 
 dot = core.dot

@@ -74,6 +74,9 @@ results = {
     "grad at add": text(jax.jit(jax.grad(lambda v, i: (jnp.zeros(14).at[i % 9 - 1].add(v) * jnp.arange(14)).sum()))(
         2.0 ** jnp.arange(7), INTS)),
     "integer at add": text(jax.jit(lambda x, i: x.at[i % 9 - 1].add(x))(INTS, INTS)),
+    # Traced starts, negative and out of range among them: counted from the end once, then clamped so that the block fits.
+    "dynamic_slice": text(jax.jit(lambda x, i: jnp.stack([jax.lax.dynamic_slice(x.reshape(2, 7), (i[k], i[6 - k]), (1, 3))
+                                                         for k in range(7)]))(EDGES, INTS)),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
