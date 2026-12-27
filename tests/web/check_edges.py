@@ -8,6 +8,7 @@ import sys
 import jax
 import jax.numpy as jnp
 import numpy
+from jaxort import random as jaxort_random  # its private helpers, for TopK
 
 sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
 
@@ -53,6 +54,7 @@ def exact_fmod(a, b):
     return (got == expected) | (numpy.isnan(got) & numpy.isnan(expected))
 
 
+TIES = numpy.array([[3.0, -1.0, 3.0, -0.0, 0.0, -1.0, 3.0, -numpy.inf, -1.0], [2.0] * 9], numpy.float32)
 MODERATE = numpy.array([1e-7, 1e-4, 0.1, 0.5, 0.9, 0.999, 1.001, 1.5, 3.0, 20.0, 88.0, 3000.0, 1e20], numpy.float32)
 MODERATE = numpy.concatenate([MODERATE, -MODERATE])
 # Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
@@ -118,6 +120,16 @@ results = {
     # Traced starts, negative and out of range among them: counted from the end once, then clamped so that the block fits.
     "dynamic_slice": text(jax.jit(lambda x, i: jnp.stack([jax.lax.dynamic_slice(x.reshape(2, 7), (i[k], i[6 - k]), (1, 3))
                                                          for k in range(7)]))(EDGES, INTS)),
+    # TopK: the lower index first among equal values, largest and smallest; the stable sort of uint32 keys (permutation)
+    # with equal keys at 0, 2^31 and 2^32 - 1.
+    "integer top k": text(jax.jit(lambda x: jaxort_random._top_k_indices(x, 5, largest=True))(TIES)),
+    "integer bottom k": text(jax.jit(lambda x: jaxort_random._top_k_indices(x, 5, largest=False))(TIES)),
+    "integer sort of uint32 keys": text(jax.jit(jaxort_random._stable_argsort_u32)(numpy.concatenate([UINTS, UINTS[::-1]]))),
+    "integer permutation": text(jax.jit(lambda key: jax.random.permutation(key, 9))(jax.random.PRNGKey(7))),
+    "integer shuffle": text(jax.jit(lambda key: jax.random.permutation(key, INTS.reshape(1, 7), axis=1, independent=True))(
+        jax.random.PRNGKey(7))),
+    "integer choice without replacement": text(jax.jit(lambda key: jax.random.choice(
+        key, 7, (4,), replace=False, p=jnp.array([0.1, 0.3, 0.0, 0.2, 0.1, 0.2, 0.1])))(jax.random.PRNGKey(7))),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),

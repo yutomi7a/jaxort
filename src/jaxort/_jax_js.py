@@ -274,6 +274,17 @@ _JS_HELPERS = """
     Asinh: unary(asinh), Acosh: unary(acosh), Atanh: unary(atanh), Reciprocal: unary((a) => np.reciprocal(a)),
     Erf: unary((a) => jax.lax.erf(a)),
     CumSum: ([x], { axis }) => np.cumsum(x, axis),
+    // The indices of the k largest or smallest values, the lower index first among equal ones (as in ONNX): jax-js's
+    // topK, and its argsort, which is stable, for the smallest.
+    TopK: ([x], { axis, k, largest }) => {
+      if (largest) {
+        const [values, indices] = jax.lax.topK(x, k, axis);
+        values.dispose();
+        return indices;
+      }
+      const order = np.moveaxis(np.argsort(x, axis), axis, -1);
+      return np.moveaxis(order.slice(...Array(order.ndim - 1).fill([]), [0, k]), -1, axis);
+    },
     ReduceSum: reduction((x, axes) => np.sum(x, axes)), ReduceProd: reduction((x, axes) => np.prod(x, axes)),
     ReduceMax: reduction((x, axes) => np.max(x, axes)), ReduceMin: reduction((x, axes) => np.min(x, axes)),
     ReduceLogSumExp: reduction(logSumExp),

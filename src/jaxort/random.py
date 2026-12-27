@@ -814,16 +814,17 @@ def _top_k_indices(values: Traced, k: int, largest: bool) -> Traced:
 def _stable_argsort_u32(sort_keys: U32Array) -> np.ndarray | Traced:
     """Stable ascending argsort of uint32 keys along the last axis, as int32 indices.
 
-    Traced keys use TopK on the int64 composite key * n + position, so equal keys keep their order like JAX's stable sort.
+    Traced keys use TopK of the smallest, which puts the lower index first among equal values (in ONNX, onnxruntime and
+    jax-js), so equal keys keep their order like JAX's stable sort. onnxruntime's TopK has no uint32 kernel: the keys are
+    shifted into int32 by u - 2^31, which keeps their order (an int64 composite key * n + position would not fit in the
+    int32 that jax-js computes in).
     """
     if not isinstance(sort_keys, Traced):
         return np.argsort(np.asarray(sort_keys), axis=-1, kind="stable").astype(np.int32)
     graph = core._graph.current
-    size = sort_keys.shape[-1]
     wide = core._cast(sort_keys, core.I64)
-    positions = graph.const(np.arange(size, dtype=np.int64))
-    composite = graph.op("Add", [graph.op("Mul", [wide.name, graph.const(np.int64(size))]), positions])
-    return _top_k_indices(Traced(composite, sort_keys.shape, core.I64), size, largest=False)
+    shifted = Traced(graph.op("Sub", [wide.name, graph.const(np.int64(2**31))]), sort_keys.shape, core.I64)
+    return _top_k_indices(core._cast(shifted, I32), sort_keys.shape[-1], largest=False)
 
 
 def _shuffle(key: Key, x: ArrayLike, axis: int) -> Array:

@@ -173,14 +173,26 @@ def test_only_sums_with_a_constant_factor_and_a_small_table_are_factored():
         assert _plan.factor_sums(plan).steps == plan.steps
 
 
-# TopK has two outputs. The plan refused it with a ValueError, which the browser backend does not catch, so
-# jax.random.permutation, shuffle and choice(replace=False) raised on jax-js instead of running on onnxruntime-web.
-@pytest.mark.parametrize("function", [lambda key: jaxort.random.permutation(key, 5),
-                                      lambda key: jaxort.random.choice(key, 5, (2,), replace=False, p=jnp.full(5, 0.2))],
-                         ids=["permutation", "choice"])
-def test_operators_with_several_outputs_are_refused(function):
-    with pytest.raises(_plan.Unsupported, match="the operator TopK"):
-        make(function, np.asarray(jaxort.random.PRNGKey(0)))
+# TopK (jax.random.permutation, shuffle and choice with replace=False) is a step for its indices, and a gather for its
+# values where they are used. permutation sorts uint32 keys shifted into int32: an int64 composite key * n + position
+# would not fit in the int32 of jax-js.
+@pytest.mark.parametrize(("function", "largest"), [
+    (lambda key: jaxort.random.permutation(key, 5), 0), (lambda key: jaxort.random.permutation(key, jnp.arange(6.0).reshape(2, 3), axis=1), 0),
+    (lambda key: jaxort.random.choice(key, 5, (2,), replace=False, p=jnp.full(5, 0.2)), 1)],
+    ids=["permutation", "shuffle", "choice"])
+def test_top_k_is_planned(function, largest):
+    plan = make(function, np.asarray(jaxort.random.PRNGKey(0)))[1]
+    (step,) = [step for step in plan.steps if step.op == "TopK"]
+    assert step.attributes["largest"] == largest and step.dtype == np.int64
+
+
+def test_top_k_values_are_gathered():
+    nodes = [("TopK", ["x", "k"], ["values", "indices"], {"axis": -1, "largest": 1, "sorted": 1})]
+    arguments = (nodes, [("k", np.array([2], np.int64))], [("x", F32, ["B", 5])], [("values", F32, ["B", 2])])
+    assert [step.op for step in plan_of(*arguments, x=(1, 5)).steps] == ["TopK", "GatherElements"]
+    unsorted = [("TopK", ["x", "k"], ["values", "indices"], {"axis": -1, "largest": 1, "sorted": 0})]
+    with pytest.raises(_plan.Unsupported, match="does not sort"):
+        plan_of(unsorted, *arguments[1:], x=(1, 5))
 
 
 def test_loops_are_refused():

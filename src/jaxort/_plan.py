@@ -291,7 +291,10 @@ class _Planner:
         return None
 
     def node(self, op_type: str, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
-        if len(outputs) != 1:  # TopK: every operator that the plan knows has one output
+        if op_type == "TopK":
+            self.top_k(inputs, outputs, attributes)
+            return
+        if len(outputs) != 1:  # every other operator that the plan knows has one output
             raise Unsupported(f"the operator {op_type}")
         (output,) = outputs
         shape, dtype = self.known[inputs[0]]
@@ -369,6 +372,19 @@ class _Planner:
             self.add(op_type, inputs, output, np.broadcast_shapes(*map(self.shape, inputs)), dtype, **kept)
         else:
             raise Unsupported(f"the operator {op_type}")
+
+    def top_k(self, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
+        """TopK as a step that gives the indices (the lower index first among equal values, as in ONNX), and the values
+        gathered at them."""
+        values, indices = outputs
+        shape, dtype = self.known[inputs[0]]
+        if not attributes.get("sorted", 1):
+            raise Unsupported("TopK that does not sort")
+        axis = attributes.get("axis", -1) % len(shape)
+        k = int(self.constant(inputs[1], "TopK").item())
+        result = tuple(k if dim == axis else size for dim, size in enumerate(shape))
+        self.add("TopK", inputs[:1], indices, result, I64, axis=axis, k=k, largest=int(attributes.get("largest", 1)))
+        self.add("GatherElements", [inputs[0], indices], values, result, dtype, axis=axis)
 
     def reduce(self, op: str, inputs: list[str], output: str, axes: list[int], keepdims: bool, dtype: np.dtype) -> None:
         shape = [1 if axis in axes else size for axis, size in enumerate(self.shape(inputs[0]))]
