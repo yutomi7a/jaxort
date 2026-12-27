@@ -200,6 +200,14 @@ def test_constant_shifts_fold():
     np.testing.assert_array_equal(folded("BitwiseNot", [np.array([0, -1], np.int32)], (2,), np.dtype(np.int32), {}), [-1, 0])
 
 
+# The trigonometric and hyperbolic functions and their inverses (jax-js has its own formulas, see _jax_js.py).
+@pytest.mark.parametrize("name", ["tan", "arcsin", "arccos", "arctan", "sinh", "cosh", "arcsinh", "arccosh", "arctanh"])
+def test_trigonometric_functions_are_planned(name):
+    function = getattr(jnp, name)
+    plan = make(function, np.linspace(1.5, 2.5, 4, dtype=np.float32) if name == "arccosh" else np.linspace(-0.5, 0.5, 4, dtype=np.float32))[1]
+    assert len(plan.steps) == 1
+
+
 # jnp.cumsum: float32 and int32 as they are (float32 is added in float64), bool as int32.
 @pytest.mark.parametrize("dtype", [np.float32, np.int32, np.bool_])
 def test_cumulative_sums_are_planned(dtype):

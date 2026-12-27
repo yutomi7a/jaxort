@@ -82,6 +82,7 @@ Results are less exact than on onnxruntime, so use `init_web` where the last ulp
   Functions such as `log` are the GPU's own, which are less accurate; `betaln(1e6, 1)`, a small difference of large terms,
   was off by 0.3%. Subnormal numbers become 0.
 - A quotient may be off by one ulp, and the sign of 0 is not kept.
+- `sin`, `cos` and `tan` are wrong for |x| of 1e10 and more: `sin(1e20)` was -3.3e27, and `sin(1e30)` -inf.
 
 The files are checked against `JAX_JS_FILES` (in `jaxort._jax_js`) as those of onnxruntime-web are.
 

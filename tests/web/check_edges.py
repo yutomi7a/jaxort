@@ -30,12 +30,16 @@ def text(value):
 
 
 unary = {"nan_to_num": jnp.nan_to_num, "isnan": jnp.isnan, "isinf": jnp.isinf, "isposinf": jnp.isposinf, "exp": jnp.exp,
-         "log": jnp.log, "abs": jnp.abs, "sign": jnp.sign, "round": jnp.round, "floor": jnp.floor, "sqrt": jnp.sqrt}
+         "log": jnp.log, "abs": jnp.abs, "sign": jnp.sign, "round": jnp.round, "floor": jnp.floor, "sqrt": jnp.sqrt,
+         "arcsin": jnp.arcsin, "arccos": jnp.arccos, "arctan": jnp.arctan, "sinh": jnp.sinh,
+         "cosh": jnp.cosh, "arcsinh": jnp.arcsinh, "arccosh": jnp.arccosh, "arctanh": jnp.arctanh}
 binary = {"divide": jnp.divide, "add": jnp.add, "multiply": jnp.multiply, "maximum": jnp.maximum, "minimum": jnp.minimum,
-          "equal": jnp.equal, "less": jnp.less,
+          "equal": jnp.equal, "less": jnp.less, "arctan2": jnp.arctan2,
           "less_equal": jnp.less_equal, "greater": jnp.greater, "greater_equal": jnp.greater_equal, "where": lambda a, b: jnp.where(a > b, a, b)}
 integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "add": jnp.add, "multiply": jnp.multiply,
            "less": jnp.less, "left_shift": jnp.left_shift, "right_shift": jnp.right_shift}
+MODERATE = numpy.array([1e-7, 1e-4, 0.1, 0.5, 0.9, 0.999, 1.001, 1.5, 3.0, 20.0, 88.0, 3000.0, 1e20], numpy.float32)
+MODERATE = numpy.concatenate([MODERATE, -MODERATE])
 # Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
 UINTS = INTS.view(numpy.uint32)
 UINT_LEFT, UINT_RIGHT = INT_LEFT.view(numpy.uint32), INT_RIGHT.view(numpy.uint32)
@@ -43,6 +47,11 @@ results = {
     **{f"unary {name}": text(jax.jit(f)(EDGES)) for name, f in unary.items()},
     **{f"binary {name}": text(jax.jit(f)(LEFT, RIGHT)) for name, f in binary.items()},
     **{f"integer {name}": text(jax.jit(f)(INT_LEFT, INT_RIGHT)) for name, f in integer.items()},
+    # jax-js's sin and cos, and so tan, are wrong from |x| = 1e10 on (see the browser guide), a GPU's from less.
+    "tan": text(jax.jit(jnp.tan)(numpy.where(numpy.abs(EDGES) <= 80, EDGES, 1.0))),
+    # Moderate values, where jax-js's own sinh, arctanh, ... lost most digits (sinh(1e-7), arctanh(1e-7)) or overflowed
+    # (cosh(88), arccosh(1e20)).
+    **{f"accurate {name}": text(jax.jit(f)(MODERATE)) for name, f in unary.items() if name.startswith(("arc", "sinh", "cosh"))},
     "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
     "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
     "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),

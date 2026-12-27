@@ -12,6 +12,7 @@ What differs from onnxruntime:
 
 - WebGPU has no float64, so there the sums that jaxort computes in float64 are computed in float32.
 - jax-js divides by multiplying by the reciprocal, so a quotient may be off by one ulp.
+- jax-js's sin and cos do not reduce large arguments exactly: from |x| = 1e10 on they are wrong (sin(1e20) = -3.3e27).
 - jax-js drops additions of 0 and products with 1, so -0 may become 0 and the reverse.
 - Gradients of gathers (ScatterElements) run on WebAssembly, also with `device="webgpu"` (see `_choose_device`).
 - WGSL lets a GPU assume that there is no nan: jax-js's `isnan` was False for every nan on Firefox with an AMD GPU, and
@@ -129,6 +130,45 @@ _JS_HELPERS = """
     return x.slice(...args);
   };
 
+  // The inverse and hyperbolic functions from asin, atan, exp, expm1 and log1p, within 3 ulp of float64 on WebAssembly.
+  // jax-js's own lose most digits near 0 (sinh, arctanh: (e^x - e^-x) / 2, log((1 + x) / (1 - x))), near 1 (arccos:
+  // pi / 2 - asin) or for large values (cosh(89) and arccosh(2e19) are inf, arcsinh(-3057) is -inf).
+  // A GPU may drop a nan in the branches of a where: keep it by its bits.
+  const keepNan = (f) => (x) => x.dtype === 'float32' ? np.where(isNan(x.ref), NaN, f(x)) : f(x);
+  const signed = (x, magnitude) => np.where(np.less(x, 0), magnitude.ref.neg(), magnitude);
+  const acos = keepNan((x) => {
+    const upper = np.arcsin(np.sqrt(np.subtract(1, x.ref).mul(0.5))).mul(2);  // 2 asin(sqrt((1 - x) / 2)) for x > 1/2
+    const lower = np.subtract(Math.PI, np.arcsin(np.sqrt(x.ref.add(1).mul(0.5))).mul(2));  // pi - ... for x < -1/2
+    const middle = np.subtract(Math.PI / 2, np.arcsin(x.ref));
+    return np.where(np.greater(x.ref, 0.5), upper, np.where(np.less(x, -0.5), lower, middle));
+  });
+  // With h = e^(|x| / 2), e^|x| / 2 = h (h / 2) does not overflow before the result does (sinh(89) = 2.2e38).
+  const sinh = keepNan((x) => {
+    const a = np.abs(x.ref), h = np.exp(a.ref.mul(0.5));
+    const small = np.expm1(a.ref).sub(np.expm1(a.ref.neg())).mul(0.5);
+    const large = h.ref.mul(h.ref.mul(0.5)).sub(np.reciprocal(h.ref.mul(h)).mul(0.5));
+    return signed(x, np.where(np.less(a, 1), small, large));
+  });
+  const cosh = keepNan((x) => {
+    const h = np.exp(np.abs(x).mul(0.5));
+    return h.ref.mul(h.ref.mul(0.5)).add(np.reciprocal(h.ref.mul(h)).mul(0.5));
+  });
+  // asinh(a) = log1p(a + a^2 / (1 + sqrt(1 + a^2))), and log(a) + log(2) where a^2 would overflow.
+  const asinh = keepNan((x) => {
+    const a = np.abs(x.ref), square = a.ref.mul(a.ref);
+    const moderate = np.log1p(a.ref.add(square.ref.div(np.sqrt(square.add(1)).add(1))));
+    return signed(x, np.where(np.greater(a.ref, 2 ** 28), np.log(a).add(Math.LN2), moderate));
+  });
+  // acosh(x) = log1p(t + sqrt(t (t + 2))) with t = x - 1, exact near 1; nan below 1.
+  const acosh = keepNan((x) => {
+    const t = x.ref.sub(1), moderate = np.log1p(t.ref.add(np.sqrt(t.ref.mul(t.add(2)))));
+    return np.where(np.less(x.ref, 1), NaN, np.where(np.greater(x.ref, 2 ** 28), np.log(x).add(Math.LN2), moderate));
+  });
+  const atanh = keepNan((x) => {  // atanh(a) = log1p(2 a / (1 - a)) / 2; nan above 1, where a GPU's log1p was not
+    const a = np.abs(x.ref);
+    return np.where(np.greater(a.ref, 1), NaN, signed(x, np.log1p(a.ref.mul(2).div(np.subtract(1, a))).mul(0.5)));
+  });
+
   const OPS = {
     Reshape: ([x], _, shape) => x.reshape(shape),
     Expand: ([x], _, shape) => np.broadcastTo(x, shape),
@@ -189,7 +229,9 @@ _JS_HELPERS = """
       ? jax.lax.bitcastConvertType(np.bitwiseAnd(bits(a), uint(0x7fffffff)), 'float32') : np.abs(a)), Floor: unary((a) => np.floor(a)),
     Ceil: unary((a) => np.ceil(a)), Round: unary((a) => np.rint(a)), Exp: unary((a) => np.exp(a)),
     Log: unary((a) => np.log(a)), Sqrt: unary((a) => np.sqrt(a)), Sin: unary((a) => np.sin(a)),
-    Cos: unary((a) => np.cos(a)), Tanh: unary((a) => np.tanh(a)), Reciprocal: unary((a) => np.reciprocal(a)),
+    Cos: unary((a) => np.cos(a)), Tan: unary((a) => np.tan(a)), Asin: unary((a) => np.arcsin(a)), Acos: unary(acos),
+    Atan: unary((a) => np.arctan(a)), Sinh: unary(sinh), Cosh: unary(cosh), Tanh: unary((a) => np.tanh(a)),
+    Asinh: unary(asinh), Acosh: unary(acosh), Atanh: unary(atanh), Reciprocal: unary((a) => np.reciprocal(a)),
     Erf: unary((a) => jax.lax.erf(a)),
     CumSum: ([x], { axis }) => np.cumsum(x, axis),
     ReduceSum: reduction((x, axes) => np.sum(x, axes)), ReduceProd: reduction((x, axes) => np.prod(x, axes)),
