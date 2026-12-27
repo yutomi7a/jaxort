@@ -31,12 +31,21 @@ On 2026-12-27:
   - avoiding the Sigmoid kernel (`_sigmoid` in `_trace/_special.py`)
 - jaxodide (`../jaxodide`, direction C of ADR 0001) runs real JAX on onnxruntime-web, and onnxruntime in CPython. It
   copied jaxort's `_onnx.py` and `_runtime.py` at 0f303614. Since then they changed in jaxort only to choose the
-  jax-js backend. On 2026-12-27 jaxodide has no lowering yet for several primitives that jaxort implements:
-  - `erfc`, `digamma`, `igamma`, `random_gamma_grad`
-  - `cholesky`, `triangular_solve`, `lu`
-  - `tan`, `sinh`, `asinh`, `acosh`, `atanh`
-
-  jaxort also knows onnxruntime's kernels, from the workarounds above and from its tests against JAX.
+  jax-js backend. jaxodide lowers each primitive with XLA's semantics as the specification, compares its results with
+  JAX's by their bytes, and uses JAX's own decomposition of a primitive where JAX has one (`mlir.lower_fun`). On
+  2026-12-27, of the functions that jaxort implements and jaxodide does not lower yet:
+  - JAX 0.12.2 decomposes `erfc`, `lgamma`, `digamma`, `igamma` and `igammac` itself, and `lu` has a generic
+    decomposition (`_lu_python`). `random_gamma_grad` is not a primitive: it is written with other `lax` operations.
+    jaxodide needs none of jaxort's versions of these.
+  - `cholesky` and `triangular_solve` are LAPACK calls on CPU, which ONNX cannot make; jaxodide needs lowerings of its
+    own. jaxort records both as ONNX Loops over rows (`_linalg.py`). `cholesky` is missing in 4 of the doctests of
+    jaxodide's target set, `lu` in 3.
+  - `tan`, `sinh`, `asinh`, `acosh`, `atanh`, `expm1`, `log2`, `exp2` and `atan2` are single StableHLO or CHLO
+    operations. jaxort's formulas aim at float32 accuracy (several are computed in float64 and rounded once), not at
+    XLA's bits, so they can serve jaxodide as references, not as its lowerings.
+  - What jaxort found about onnxruntime's kernels (Where's -0.0, integer Div on 0 and INT_MIN / -1, NaN in ReduceMax
+    and ReduceMin, TopK's order of equal values, integer reductions) is already in jaxodide's lowering
+    (`AVOIDED_KERNELS` and its comments).
 
 ## Decision
 
@@ -59,8 +68,8 @@ light as possible. Within that target, memo models should run unchanged.
   - **c.** The fallback to onnxruntime-web is removed, and jaxort no longer downloads it. Before that, every memo
     example has to run on jax-js. A model that jax-js still cannot run then raises an error that says why.
 - **Before onnxruntime-specific code is removed, what jaxodide can use is handed over to it.** The candidates are:
-  - the lowerings of the primitives listed above, with their tests against JAX
-  - what jaxort's workarounds and tests found about onnxruntime's kernels
+  - the ONNX Loops of `cholesky` and `triangular_solve` (`_linalg.py`), with their tests against JAX
+  - jaxort's formulas for the functions listed above, as references
   - the edge-value checks (`tests/web/check_edges.py`)
   - the jax-js backend (`_plan.py`, `_jax_js.py`), if jaxodide wants to run on jax-js too
 
