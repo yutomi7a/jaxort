@@ -10,7 +10,7 @@ import numpy as np
 from . import _graph
 from ._arithmetic import add, equal, greater_equal, less, logical_and, logical_or, mod, multiply, subtract
 from ._array import Traced, _as_constant
-from ._elementwise import clip
+from ._elementwise import clip, minimum
 from ._primitives import _batch_const, _cast, _contains_traced, _first_traced, _normalize_axes, ndim, shape
 from ._reductions import any as _any, argmax
 from ._select import where
@@ -24,6 +24,7 @@ from ._types import (
     I32,
     I64,
     ShapeLike,
+    U32,
     _NamedFunction,
     _canonical_dtype,
     _int_list,
@@ -71,6 +72,15 @@ def _gather_const(table: ConstantLike, key: Sequence[Any]) -> Traced:
 # Returns (flat_index, stride), where stride is the product of the indexed axis sizes.
 # Negative indices count from the end of their axis. As in JAX, every index is then clamped into its axis, constant
 # ones included: without the clamp, x[0, 5] on shape (2, 3) would read x[1, 2], one row further on.
+def _signed_index(index: Array, size: int) -> Array:
+    """A traced uint32 index as int32, so that it can be compared and clipped as a signed one. Above 2^31 it would be
+    negative in int32 (as in the int32 that jax-js computes int64 in), so it is lowered to `size` first, which is out
+    of range as the index was."""
+    if isinstance(index, Traced) and index.dtype == U32:
+        return _cast(cast(Traced, minimum(index, np.uint32(size))), I32)  # min(u, d) < 2^31
+    return index
+
+
 def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, int]:
     flat_index: ArrayLike | None = None
     stride = 1
@@ -79,7 +89,7 @@ def _flat_index(shape: Sequence[int], key: Sequence[Any]) -> tuple[ArrayLike, in
         if isinstance(index, slice) or index is None or index is Ellipsis:
             raise NotImplementedError("mixing slices and traced indices")
         if isinstance(index, Traced):
-            wide_index = _cast(index, I64)
+            wide_index = _cast(cast(Traced, _signed_index(index, size)), I64)
             index = clip(where(wide_index < 0, wide_index + size, wide_index), 0, size - 1)  # i < 0 -> i + d, then clamp
         else:
             index = np.asarray(index, dtype=np.int64)
@@ -169,6 +179,7 @@ def take(a: ArrayLike, indices: ArrayLike, axis: int | None = None, out: None = 
     if mode == "wrap":
         indices = mod(indices, size)  # i mod d in [0, d)
     else:
+        indices = _signed_index(indices, size)
         if mode == "fill":
             indices = where(less(indices, 0), add(indices, size), indices)  # i < 0 -> i + d
             invalid = logical_or(less(indices, 0), greater_equal(indices, size))  # i outside [0, d)
@@ -395,7 +406,7 @@ def _at_set(x: ArrayLike, key: Any, values: ArrayLike) -> Array:
             raise NotImplementedError("a traced boolean mask as an index: its length is only known at run time, use jnp.where")
         if isinstance(entry, Traced) and entry.dtype.kind not in "iu":
             raise TypeError(f"indices must be integers, not {entry.dtype}")
-        index = _cast(entry, I64) if isinstance(entry, Traced) else np.asarray(entry).astype(np.int64)
+        index = _cast(cast(Traced, _signed_index(entry, dim_size)), I64) if isinstance(entry, Traced) else np.asarray(entry).astype(np.int64)
         index = where(less(index, 0), add(index, dim_size), index)  # i < 0 -> i + d
         in_range = logical_and(greater_equal(index, 0), less(index, dim_size))
         valid = in_range if valid is None else logical_and(valid, in_range)

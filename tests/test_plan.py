@@ -219,11 +219,15 @@ def test_uint32_reductions_are_planned(name):
     assert any(step.op == "Cast" and step.dtype == np.int64 for step in plan.steps)
 
 
-# An index is compared with 0 and clipped. 2^31 would become -2^31 in int32, so x[2^31] would give x[0], where JAX
-# clips it to the last element.
-def test_uint32_indices_are_refused():
-    with pytest.raises(_plan.Unsupported, match="cast from uint32 to int64"):
-        make(lambda table, index: table[index], np.arange(4, dtype=np.float32), np.array([1, 2], np.uint32))
+# A uint32 index is lowered to the size and cast to int32 before it is compared and clipped: as int32, 2^31 would be
+# -2^31, and x[2^31] would give x[0], where JAX clips it to the last element.
+@pytest.mark.parametrize("function", [
+    lambda table, index: table[index], lambda table, index: jnp.take(table, index),
+    lambda table, index: jnp.take_along_axis(table, index, axis=0), lambda table, index: table.at[index].set(0.0)],
+    ids=["index", "take", "take_along_axis", "at_set"])
+def test_uint32_indices_are_planned(function):
+    plan = make(function, np.arange(4, dtype=np.float32), np.array([1, 2**31], np.uint32))[1]
+    assert any(step.op == "Min" and step.dtype == np.uint32 for step in plan.steps)
 
 
 # A uint32 value or an int64 constant outside int32 may be used where it wraps (in Add, Sub or Mul, then cast back to

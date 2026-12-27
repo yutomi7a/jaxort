@@ -225,6 +225,26 @@ def test_traced_index_out_of_bounds_is_clamped(name):
                       jax.vmap(theirs, in_axes=(None, 0))(BLOCK, stacked), exact=True)
 
 
+# uint32 indices at and above 2^31, which are negative as int32: clamped, filled or dropped like any index out of range.
+UINT32_INDICES = np.array([0, 1, 2**31 - 1, 2**31, 2**32 - 1, 2], dtype=np.uint32)
+UINT32_INDEXING = {
+    "flat": lambda module, x, i: x.ravel()[i],
+    "two_axes": lambda module, x, i: x[i, i[::-1]],
+    "take": lambda module, x, i: module.take(x, i, axis=2),
+    "take_clip": lambda module, x, i: module.take(x, i, axis=2, mode="clip"),
+    "take_wrap": lambda module, x, i: module.take(x, i, axis=2, mode="wrap"),
+    "take_along_axis": lambda module, x, i: module.take_along_axis(x, i.reshape(1, 1, 6), axis=2),
+    "at_set": lambda module, x, i: x.ravel().at[i].set(-1.0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(UINT32_INDEXING))
+def test_uint32_indices(name):
+    function = UINT32_INDEXING[name]
+    assert_tree_close(jaxort.jit(lambda x, i: function(jnp, x, i))(BLOCK, UINT32_INDICES),
+                      jax.jit(lambda x, i: function(jax.numpy, x, i))(BLOCK, UINT32_INDICES), exact=True)
+
+
 # The gradient of a clamped read goes to the element that was read.
 def test_traced_index_out_of_bounds_grad():
     for index in (5, -4):

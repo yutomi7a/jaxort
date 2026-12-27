@@ -222,7 +222,7 @@ def vander(x: ArrayLike, N: int | None = None, increasing: bool = False) -> Arra
 
 def take_along_axis(arr: ArrayLike, indices: ArrayLike, axis: int | None, mode: str | None = None, fill_value: ArrayLike | None = None) -> Array:
     """Pick, along `axis`, the elements that `indices` name, for every position of the other axes (what argsort gives)."""
-    from ._indexing import _default_fill
+    from ._indexing import _default_fill, _signed_index
     index = array(indices)
     if axis is None:
         if index.ndim != 1:
@@ -243,6 +243,7 @@ def take_along_axis(arr: ArrayLike, indices: ArrayLike, axis: int | None, mode: 
     value = broadcast_to(value, tuple(size if i == dim else s for i, s in enumerate(target)))
     target[dim] = index.shape[dim]
     index = broadcast_to(index, tuple(target))
+    index = _signed_index(index, size)
     index = where(less(index, 0), index + size, index)  # a negative index counts from the end once, in both modes
     invalid = logical_or(less(index, 0), greater_equal(index, size)) if mode == "fill" else None
     index = clip(index, 0, size - 1)

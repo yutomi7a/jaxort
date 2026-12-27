@@ -64,6 +64,11 @@ results = {
     # uint32 is summed in int64 and shifted into int32 by u - 2^31 for max and argmax, which jax-js computes in int32.
     **{f"integer uint32 {name}": text(jax.jit(getattr(jnp, name))(UINTS))
        for name in ("sum", "prod", "max", "min", "argmax", "argmin", "cumsum")},
+    # uint32 indices from 2^31 on, which are negative as int32: clipped, filled with nan or dropped.
+    "uint32 index": text(jax.jit(lambda x, i: x[i])(EDGES, UINTS)),
+    "uint32 take": text(jax.jit(lambda x, i: jnp.take(x, i))(EDGES, UINTS)),
+    "uint32 take_along_axis": text(jax.jit(lambda x, i: jnp.take_along_axis(x, i, axis=0))(EDGES, UINTS)),
+    "uint32 at set": text(jax.jit(lambda x, i: x.at[i].set(5.0))(EDGES, UINTS)),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
