@@ -296,34 +296,78 @@ _JS_HELPERS = """
   const regrouped = new Set(['Add', 'Sub', 'Mul']);
   const keepRounded = (x) => x.dtype === 'float32' ? jax.lax.bitcastConvertType(bits(x), 'float32') : x;
 
-  // steps: [[op, input names, output name, attributes, shape, dtype]]; constants: [[name, dtype, shape, bytes]].
   // jax-js counts references: every use of a value consumes one, so each use takes a new one with `.ref`.
-  // stored: names of values that jax-js must compute once and keep in memory. It fuses steps into one loop, where it would
-  // compute them again for every element. It always stores results, so they are returned too, and dropped after the run.
-  helpers.compile = (stepsJson, constants, outputs, stored, device) => {
-    const steps = JSON.parse(stepsJson);
-    const missing = steps.find(([op]) => !OPS[op]);
+  // A while loop: its body, compiled on its own, is called from here as long as the condition, read back each
+  // iteration, holds. The final carries are a bundle that LoopOutput steps take apart.
+  const runLoop = (body, arrays, { carries: count, body_inputs: names }) => {
+    let carries = arrays.slice(0, count), condition = arrays[count];
+    const free = arrays.slice(count + 1);
+    for (let iteration = 0; condition.ref.dataSync()[0]; iteration++) {
+      const inputs = [np.array(new Int32Array([iteration]), { shape: [], dtype: 'int32' }), condition, ...carries,
+        ...free.map((value) => value.ref)];
+      [condition, ...carries] = body(Object.fromEntries(names.map((name, index) => [name, inputs[index]])));
+    }
+    condition.dispose();
+    for (const value of free) value.dispose();
+    return { items: carries, get ref() { return this; } };
+  };
+
+  // steps: [[op, input names, output name, attributes, shape, dtype]]; constants: [[name, dtype, shape, bytes]].
+  // A function of the inputs that returns the arrays of `outputs`, jitted unless the steps hold a Loop: jit cannot read
+  // the condition back. Without jit, each value that is not returned is disposed here.
+  const build = (steps, outputs, held, device, compiled) => {
+    const missing = steps.find(([op]) => !OPS[op] && op !== 'Loop' && op !== 'LoopOutput');
     if (missing) throw new Error(`jaxort has no jax-js version of ${missing[0]}`);
-    const held = constants.map(([name, dtype, shape, bytes]) => [name, toArray(dtype, shape, bytes, device)]);
-    const constant = new Set(constants.map(([name]) => name));
-    const body = (inputs) => {
-      const values = new Map([...held, ...Object.entries(inputs)]);
+    const constant = new Set(held.map(([name]) => name));
+    const bodies = new Map(steps.filter(([op]) => op === 'Loop').map(([, , output, attributes]) =>
+      [output, build(attributes.body, attributes.body_outputs, held, device, compiled)]));
+    const eager = bodies.size > 0;
+    const run = (inputs) => {
+      const values = new Map([...held, ...Object.entries(inputs)]), bundles = [];
       for (const [op, names, output, attributes, shape, dtype] of steps) {
+        if (op === 'Loop') {
+          const bundle = runLoop(bodies.get(output), names.map((name) => values.get(name).ref), attributes);
+          bundles.push(bundle);
+          values.set(output, bundle);
+          continue;
+        }
+        if (op === 'LoopOutput') {
+          const bundle = values.get(names[0]);
+          values.set(output, bundle.items[attributes.index]);
+          bundle.items[attributes.index] = null;
+          continue;
+        }
         const target = dtypeOf(dtype, device);
         let result = OPS[op](names.map((name) => values.get(name).ref), attributes, shape, target);
         if (regrouped.has(op) && names.some((name) => constant.has(name))) result = keepRounded(result);
         values.set(output, result.dtype === target ? result : result.astype(target));
       }
-      return [...outputs, ...stored].map((name) => values.get(name).ref);
+      const results = outputs.map((name) => values.get(name).ref);
+      if (eager) {
+        for (const [name, value] of values) if (!constant.has(name) && !value.items) value.dispose();
+        for (const bundle of bundles) for (const item of bundle.items) if (item) item.dispose();
+      }
+      return results;
     };
+    if (eager) return run;
+    const jitted = jax.jit(run);
+    compiled.push(jitted);
+    return jitted;
+  };
+  // stored: names of values that jax-js must compute once and keep in memory. It fuses steps into one loop, where it would
+  // compute them again for every element. It always stores results, so they are returned too, and dropped after the run.
+  helpers.compile = (stepsJson, constants, outputs, stored, device) => {
+    const held = constants.map(([name, dtype, shape, bytes]) => [name, toArray(dtype, shape, bytes, device)]);
+    const compiled = [];
+    const call = build(JSON.parse(stepsJson), [...outputs, ...stored], held, device, compiled);
     const key = String(helpers.count++);
-    helpers.programs[key] = { call: jax.jit(body), held, device, outputCount: outputs.length };
+    helpers.programs[key] = { call, compiled, held, device, outputCount: outputs.length };
     return key;
   };
   helpers.release = (key) => {
     const program = helpers.programs[key];
     delete helpers.programs[key];
-    program.call.dispose();
+    for (const jitted of program.compiled) jitted.dispose();
     for (const [, array] of program.held) array.dispose();
   };
   const call = (key, feeds) => {
@@ -379,7 +423,7 @@ class _Program:
         shapes = {step.output: step.shape for step in plan.steps}
         computed = [name for name, _ in plan.outputs if name in shapes]
         self.shapes = {name: shapes[name] for name in computed}
-        used = {name for step in plan.steps for name in step.inputs}
+        used = {name for step in plan.steps for name in (*step.inputs, *step.attributes.get("constants", ()))}
         self.used = used  # the plan reads no empty input, which jax-js could not make an array of
         steps = json.dumps([[step.op, step.inputs, step.output, step.attributes, step.shape, step.dtype.name]
                        for step in plan.steps])
@@ -436,8 +480,9 @@ class JaxJsBackend:
     def _choose_device(self, plan: _plan.Plan) -> str:
         # jax-js adds float32 into a scatter with a WGSL function that takes a pointer to storage, which needs the
         # unrestricted_pointer_parameters extension: Firefox rejected the shader. WebAssembly is always loaded.
-        # The remainder of floats is exact only in float64, which WebGPU does not have.
-        if any(step.op == "ScatterElements" or step.op == "Mod" and step.dtype.kind == "f" for step in plan.steps):
+        # The remainder of floats is exact only in float64, which WebGPU does not have. A Loop reads its condition back
+        # each iteration, which a GPU can only do asynchronously. Their bodies are WebAssembly's too.
+        if any(step.op in ("ScatterElements", "Loop") or step.op == "Mod" and step.dtype.kind == "f" for step in plan.steps):
             return "wasm"
         if self.device != "auto":
             return self.device

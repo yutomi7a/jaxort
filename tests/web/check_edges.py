@@ -149,6 +149,17 @@ results = {
     "grad through scan": text(jax.jit(jax.grad(lambda x: jax.lax.scan(lambda carry, value: (jnp.sin(carry) * value, carry), 1.0,
                                                                       x)[0]))(MODERATE[:6])),
     "map": text(jax.jit(lambda x: jax.lax.map(lambda row: row.sum() * row, x.reshape(2, 7)))(EDGES)),
+    # While loops are called from JavaScript on WebAssembly.
+    "while_loop": text(jax.jit(lambda x: jax.lax.while_loop(lambda v: v.sum() < 100, lambda v: v * 2 + 1, x))(EDGES[3:6])),
+    "while_loop with an outer value": text(jax.jit(lambda x, s: jax.lax.while_loop(lambda v: v[0] < s, lambda v: v + s * 0.25, x))(
+        EDGES[3:6], EDGES[7])),
+    "while_loop of no iterations": text(jax.jit(lambda x: jax.lax.while_loop(lambda v: v.sum() < 0, lambda v: v * 2, x))(EDGES[3:6])),
+    "vmap of while_loop": text(jax.vmap(lambda v: jax.lax.while_loop(lambda c: c < 10, lambda c: c * 2, v))(EDGES[[3, 5, 7]])),
+    "gamma": text(jax.jit(lambda key: jax.random.gamma(key, jnp.array([0.3, 2.5, 40.0]), (2, 3)))(jax.random.PRNGKey(7))),
+    "beta": text(jax.jit(lambda key: jax.random.beta(key, 2.0, 3.0, (4,)))(jax.random.PRNGKey(7))),
+    "dirichlet": text(jax.jit(lambda key: jax.random.dirichlet(key, jnp.array([1.0, 2.0, 3.0])))(jax.random.PRNGKey(7))),
+    "integer poisson": text(jax.jit(lambda key: jax.random.poisson(key, jnp.array([0.5, 3.0, 30.0, 300.0]), (2, 4)))(
+        jax.random.PRNGKey(7))),
     "integer random bits": text(jax.jit(lambda key: jax.random.bits(jax.random.split(key)[1], (5,)))(jax.random.PRNGKey(7))),
     "random uniform": text(jax.jit(lambda key: jax.random.uniform(key, (5,)))(jax.random.PRNGKey(7))),
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),

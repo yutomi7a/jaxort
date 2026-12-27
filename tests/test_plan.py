@@ -239,11 +239,32 @@ def test_counted_loops_are_unrolled(function, shape):
     assert plan.steps[-1].output == output[0] and plan.steps[-1].shape == shape
 
 
-def test_loops_that_cannot_be_unrolled_are_refused():
-    with pytest.raises(_plan.Unsupported, match="runs while a condition holds"):
-        make(lambda x: jaxort.lax.while_loop(lambda value: value < 10, lambda value: value * 2, x), np.float32(1.0))
+# A while loop is a Loop step: its body planned once, called by the runtime with the iteration, the condition, the
+# carries and the outer values that it reads, as long as the condition holds. LoopOutput steps take the results out.
+def test_while_loops_are_loop_steps():
+    from jaxort import _jax_js
+    backend = object.__new__(_jax_js.JaxJsBackend)
+    backend.device, backend.devices = "webgpu", ["wasm", "webgpu"]
+    plan = make(lambda x, s: jaxort.lax.while_loop(lambda value: value < s, lambda value: value * 2 + s, x),
+                np.float32(1.0), np.float32(10.0))[1]
+    (loop,) = [step for step in plan.steps if step.op == "Loop"]
+    assert "x1" in loop.inputs and "x1" in loop.attributes["body_inputs"]  # s, read by the body
+    assert [step.op for step in plan.steps if step.inputs == [loop.output]] == ["LoopOutput"]
+    assert backend._choose_device(plan) == "wasm"  # the condition is read back each iteration
+
+
+# A counted loop too long to unroll is refused: called from the runtime, a scan of 3,000 steps took 6.3 s a run on jax-js.
+def test_loops_too_long_to_unroll_are_refused():
     with pytest.raises(_plan.Unsupported, match="too long to unroll"):
         make(lambda x: jaxort.lax.fori_loop(0, _plan.UNROLL_LIMIT, lambda _, value: value * 2, x), np.float32(1.0))
+
+
+def test_while_loops_in_unrolled_loops_have_names_of_their_own():
+    def function(x):
+        return jaxort.lax.fori_loop(0, 3, lambda i, value: jaxort.lax.while_loop(lambda inner: inner < 100, lambda inner: inner * 3, value + i), x)
+    plan = make(function, np.float32(1.0))[1]
+    loops = [step for step in plan.steps if step.op == "Loop"]
+    assert len(loops) == 3 and len({name for loop in loops for name in loop.attributes["body_inputs"]}) == 3 * 3
 
 
 # threefry (jax.random with a key that is an argument) shifts uint32 values, and `~x` inverts the bits: both run on jax-js.

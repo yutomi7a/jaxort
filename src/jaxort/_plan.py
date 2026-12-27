@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from typing import Any
 
 import numpy as np
@@ -408,23 +408,24 @@ class _Planner:
         a counted loop (fori_loop, scan, map, the factorizations) with a trip count and a body that passes the condition
         on; a while loop has no trip count."""
         trip_count, condition, *initial = inputs
-        if not trip_count or condition and not (condition in self.constants and bool(self.constants[condition])):
-            raise Unsupported("a Loop that runs while a condition holds")
-        count = int(self.constant(trip_count, "Loop").item())
         iteration_input, condition_input, *carry_inputs = [name for name, _ in body.inputs]
         condition_output, *body_outputs = [name for name, _ in body.outputs]
-        producers = {output: node for node in body.nodes for output in node[2]}
-        if producers.get(condition_output, ("", [], [], {}))[:2] != ("Identity", [condition_input]):
-            raise Unsupported("a Loop that runs while a condition holds")
         for name, array in body.constants.items():
             self.constants[name] = array
             self.known[name] = (array.shape, array.dtype)
+        producers = {output: node for node in body.nodes for output in node[2]}
+        counted = bool(trip_count) and (not condition or condition in self.constants and bool(self.constants[condition])) and (
+            producers.get(condition_output, ("", [], [], {}))[:2] == ("Identity", [condition_input]))
+        if not counted:
+            self.while_loop(inputs, outputs, body)
+            return
+        count = int(self.constant(trip_count, "Loop").item())
+        if self.unrolled + count * len(body.nodes) > UNROLL_LIMIT:
+            raise Unsupported("a Loop too long to unroll")
         carries, stacked = list(initial), [[] for _ in body_outputs[len(initial):]]
         enclosing = self.renames
         for iteration in range(count):
             self.unrolled += len(body.nodes)
-            if self.unrolled > UNROLL_LIMIT:
-                raise Unsupported("a Loop too long to unroll")
             prefix = f"{outputs[0]}@{iteration}/"  # the Loop's first output is a name of its own
             self.constants[prefix + "iteration"] = np.array(iteration, I64)
             self.constants[prefix + "condition"] = np.array(True)
@@ -455,6 +456,58 @@ class _Planner:
             for iteration, value in enumerate(column):
                 self.add("Reshape", [value], f"{output}@{iteration}", (1, *shape), dtype)
             self.add("Concat", [f"{output}@{iteration}" for iteration in range(count)], output, (count, *shape), dtype, axis=0)
+
+    def while_loop(self, inputs: list[str], outputs: list[str], body: Model) -> None:
+        """A Loop that runs while a condition holds, which the runtime runs. Its body is planned once into steps of its
+        own, which a "Loop" step holds; "LoopOutput" steps take its results out. The body reads the iteration, the
+        condition, the carries and the values of the outer plan that it uses ("free").
+
+        A counted loop too long to unroll could run so too, but called so, a scan of 3,000 steps took 6.3 s a run on jax-js,
+        against 26 ms on onnxruntime-web (a while loop of 1,000 iterations of a small body: 66 ms, against 16 ms)."""
+        trip_count, condition, *initial = inputs
+        iteration_input, condition_input, *carry_inputs = [name for name, _ in body.inputs]
+        condition_output, *body_outputs = [name for name, _ in body.outputs]
+        if len(body_outputs) > len(initial):
+            raise Unsupported("a while Loop with outputs per iteration")
+        if trip_count:
+            raise Unsupported("a Loop with a trip count and a condition")
+        prefix = f"{outputs[0]}/"
+        body_inputs = [prefix + "iteration", prefix + "condition", *(f"{prefix}carry{index}" for index in range(len(initial)))]
+        self.known[body_inputs[0]], self.known[body_inputs[1]] = ((), I64), ((), BOOL)
+        for name, carry in zip(body_inputs[2:], initial):
+            self.known[name] = self.known[carry]
+        outer_steps, enclosing = self.steps, self.renames
+        self.steps = []
+        names = {**enclosing, iteration_input: body_inputs[0], condition_input: body_inputs[1],
+                 **dict(zip(carry_inputs, body_inputs[2:]))}
+        self.renames = names
+        try:
+            for op_type, node_inputs, node_outputs, node_attributes in body.nodes:
+                renamed = [names.get(name, name) for name in node_inputs]
+                names.update((name, prefix + name) for name in node_outputs)
+                self.node(op_type, renamed, [prefix + name for name in node_outputs], node_attributes)
+            body_steps = self.steps
+        finally:
+            self.steps, self.renames = outer_steps, enclosing
+        results = [names.get(name, name) for name in [condition_output, *body_outputs]]
+        for carry, result in zip(initial, results[1:]):
+            if self.known[result] != self.known[carry]:
+                raise Unsupported("a Loop whose carries change their shape or dtype")
+        body_steps, needed = _needed_steps(body_steps, [(name, BOOL) for name in results])
+        if any(0 in step.shape for step in body_steps):
+            raise Unsupported("an empty array")
+        # the results go to the next iteration, where any use may tell that one wrapped
+        _check_wide(body_steps, self.known, self.constants, escaping=set(results))
+        produced = {step.output for step in body_steps} | set(body_inputs)
+        free = sorted(name for name in needed if name not in produced and name not in self.constants)
+        loop = prefix + "loop"
+        self.known[loop] = ((), F32)  # stands for the results, which LoopOutput takes out
+        self.steps.append(Step("Loop", [*initial, condition, *free], loop, {
+            "body": [[step.op, step.inputs, step.output, step.attributes, list(step.shape), step.dtype.name] for step in body_steps],
+            "body_inputs": [*body_inputs, *free], "body_outputs": results, "carries": len(initial), "constants": sorted(name for name in needed if name in self.constants)}, (), F32))
+        for index, output in enumerate(outputs):
+            if output:
+                self.add("LoopOutput", [loop], output, *self.known[initial[index]], index=index)
 
     def top_k(self, inputs: list[str], outputs: list[str], attributes: dict[str, Any]) -> None:
         """TopK as a step that gives the indices (the lower index first among equal values, as in ONNX), and the values
@@ -533,7 +586,7 @@ def _integer_bounds(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, 
 
 
 def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...], np.dtype]],
-                constants: Mapping[str, np.ndarray]) -> None:
+                constants: Mapping[str, np.ndarray], escaping: Set[str] = frozenset()) -> None:
     """Raise unless every int64 and uint8 value may be computed in int32.
 
     jaxort widens to int64 where onnxruntime has no int32 kernel, or one that saturates, and to normalize indices.
@@ -552,7 +605,9 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
             consumers.setdefault(name, []).append((step, position))
 
     def may_wrap(step: Step) -> bool:
-        """Whether no use of the step's value can tell that it wrapped."""
+        """Whether no use of the step's value can tell that it wrapped (`escaping` values have uses elsewhere)."""
+        if step.output in escaping:
+            return False
         for consumer, position in consumers.get(step.output, ()):
             if consumer.op == "Cast":
                 if consumer.dtype not in (I32, U32):
@@ -612,7 +667,7 @@ def _needed_steps(steps: Sequence[Step], outputs: Sequence[tuple[str, np.dtype]]
     needed, kept = {name for name, _ in outputs}, []
     for step in reversed(steps):
         if step.output in needed:
-            needed.update(step.inputs)
+            needed.update(step.inputs, step.attributes.get("constants", ()) if step.op == "Loop" else ())
             kept.append(step)
     return kept[::-1], needed
 
