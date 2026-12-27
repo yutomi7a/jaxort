@@ -121,7 +121,7 @@ def _assert_same_edges(got, expected, subnormals):
     """Compare check_edges.py's results: nan, inf and every value, but not the sign of 0, which jax-js does not keep."""
     assert got.keys() == expected.keys()
     for name in expected:
-        if name.startswith("integer") or expected[name][0] in ("True", "False"):
+        if name.startswith("integer") or expected[name][:1] in (["True"], ["False"]) or not expected[name]:
             assert got[name] == expected[name], name
             continue
         values, references = numpy.array(got[name], float), numpy.array(expected[name], float)

@@ -203,6 +203,11 @@ _FOLD: dict[str, Callable[..., Any]] = {
 }
 
 
+# What a reduction over no elements gives (as in ONNX), and a product with an inner size of 0.
+_EMPTY_RESULTS = {"ReduceSum": 0.0, "ReduceProd": 1.0, "ReduceMax": -np.inf, "ReduceMin": np.inf, "ReduceLogSumExp": -np.inf,
+                  "MatMul": 0.0}
+
+
 def _axes(axes: Sequence[int] | np.ndarray, rank: int) -> list[int]:
     return sorted(int(axis) % rank for axis in axes)
 
@@ -230,6 +235,24 @@ class _Planner:
             **attributes: Any) -> None:
         shape = tuple(int(size) for size in shape)
         self.known[output] = (shape, dtype)
+        # Empty arrays are left to the planner: an empty result is a constant, and so is what a reduction or a product
+        # makes of an empty array, which depends only on the shapes. A runtime never sees an array without elements.
+        if 0 in shape:
+            self.constants[output] = np.zeros(shape, dtype)
+            return
+        empty = [name for name in inputs if 0 in self.shape(name)]
+        if empty and op == "Concat":
+            inputs = [name for name in inputs if name not in empty]
+        elif empty and op == "ScatterElements" and inputs[0] not in empty:  # no updates: the data as it is
+            op, inputs, attributes = "Reshape", inputs[:1], {}
+        elif empty:
+            if op not in _EMPTY_RESULTS:
+                raise Unsupported(f"{op} of an empty array")
+            fill = _EMPTY_RESULTS[op]
+            if dtype.kind != "f" and not np.isfinite(fill):  # the extremes of an integer type for -inf and inf
+                fill = np.iinfo(dtype).min if fill < 0 else np.iinfo(dtype).max
+            self.constants[output] = np.full(shape, fill, dtype)
+            return
         if all(name in self.constants for name in inputs):
             folded = self.fold(op, [self.constants[name] for name in inputs], shape, dtype, attributes)
             if folded is not None:

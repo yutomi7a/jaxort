@@ -173,14 +173,12 @@ def test_only_sums_with_a_constant_factor_and_a_small_table_are_factored():
         assert _plan.factor_sums(plan).steps == plan.steps
 
 
-def test_loops_and_empty_arrays_are_refused():
+def test_loops_are_refused():
     def loop(x):
         return jaxort.lax.fori_loop(0, 3, lambda _, value: value * 2, x)
 
     with pytest.raises(_plan.Unsupported, match="Loop"):
         make(loop, np.float32(1.0))
-    with pytest.raises(_plan.Unsupported, match="empty"):
-        make(lambda x: x + 1, np.zeros((0, 2), np.float32))
 
 
 # threefry (jax.random with a key that is an argument) shifts uint32 values, and `~x` inverts the bits: both run on jax-js.
@@ -215,6 +213,27 @@ def test_trigonometric_functions_are_planned(name):
 def test_log_sum_exp_is_planned(function):
     plan = make(function, np.arange(12, dtype=np.float32).reshape(3, 4))[1]
     assert "ReduceLogSumExp" in [step.op for step in plan.steps]
+
+
+# An empty array becomes a constant, and so does what a reduction or a product makes of one: no step is left with an
+# array that has no elements. jaxort's cumprod pads with empty pieces.
+@pytest.mark.parametrize(("function", "expected"), [
+    (lambda x: jnp.sum(x[:0]), 0.0), (lambda x: jnp.prod(x[:0]), 1.0), (lambda x: jnp.max(x[:0], initial=-2.0), -2.0),
+    (lambda x: x[:0].reshape(2, 0) @ x[:0].reshape(0, 3), np.zeros((2, 3))),
+    (lambda x: jnp.concatenate([x[:0], x]), np.arange(4.0)), (lambda x: x[:0] * 2, np.zeros(0)),
+    (jnp.cumprod, np.array([0.0, 0.0, 0.0, 0.0]))], ids=["sum", "prod", "max", "matmul", "concatenate", "result", "cumprod"])
+def test_empty_arrays_are_planned(function, expected):
+    values = np.arange(4, dtype=np.float32)
+    data, plan = make(function, values)
+    assert all(0 not in step.shape for step in plan.steps)
+    session = onnxruntime.InferenceSession(data)
+    np.testing.assert_array_equal(np.asarray(session.run(None, {"x0": values[None]})[0])[0], expected)
+
+
+def test_empty_arguments_are_planned():
+    plan = make(lambda x, y: jnp.sum(x) + y.sum(), np.zeros(0, np.float32), np.arange(3, dtype=np.float32))[1]
+    assert all(0 not in step.shape for step in plan.steps)
+    assert make(lambda x: x + 1, np.zeros((0, 2), np.float32))[1].steps == []  # an empty result: a constant
 
 
 # jnp.cumsum: float32 and int32 as they are (float32 is added in float64), bool as int32.

@@ -369,6 +369,7 @@ class _Program:
         computed = [name for name, _ in plan.outputs if name in shapes]
         self.shapes = {name: shapes[name] for name in computed}
         used = {name for step in plan.steps for name in step.inputs}
+        self.used = used  # the plan reads no empty input, which jax-js could not make an array of
         steps = json.dumps([[step.op, step.inputs, step.output, step.attributes, step.shape, step.dtype.name]
                        for step in plan.steps])
         constants = [_js_array(name, array) for name, array in plan.constants.items() if name in used]
@@ -474,7 +475,7 @@ class JaxJsBackend:
     def _run_program(self, program: _Program, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
         from pyodide.ffi import can_run_sync, run_sync, to_js
 
-        js_feeds = to_js([_js_array(name, array) for name, array in feeds.items()])
+        js_feeds = to_js([_js_array(name, array) for name, array in feeds.items() if name in program.used])
         # WebAssembly computes synchronously. A GPU is awaited, or read through a canvas where there is no JSPI.
         if program.device == "webgpu" and can_run_sync():
             outputs = run_sync(self.helpers.run(program.key, js_feeds))

@@ -73,6 +73,17 @@ results = {
     "logsumexp of all": text(jax.jit(jax.scipy.special.logsumexp)(EDGES[:11])),
     # fmod of float32 is exact, as onnxruntime's: pairs over the whole range, compared with NumPy here and on CPython.
     "integer fmod is exact": text(exact_fmod(*REMAINDER_PAIRS)),
+    # Empty arrays: inside a model, as an argument and as a result. jaxort's cumprod pads with empty pieces.
+    "empty sum": text(jax.jit(lambda x: jnp.sum(x[:0]))(EDGES)),
+    "empty mean": text(jax.jit(lambda x: jnp.mean(x[:0]))(EDGES)),
+    "empty max with initial": text(jax.jit(lambda x: jnp.max(x[:0], initial=-2.0))(EDGES)),
+    "integer empty max with initial": text(jax.jit(lambda x: jnp.max(x[:0], initial=3))(INTS)),
+    "integer empty sum of rows": text(jax.jit(lambda x: x[:0].reshape(0, 7).sum(axis=0))(INTS)),
+    "empty concatenate": text(jax.jit(lambda x: jnp.concatenate([x[:0], x, x[3:3]]))(EDGES)),
+    "empty product": text(jax.jit(lambda x: x[:0].reshape(2, 0) @ x[:0].reshape(0, 3) + x[:3])(EDGES)),
+    "empty result": text(jax.jit(lambda x: x[:0] * 2)(EDGES)),
+    "empty argument": text(jax.jit(lambda x, y: jnp.sum(x) + y.sum())(EDGES[:0], EDGES[:3])),
+    "cumprod": text(jax.jit(jnp.cumprod)(EDGES[:9])),
     "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
     "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
     "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),
