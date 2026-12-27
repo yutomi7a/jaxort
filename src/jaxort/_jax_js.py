@@ -96,9 +96,11 @@ _JS_HELPERS = """
     const minusOne = np.equal(b.ref, -1);
     return np.where(minusOne.ref, a.ref.neg(), a.div(np.where(minusOne, 1, b)));
   };
-  // The remainder with the sign of the divisor. jax-js's own adds the divisor first, which overflows for large ones.
+  // The remainder with the sign of the dividend (ONNX Mod with fmod = 1), and with the sign of the divisor (fmod = 0).
+  // jax-js's own adds the divisor first, which overflows for large ones.
+  const truncatedRemainder = (a, b) => a.ref.sub(divide(a, b.ref).mul(b));
   const remainder = (a, b) => {
-    const rest = a.ref.sub(divide(a, b.ref).mul(b.ref));
+    const rest = truncatedRemainder(a, b.ref);
     if (rest.dtype === 'uint32') { b.dispose(); return rest; }
     const adjust = np.logicalAnd(np.notEqual(rest.ref, 0), np.notEqual(np.less(rest.ref, 0), np.less(b.ref, 0)));
     return np.where(adjust, rest.ref.add(b), rest);
@@ -218,7 +220,7 @@ _JS_HELPERS = """
     Cast: ([x], _, shape, dtype) => x.dtype === dtype ? x : dtype === 'bool' ? np.notEqual(x, 0) : x.astype(dtype),
     Add: binary((a, b) => a.add(b)), Sub: binary((a, b) => a.sub(b)), Mul: binary((a, b) => a.mul(b)),
     Div: binary((a, b) => isFloat(a) ? quotient(a, b) : divide(a, b)),
-    Mod: binary(remainder), Pow: binary((a, b) => np.power(a, b)),
+    Mod: ([a, b], { fmod = 0 }) => fmod ? truncatedRemainder(a, b) : remainder(a, b), Pow: binary((a, b) => np.power(a, b)),
     Max: binary(extremum((a, b) => np.maximum(a, b))), Min: binary(extremum((a, b) => np.minimum(a, b))),
     Equal: comparison((a, b) => np.equal(a, b)), Less: comparison((a, b) => np.less(a, b)),
     LessOrEqual: comparison((a, b) => np.lessEqual(a, b)), Greater: comparison((a, b) => np.greater(a, b)),

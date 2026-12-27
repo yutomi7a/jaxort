@@ -36,7 +36,7 @@ unary = {"nan_to_num": jnp.nan_to_num, "isnan": jnp.isnan, "isinf": jnp.isinf, "
 binary = {"divide": jnp.divide, "add": jnp.add, "multiply": jnp.multiply, "maximum": jnp.maximum, "minimum": jnp.minimum,
           "equal": jnp.equal, "less": jnp.less, "arctan2": jnp.arctan2,
           "less_equal": jnp.less_equal, "greater": jnp.greater, "greater_equal": jnp.greater_equal, "where": lambda a, b: jnp.where(a > b, a, b)}
-integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "add": jnp.add, "multiply": jnp.multiply,
+integer = {"floor_divide": jnp.floor_divide, "remainder": jnp.remainder, "fmod": jnp.fmod, "add": jnp.add, "multiply": jnp.multiply,
            "less": jnp.less, "left_shift": jnp.left_shift, "right_shift": jnp.right_shift}
 LOGSUMEXP_ROWS = numpy.array([[1, 2, 3], [1000, 1000, 999], [-numpy.inf] * 3, [-numpy.inf, 0, 1], [numpy.inf, 0, 1],
                               [numpy.inf, -numpy.inf, 0], [numpy.nan, 0, 1], [numpy.inf, numpy.inf, 0], [-1e30] * 3,
