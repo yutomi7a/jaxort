@@ -12,7 +12,7 @@ from ._indexing import flip
 from ._primitives import _cast
 from ._select import where
 from ._shaping import array, ravel
-from ._types import Array, ArrayLike, BOOL, DTypeLike, F32, I32, I64, U32, _canonical_dtype
+from ._types import Array, ArrayLike, DTypeLike, F32, I32, I64, _canonical_dtype
 
 
 def _top_k(values: Traced, k: int, largest: bool, dim: int) -> Traced:
@@ -42,8 +42,8 @@ def _ascending_order(keys: Traced, dim: int) -> Traced:
 
     TopK compares floats with < and ==, under which nan is unordered, so nan becomes inf and -0 becomes 0 for the
     first sort, and a second sort of the nan flags then moves the nans behind the infinities, each group in its
-    order. onnxruntime has no TopK for bool and uint32: bools sort as int32, and uint32 keys are shifted into int32 by
-    u - 2^31, which keeps their order (jax-js computes int64 in int32, so they cannot be widened instead).
+    order. bool and uint32 keys are sorted as they are: until 2026-12-28 they were sorted as int32 (uint32 shifted by
+    -2^31) for onnxruntime, which has no TopK for them, and jax-js gives the same order without.
     """
     size = keys.shape[dim]
     if keys.dtype == F32:
@@ -51,11 +51,6 @@ def _ascending_order(keys: Traced, dim: int) -> Traced:
         canonical = cast(Traced, where(missing, np.float32(np.inf), where(keys == 0, np.float32(0.0), keys)))
         order = _top_k(canonical, size, False, dim)
         return _gather(order, _top_k(_gather(_cast(missing, I32), order, dim), size, False, dim), dim)
-    if keys.dtype == BOOL:
-        keys = _cast(keys, I32)
-    elif keys.dtype == U32:
-        wide = _cast(keys, I64)
-        keys = _cast(Traced(_graph.current.op("Sub", [wide.name, _graph.current.const(np.int64(2**31))]), keys.shape, I64), I32)
     return _top_k(keys, size, False, dim)
 
 

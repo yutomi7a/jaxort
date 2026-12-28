@@ -79,7 +79,3 @@ _KIND_RANK = {"b": 0, "u": 1, "i": 1, "f": 2}  # bool < integer < float; a weak 
 def _int_list(value: int | Sequence[int]) -> list[int]:
     """An axis argument (one int or a sequence of them) as a list."""
     return list(value) if isinstance(value, (tuple, list)) else [cast("int", value)]
-
-
-# onnxruntime reductions and CumSum have no kernels for bool and uint32, so compute these in a wider type.
-_WIDENED = {BOOL: I32, U32: I64}

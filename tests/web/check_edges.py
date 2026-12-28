@@ -114,7 +114,7 @@ results = {
     "integer uint32 right_shift": text(jax.jit(jnp.right_shift)(UINT_LEFT, UINT_RIGHT)),
     "integer invert": text(jax.jit(jnp.invert)(INTS)),
     "integer uint32 invert": text(jax.jit(jnp.invert)(UINTS)),
-    # uint32 is summed in int64 and shifted into int32 by u - 2^31 for max and argmax, which jax-js computes in int32.
+    # uint32 is reduced as it is (until 2026-12-28 it was widened to int64, and shifted into int32 for max and argmax).
     **{f"integer uint32 {name}": text(jax.jit(getattr(jnp, name))(UINTS))
        for name in ("sum", "prod", "max", "min", "argmax", "argmin", "cumsum")},
     # uint32 indices from 2^31 on, which are negative as int32: clipped, filled with nan or dropped.

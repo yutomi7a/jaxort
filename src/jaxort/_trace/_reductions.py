@@ -11,37 +11,25 @@ from . import _graph
 from ._arithmetic import add, equal
 from ._array import Traced, _as_constant
 from ._elementwise import isnan, maximum, minimum, sqrt
-from ._primitives import _binary, _cast, _normalize_axes, shape
+from ._primitives import _cast, _normalize_axes, shape
 from ._select import where
 from ._shaping import array, broadcast_to, concatenate, expand_dims, moveaxis, ravel, reshape
-from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, U32, _ONNX_TYPE, _WIDENED, _canonical_dtype
+from ._types import Array, ArrayLike, Axis, BOOL, DTypeLike, F32, I32, I64, _ONNX_TYPE, _canonical_dtype
 
 
-# For max / min / argmax / argmin, uint32 is shifted into the int32 range instead (which keeps the order),
-# because int64 ReduceMax is wrong in some onnxruntime builds.
-def _shift_to_int32(value: Traced) -> Traced:
-    # u -> u - 2^31: an order-preserving bijection [0, 2^32) -> [-2^31, 2^31)
-    return _cast(_binary("Sub", value, 2 ** 31, force=I64), I32)
-
-
-def _shift_to_uint32(value: Traced) -> Traced:
-    return _cast(_binary("Add", value, 2 ** 31, force=I64), U32)  # inverse: i -> i + 2^31
-
-
-# Shared by sum / max / min / prod / logsumexp. As in JAX, sums and products of booleans are int32,
-# while max and min stay boolean.
+# Shared by sum / max / min / prod / logsumexp. As in JAX, sums and products of booleans are int32 (and computed in
+# int32: jax-js's sum of bools was their or, and its product failed), while max and min stay boolean. uint32 is
+# reduced as it is: until 2026-12-28 it was widened to int64, or shifted into int32 for max and min, for onnxruntime,
+# which has no uint32 kernels; jax-js gives the same results without (ADR 0002).
 def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     axes = _normalize_axes(value, axis)  # the set A of logical axes to reduce
     result_dtype = I32 if value.dtype == BOOL and op_type not in ("ReduceMax", "ReduceMin") else value.dtype
     if not axes:  # A empty: nothing to reduce (identity)
         return _cast(value, result_dtype)
-    shifted = value.dtype == U32 and op_type in ("ReduceMax", "ReduceMin")
     # onnxruntime's int32 ReduceSum saturates on overflow, but JAX wraps around: sum in int64 and cast back.
     # Its float32 ReduceSum adds almost sequentially, so the error grows with the element count: sum in float64.
     wide = {I32: I64, F32: np.dtype("float64")}.get(value.dtype) if op_type == "ReduceSum" else None
-    wide = wide or _WIDENED.get(value.dtype, value.dtype)
-    # max(u - c) = max(u) - c, so reduce the shifted values and shift back
-    value = _shift_to_int32(value) if shifted else _cast(value, wide)
+    value = _cast(value, wide or result_dtype)
     # e.g. ReduceSum: y = sum_{i_a, a in A} x[i]; ONNX axis = logical axis + 1 (after B)
     output = _graph.current.op(op_type, [value.name, _graph.current.const([dim + 1 for dim in axes], I64)], keepdims=int(keepdims))
     # keepdims: reduced axes become size 1, otherwise they are dropped
@@ -49,7 +37,7 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     result = Traced(output, shape, value.dtype)
     if op_type in ("ReduceMax", "ReduceMin") and value.dtype.kind == "f":
         result = _propagate_nan(result, value, axis, keepdims)
-    return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
+    return _cast(result, result_dtype)
 
 
 # onnxruntime's ReduceMax / ReduceMin skip nan (max([1, nan, 3]) = 3), but JAX's max is nan if any element is. So do
@@ -180,7 +168,8 @@ def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
     result_dtype = I32 if x.dtype == BOOL else x.dtype
     # onnxruntime's float32 CumSum is a running float32 sum, whose error grows with the count (6.9e-4 of the value
     # after 100,000 values of 0.1): add in float64, as `sum` does, and round once.
-    x = _cast(x, np.dtype("float64") if x.dtype == F32 else _WIDENED.get(x.dtype, x.dtype))
+    # Booleans add up as int32 (jax-js's cumulative sum of bools was their running or); uint32 as it is, as in `sum`.
+    x = _cast(x, np.dtype("float64") if x.dtype == F32 else result_dtype)
     # y_j = sum_{i <= j} x_i along `axis`
     return _cast(Traced(_graph.current.op("CumSum", [x.name, _graph.current.const(dim + 1, I64)]), x.shape, x.dtype), result_dtype)
 
@@ -227,8 +216,7 @@ def _arg_reduce(op_type: str, numpy_func: Callable[..., Any], value: ArrayLike, 
         value = cast(Traced, reshape(value, (-1,)))
         axis = 0
     dim = axis % value.ndim
-    # argmax is unchanged by an order-preserving map
-    value = _shift_to_int32(value) if value.dtype == U32 else _cast(value, _WIDENED.get(value.dtype, value.dtype))
+    # bool and uint32 as they are (jax-js's ArgMax takes them; until 2026-12-28 they were widened for onnxruntime)
     # index along logical axis `dim` (ONNX axis dim + 1, after B)
     output = _graph.current.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))
     shape = tuple((1 if dim_index == dim else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index != dim)

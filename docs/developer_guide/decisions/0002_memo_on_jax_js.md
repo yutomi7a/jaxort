@@ -134,4 +134,10 @@ Each is a separate change.
   max([nan, nan, nan]) -inf without it; on WebAssembly it changes nothing. It is 70 of the 20,142 nodes of the memo
   examples measured. Kept: the nan check of float `argmax` / `argmin` (2026-12-28): without it jax-js gave the length
   of the axis on WebAssembly, an index out of range (argmax([1, nan, 3]) was 3), and arbitrary indices on WebGPU. It
-  is 40 nodes of the memo examples measured.
+  is 40 nodes of the memo examples measured. Done: widening bool and uint32 (2026-12-28). jax-js gives the same results
+  without it on WebAssembly and WebGPU for sums, products, max, min, argmax, argmin, cumsum, where, sort and argsort of
+  uint32 (wrapping included), and for max, min, argmax, argmin, where and sorts of bool, which are now computed as they
+  are; sums, products and cumulative sums of bool stay int32, as in JAX (jax-js's sum of bools was their or, its
+  product failed, and on WebGPU its shaders did not compile). The memo examples measured had none of it (their nodes
+  did not change); the checks of tests/web/ lost 189 of 14,881 nodes. Plain Python on onnxruntime, which has no
+  kernels for them, no longer runs a uint32 sum or a bool argmax.

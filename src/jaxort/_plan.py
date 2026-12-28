@@ -193,8 +193,7 @@ _ELEMENTWISE = frozenset((*_COMPARISONS, *_LOGICAL, *_ARITHMETIC, *_BITWISE, *_U
                           "Cast"))
 _MOVES = frozenset(("Reshape", "Expand", "Transpose", "Concat"))
 # Integer operations whose results agree modulo 2^32 when their operands do, so that computing them in int32 instead of
-# int64 changes nothing once the result is cast back to 32 bits. Where selects (onnxruntime has no uint32 Where, so jaxort
-# selects uint32 values in int64).
+# int64 changes nothing once the result is cast back to 32 bits. Where selects.
 _WRAPPING = frozenset(("Add", "Sub", "Mul", "Neg", "ReduceSum", "ReduceProd", "CumSum", "Where"))
 _VIEWS = frozenset(("Reshape", "Expand", "Transpose"))  # these only change how an array is indexed
 
@@ -593,9 +592,9 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
     jaxort widens to int64 where onnxruntime has no int32 kernel, or one that saturates, and to normalize indices.
     Values that come from int32 fit. A sum or product may not: it wraps in int32, which is harmless only where the
     result is cast back to int32 or uint32 (which wraps too) or is an index, which is smaller than the array.
-    Values that come from uint32 may not fit either (2^31 becomes -2^31 in int32), with the same exceptions: jaxort
-    widens uint32 to int64 to sum it (onnxruntime has no uint32 ReduceSum or CumSum) or to shift it into int32 for
-    max and argmax, and both end in a cast back to uint32 or int32.
+    Values that come from uint32 may not fit either (2^31 becomes -2^31 in int32), with the same exceptions. (Until
+    2026-12-28 jaxort widened uint32 to int64 to sum it, and shifted it into int32 for max and argmax, for
+    onnxruntime; it reduces uint32 as it is now.)
     A result whose bounds (see `_integer_bounds`) fit in int32 needs neither.
     """
     bounds = _integer_bounds(steps, known, constants)
