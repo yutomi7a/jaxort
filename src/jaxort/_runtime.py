@@ -124,7 +124,13 @@ class PythonBackend(_SessionCache):
     name = "onnxruntime"
 
     def __init__(self) -> None:
-        import onnxruntime
+        try:
+            import onnxruntime
+        except ImportError:
+            raise ImportError(
+                "jaxort computes in the browser (Pyodide) on jax-js. In plain Python, which is for its development and "
+                "tests only, it needs onnxruntime: pip install onnxruntime"
+            ) from None
 
         super().__init__()
         self.ort = onnxruntime

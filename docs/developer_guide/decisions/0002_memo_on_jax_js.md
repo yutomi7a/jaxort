@@ -66,7 +66,9 @@ light as possible. Within that target, memo models should run unchanged.
   Python (on onnxruntime, many of them compared with JAX) are removed at some point, as step b. When is not decided.
 - **The final goal is to run only on jax-js.** jaxort leaves onnxruntime in three steps, each a separate change made
   when the user decides:
-  - **a.** onnxruntime is no longer a required dependency in plain Python. Tests may keep it as a test dependency.
+  - **a.** (Done on 2026-12-28, after c.) onnxruntime is no longer a required dependency in plain Python. Tests may
+    keep it as a test dependency. The `local` extra, which installed only onnxruntime, is removed too, since plain
+    Python is not needed. Computing there without onnxruntime raises ImportError, which says to install it.
   - **b.** The tests that run in plain Python are removed (decided on 2026-12-28; it replaces "the tests run without
     onnxruntime, for example on an executor of the same plans that jax-js runs"). What stays is tested in Pyodide.
   - **c.** (Done on 2026-12-28, before a and b, as the user decided.) The fallback to
@@ -99,7 +101,7 @@ light as possible. Within that target, memo models should run unchanged.
 - After the handover, jaxort's `_onnx.py` and `_runtime.py` will diverge from jaxodide's copies. The rule that a fix
   to either file is committed in both projects then ends, and jaxodide keeps its copies on its own.
 - Plain Python stays usable for development and tests until step b, but it is not a supported way to use jaxort.
-  The documentation should say so when step a is made.
+  The documentation says so since step a.
 - On 2026-12-28 the plain Python suite (1,597 tests) ran 3,151 distinct models (a model and the shapes of its
   inputs). A plan for jax-js could be made for 3,149 of them; the other 2 have loops too long to unroll
   (`test_grad_through_loops[random_walk-jit]`, `test_hmc_matches_jax`) and would fall back to onnxruntime-web.
@@ -117,6 +119,6 @@ Each is a separate change.
   - A loop body that changes the dtype of a strongly typed carry, such as `np.int32(0)` or `True`, is cast back
     silently. JAX raises TypeError.
 - Hand over to jaxodide what it decides to take (see the list in Decision).
-- Steps a and b. Step c was made first, on 2026-12-28: by then the memo examples measured ran on jax-js without a
-  fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to unroll, which now
-  raise).
+- Step b. Steps c and a were made first, on 2026-12-28, in that order. For c, by then the memo examples measured ran
+  on jax-js without a fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to
+  unroll, which now raise).

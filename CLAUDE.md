@@ -8,8 +8,8 @@ libraries doing `import jax` load jaxort instead.
 Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchanged in the browser on jax-js, with a
-light package. Plain Python on onnxruntime is not a goal; the onnxruntime-web fallback was dropped on 2026-12-28
-(step c, made before steps a and b). Priorities: what memo needs on jax-js, then browser size and speed.
+light package. Plain Python on onnxruntime is not a goal; on 2026-12-28 the onnxruntime-web fallback was dropped
+(step c) and onnxruntime stopped being a dependency (step a; the test extra installs it). Priorities: what memo needs on jax-js, then browser size and speed.
 API coverage for its own sake is not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python
 is not needed: its tests (on onnxruntime, many compared with JAX) are to be removed at some point (ADR 0002, step b).
 

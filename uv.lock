@@ -97,13 +97,9 @@ name = "jaxort"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
-    { name = "onnxruntime", marker = "sys_platform != 'emscripten'" },
 ]
 
 [package.optional-dependencies]
-local = [
-    { name = "onnxruntime", marker = "sys_platform != 'emscripten'" },
-]
 test = [
     { name = "jax" },
     { name = "memo-lang" },
@@ -124,13 +120,11 @@ requires-dist = [
     { name = "memo-lang", marker = "extra == 'test'", specifier = "==1.3.3" },
     { name = "numpy", specifier = ">=2" },
     { name = "onnx", marker = "extra == 'test'" },
-    { name = "onnxruntime", marker = "sys_platform != 'emscripten'" },
-    { name = "onnxruntime", marker = "sys_platform != 'emscripten' and extra == 'local'" },
     { name = "onnxruntime", marker = "extra == 'test'" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "scipy", marker = "extra == 'test'" },
 ]
-provides-extras = ["local", "test"]
+provides-extras = ["test"]
 
 [package.metadata.requires-dev]
 docs = [{ name = "zensical", specifier = ">=0.1.6" }]

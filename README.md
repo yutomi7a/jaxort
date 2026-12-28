@@ -41,12 +41,13 @@ documentation, the [differences from JAX](https://github.com/yutomi7a/jaxort/blo
 From a checkout of this repository:
 
 ```sh
-pip install .                   # plain Python: jaxort + onnxruntime
+pip install . onnxruntime       # plain Python, for development: jaxort and onnxruntime
 uv build --wheel                # dist/jaxort-<version>-py3-none-any.whl, for Pyodide / marimo
 ```
 
-jaxort depends on NumPy (2.0 or newer) and, in plain Python, on onnxruntime. In the browser it needs only NumPy:
-jax-js is loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
+jaxort depends only on NumPy (2.0 or newer); jax-js is loaded from a CDN in the browser (see
+[Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)). Plain Python is for development and tests
+only, and computing there needs onnxruntime, which is not a dependency: install it yourself.
 
 ## How it works
 

@@ -34,16 +34,40 @@ def test_project_page_metadata():
         assert package_metadata.get(field) is None
 
 
-# `pip install jaxort` must be able to compute: onnxruntime comes with it in plain Python. Pyodide has no onnxruntime
-# wheel (it uses jax-js), so micropip must skip it there, or installing jaxort in the browser would fail.
-def test_onnxruntime_outside_the_browser_only():
+# jaxort runs in Pyodide on jax-js; plain Python is for development and tests only (ADR 0002, step a). `pip install
+# jaxort` used to install onnxruntime outside the browser (a 28 MB wheel, 74 MB installed, on Linux x86-64 for Python
+# 3.14); only the test extra does now.
+def test_onnxruntime_is_not_a_dependency():
     requirements = [Requirement(text) for text in metadata.requires("jaxort") or []]
-    onnxruntime = [requirement for requirement in requirements if requirement.name == "onnxruntime"
-                   and (requirement.marker is None or requirement.marker.evaluate({"extra": ""}))]
-    assert len(onnxruntime) == 1
-    marker = onnxruntime[0].marker
-    assert marker is not None and not marker.evaluate({"sys_platform": "emscripten", "extra": ""})
-    assert marker.evaluate({"sys_platform": "linux", "extra": ""})
+    assert [str(requirement) for requirement in requirements if requirement.name == "onnxruntime"
+            and (requirement.marker is None or requirement.marker.evaluate({"extra": ""}))] == []
+
+
+# Without onnxruntime, jaxort imports and traces; its first computation in plain Python says what is missing.
+_WITHOUT_ONNXRUNTIME = '''
+import sys
+sys.modules["onnxruntime"] = None  # as if it were not installed
+import numpy as np
+import jaxort
+import jaxort.numpy as jnp
+print(jaxort.eval_shape(lambda value: jnp.sin(value) * 2.0, np.zeros(3, np.float32)).shape)
+try:
+    jaxort.jit(lambda value: value * 2.0)(np.float32(1.5))
+except ImportError as error:
+    print(error)
+'''
+
+
+def test_plain_python_without_onnxruntime():
+    import subprocess
+    import sys
+    result = subprocess.run([sys.executable, "-c", _WITHOUT_ONNXRUNTIME], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.splitlines() == [
+        "(3,)",
+        "jaxort computes in the browser (Pyodide) on jax-js. In plain Python, which is for its development and tests "
+        "only, it needs onnxruntime: pip install onnxruntime",
+    ]
 
 
 # The build takes the version from the git tags (hatch-vcs) and jaxort.__version__ reads it from the metadata. It must

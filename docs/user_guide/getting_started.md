@@ -5,7 +5,7 @@
 Python 3.12 or newer and NumPy 2.0 or newer. From a checkout of the repository:
 
 ```sh
-pip install .     # jaxort, NumPy and onnxruntime
+pip install . onnxruntime     # jaxort and NumPy, and onnxruntime to compute in plain Python
 ```
 
 For the browser, build a wheel instead and see [In the browser](browser.md).
