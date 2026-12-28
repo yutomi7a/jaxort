@@ -127,3 +127,6 @@ Each is a separate change.
 - Steps a, b and c: all done on 2026-12-28, in the order c, a, b. For c, by then the memo examples measured ran on
   jax-js without a fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to
   unroll, which now raise).
+- Review the workarounds that exist only for onnxruntime's kernels (see Consequences), one change each. Done:
+  keeping -0.0 in `where` (2026-12-28; 5.5% of the nodes of the memo examples measured, which ran 1.3% faster without
+  it, and jax-js now keeps -0.0 there, which the product of the two selections had turned into +0.0).

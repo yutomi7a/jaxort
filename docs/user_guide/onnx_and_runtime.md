@@ -80,8 +80,6 @@ Measured on a 4-core Linux CPU:
 - Later calls: under 0.2 ms for small inputs. Each call copies its inputs (about 0.5 ms per 1M elements).
 - At 1M elements, the slowest cases are `grad` (which keeps the forward computation) and a traced `cond` (which
   computes every branch).
-- `where` with two traced float operands, and so a traced `cond`, costs about twice a single ONNX `Where`. This keeps
-  `-0.0`, which onnxruntime's `Where` turns into `+0.0`.
 - Factorizations loop over rows: on a laptop `cholesky` takes about 0.2 ms at n = 10, 2 ms at n = 100 and 20 ms at
   n = 300; LU-based `solve` and `slogdet` about four times as long.
 

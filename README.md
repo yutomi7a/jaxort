@@ -126,7 +126,8 @@ longer a goal (ADR 0002), and what follows was measured then, not tested since.
 
 - **Bit for bit**: `split`, `bits`, `randint`, `categorical`, `choice` (also weighted without replacement), `permutation`,
   `poisson` (rates up to about 100; above that a few draws can differ) and `uniform` on `[0, 1)`; float powers with a known integer exponent (`x ** 2`, `jnp.power(x, 3)`), in value, gradient and second
-  derivative, because they are recorded as multiplications like `lax.integer_pow`; and `where`, including `-0.0`.
+  derivative, because they are recorded as multiplications like `lax.integer_pow`. `where` was too, `-0.0`
+  included, until 2026-12-28; it no longer keeps `-0.0`.
 - **Within rounding**: `normal`, `gamma`, `loggamma`, `beta`, `dirichlet` and the other continuous transforms match to
   about 2e-5. Bounded `uniform` can differ from JAX by a few ulp.
 - **Where JAX itself depends on the CPU**: XLA sometimes fuses `a * b + c` into one fused multiply-add (FMA). Whether
@@ -195,8 +196,6 @@ Measured on a 4-core Linux CPU:
 - Later calls: under 0.2 ms for small inputs. At 1M elements, `grad` (which keeps the forward computation) and a
   traced `cond` (which evaluates every branch) are the slowest cases. Each call copies its inputs (about 0.5 ms per
   1M elements).
-- `where` with two traced float operands, and therefore a traced `cond`, costs about twice a single ONNX Where.
-  onnxruntime's Where turns `-0.0` into `+0.0`, and keeping the sign takes three Where nodes and a multiply.
 - Float `max` and `min` cost about 1.4 times a plain ONNX ReduceMax: onnxruntime skips NaN, so a separate check
   makes the result NaN, as in JAX.
 - The factorizations run one Loop iteration per row, so they suit small matrices: on a laptop, `cholesky` takes about

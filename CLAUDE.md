@@ -75,8 +75,8 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
 - First call (trace + export + session): 2–14 ms
 - Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
 - Factorizations (`cholesky`, LU) loop over rows: ~2 ms for Cholesky at n = 100, ~20 ms at n = 300; LU about 4x that
-- `where` with two traced float operands (and so a traced `cond`) takes about twice as long as one Where: onnxruntime's
-  Where turns -0.0 into +0.0, and keeping it costs three Where nodes and a Mul (see `where` in `_trace/_select.py`)
+- `where` is one ONNX Where; since 2026-12-28 it does not keep -0.0 where onnxruntime's Where turns it into +0.0
+  (keeping it took three Where nodes, an Equal, an Xor and a Mul, about 10% of memo's nodes)
 - Float `max` / `min` check for nan (onnxruntime skips it, JAX propagates it): about 1.4x a plain ReduceMax
   (1.3 ms instead of 0.9 ms along one axis of 1000 x 1000; see `_propagate_nan` in `_trace/_reductions.py`)
 

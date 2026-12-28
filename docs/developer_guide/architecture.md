@@ -67,5 +67,6 @@ ONNX operator. The result is an ordinary graph, so differentiating it again give
 - **Traced branches are selects.** `cond` and `switch` on a traced predicate record every branch.
 - **Constants are computed early.** Anything independent of the arguments never enters the model. Constant outputs are
   kept in Python and merged with the model's outputs.
-- **`where` keeps `-0.0`.** onnxruntime's `Where` does not, so it takes a few extra nodes.
+- **`where` is one ONNX `Where`.** It does not keep `-0.0` where onnxruntime's `Where` turns it into `+0.0`; keeping
+  it took about 10% of memo's nodes.
 - **Integer powers are multiplications**, which matches JAX bit for bit.

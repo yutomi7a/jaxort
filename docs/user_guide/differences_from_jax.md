@@ -53,7 +53,8 @@ Until 2026-12-28 the tests compared jaxort with real JAX, bit for bit where poss
 no longer a goal, and what follows was measured then, not tested since.
 
 - **Bit for bit**: the integer random functions, `poisson` (rates up to about 100) and `uniform` on `[0, 1)`; float powers with a known integer exponent
-  (`x ** 2`, `jnp.power(x, 3)`) in value, gradient and second derivative; `where`, including `-0.0`.
+  (`x ** 2`, `jnp.power(x, 3)`) in value, gradient and second derivative. `where` was too until 2026-12-28; it no
+  longer keeps `-0.0`, and may give `+0.0` where JAX gives `-0.0`.
 - **Within rounding**: `normal`, `gamma`, `loggamma`, `beta`, `dirichlet` and the continuous transforms built from the same
   uniform samples, usually to about 2e-5.
 - **Float32 rounding in acceptance tests**: `poisson` rejection sampling compares log probabilities that reach 1e6, so for

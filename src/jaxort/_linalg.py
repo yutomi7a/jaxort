@@ -34,8 +34,7 @@ def _transpose(x: ArrayLike) -> Array:
 def _select(condition: ArrayLike, on_true: ArrayLike, on_false: ArrayLike) -> Array:
     """A single ONNX Where in float32, with broadcasting.
 
-    Unlike jnp.where it does not keep -0.0 picked from a traced operand, which costs three more nodes;
-    the factorizations below do not need it.
+    Like jnp.where, it does not keep -0.0 where onnxruntime's Where turns it into +0.0.
     """
     if core._first_traced(condition, on_true, on_false) is None:
         constants = (cast("core.ConstantLike", operand) for operand in (condition, on_true, on_false))
