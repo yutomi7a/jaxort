@@ -9,8 +9,9 @@ Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchanged in the browser on jax-js, with a
 light package. Plain Python on onnxruntime is not a goal; the final step drops the onnxruntime-web fallback, after
-handing over to jaxodide what it can use. Priorities: silent differences from JAX, then what memo needs on jax-js,
-then browser size and speed. API coverage for its own sake is not a goal.
+handing over to jaxodide what it can use. Priorities: what memo needs on jax-js, then browser size and speed.
+API coverage for its own sake is not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python
+is not needed: its tests (on onnxruntime, many compared with JAX) are to be removed at some point (ADR 0002, step b).
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.
@@ -156,8 +157,8 @@ then browser size and speed. API coverage for its own sake is not a goal.
 - Every file a script downloads is checked against a SHA-256 written in the script before it is used
   (`tests/web/fetch_verified.mjs`); files that uv or pnpm install are checked against their lock files.
   The library does the same for onnxruntime-web in the browser (`ORT_FILES` in `_runtime.py`).
-- New tests compare against real JAX (values, gradients, and second derivatives where relevant), or against
-  float64 NumPy for accuracy. Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
+- New tests need not compare against real JAX (ADR 0002, 2026-12-28); what they check follows from what memo needs.
+  Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
   division a divisor of 0 and INT_MIN / -1 (onnxruntime raises on the first and traps with SIGFPE on the second,
   killing the process). A comparison with a tolerance hides differences such as XLA's flushing of subnormals.
 - Check that each new test fails on the code before the fix.
