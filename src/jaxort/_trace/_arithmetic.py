@@ -91,8 +91,8 @@ def _safe_divisor(lhs: Array, rhs: Array, dtype: np.dtype) -> Array:
     return where(replace, 1, rhs) if may_replace else rhs
 
 
-# Integer // and % of traced values. onnxruntime fails on a zero divisor, so divide by 1 there and
-# then write JAX's result.
+# Integer // and % of traced values. WebAssembly's integer division traps on a zero divisor (and onnxruntime's fails),
+# so divide by 1 there and then write JAX's result.
 def _integer_division(lhs: ArrayLike, rhs: ArrayLike, remainder: bool) -> Traced:
     result_dtype = _promote(lhs, rhs)
     dtype = I32 if result_dtype == BOOL else result_dtype  # {0, 1} -> Z

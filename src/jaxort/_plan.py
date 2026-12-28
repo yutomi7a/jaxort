@@ -1,4 +1,4 @@
-"""Turns an ONNX model that jaxort wrote into a plan: steps with known shapes, for a runtime that is not onnxruntime.
+"""Turns an ONNX model that jaxort wrote into a plan: steps with known shapes, for jax-js (`_jax_js.py`).
 
 A model has a symbolic batch size B, so it computes shapes and indices at run time, in int64. For given input shapes
 all of that is constant. `make_plan` computes it with NumPy once and leaves only the steps that depend on the values of

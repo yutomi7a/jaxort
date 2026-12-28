@@ -196,7 +196,7 @@ def _vmap_traced(apply: Callable[[list[Any]], Any], leaves: Sequence[Any], mappe
 
 def _vmap_concrete(apply: Callable[[list[Any]], Any], leaves: Sequence[Any], mapped_indices: Sequence[int], batch_size: int) -> Any:
     """vmap with concrete mapped arguments: record f with batch size `batch_size` and compute it right
-    away with onnxruntime."""
+    away on the backend (jax-js in Pyodide, onnxruntime in plain Python)."""
     with _graph.recording(Graph()) as recorded:
         new_leaves, inputs, feeds = list(leaves), [], {}
         for position, index in enumerate(mapped_indices):

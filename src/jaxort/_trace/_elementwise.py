@@ -132,9 +132,10 @@ arccosh = acosh = _ufunc(np.arccosh, "Acosh")  # nan below 1
 arctanh = atanh = _ufunc(np.arctanh, "Atanh")  # +-inf at +-1, nan outside
 
 
-# Logarithms and powers with a base other than e. Each value is computed in float64 and rounded once to float32 (onnxruntime
-# has a float64 Log / Exp / Pow), so exact results stay exact: log2(8) = 3, log10(1000) = 3, exp2(10) = 1024, cbrt(27) = 3.
-# log(x) / log(2) in float32 is 1 ulp off at many points. The gradients are the plain formulas of float32 values.
+# Logarithms and powers with a base other than e. Each value is computed in float64 and rounded once to float32, so
+# exact results stay exact: log2(8) = 3, log10(1000) = 3, exp2(10) = 1024, cbrt(27) = 3. log(x) / log(2) in float32 is
+# 1 ulp off at many points. jax-js computes float64 on WebAssembly; on WebGPU, which has none, these are computed in
+# float32. The gradients are the plain formulas of float32 values.
 def _constant_in_float64(numpy_func: _NamedFunction, *operands: ArrayLike) -> Array:
     return _as_constant(numpy_func(*[np.asarray(operand, np.float64) for operand in operands]))
 
@@ -339,7 +340,7 @@ def fmod(x1: ArrayLike, x2: ArrayLike) -> Array:
         with np.errstate(all="ignore"):
             return _as_constant(np.fmod(x1, x2))
     dtype = _promote(x1, x2)
-    if dtype.kind in "iu":  # onnxruntime fails on a zero divisor, so divide by 1 there (JAX does too)
+    if dtype.kind in "iu":  # WebAssembly traps on a zero divisor, so divide by 1 there (JAX does too)
         divisor = where(x2 == 0, 1, x2)
         return _binary("Mod", x1, divisor, force=dtype, fmod=1)
     a, b = _traced_pair(x1, x2)

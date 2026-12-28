@@ -1,10 +1,10 @@
 """Runs ONNX models.
 
 - Browser (Pyodide): runs on jax-js (`_jax_js.py`), which waits for JavaScript with Pyodide's `run_sync`
-- Plain Python: runs on onnxruntime (the Python package), for development and tests only (ADR 0002)
+- Plain Python: runs on onnxruntime (the Python package), for development only (ADR 0002)
 
-A model with the same bytes is loaded only once and its session is reused (memo models call `jax.vmap` many times,
-which produces the same graph over and over).
+A model with the same bytes is loaded only once and reused: jax-js compiles it once for each set of input shapes, and
+onnxruntime keeps one session (memo models call `jax.vmap` many times, which produces the same graph over and over).
 """
 from __future__ import annotations
 
