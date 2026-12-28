@@ -71,6 +71,10 @@ light as possible. Within that target, memo models should run unchanged.
     onnxruntime, for example on an executor of the same plans that jax-js runs"). What stays is tested in Pyodide.
   - **c.** The fallback to onnxruntime-web is removed, and jaxort no longer downloads it. Before that, every memo
     example has to run on jax-js. A model that jax-js still cannot run then raises an error that says why.
+    Decided on 2026-12-28: so does a counted Loop too long to unroll (more than `UNROLL_LIMIT` nodes in all, in
+    `_plan.py`), rather than running on jax-js as a while loop: run so, a `scan` of 3,000 steps took 6.3 s on jax-js,
+    against 26 ms on onnxruntime-web. On 2026-12-28 the two such models in the plain Python suite come from tests
+    (a random walk under `grad`, and HMC).
 - **Before onnxruntime-specific code is removed, what jaxodide can use is handed over to it.** The candidates are:
   - the ONNX Loops of `cholesky` and `triangular_solve` (`_linalg.py`), with their tests against JAX
   - jaxort's formulas for the functions listed above, as references
