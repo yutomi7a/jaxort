@@ -71,7 +71,8 @@ light as possible. Within that target, memo models should run unchanged.
   - the ONNX Loops of `cholesky` and `triangular_solve` (`_linalg.py`), with their tests against JAX
   - jaxort's formulas for the functions listed above, as references
   - the edge-value checks (`tests/web/check_edges.py`)
-  - the jax-js backend (`_plan.py`, `_jax_js.py`), if jaxodide wants to run on jax-js too
+  - the jax-js backend (`_plan.py`, `_jax_js.py`): jaxodide decided on 2026-12-27 to run on jax-js too, selectable
+    with onnxruntime-web (its ADR 0001, decision 6), and keeps how it takes the backend over as open questions there
 
   What jaxodide takes, and in what form, is decided in jaxodide. jaxort does not depend on jaxodide.
 - **ONNX stays jaxort's internal format** for now: `grad` and `vmap` work on the recorded ONNX graph. Whether to lower
