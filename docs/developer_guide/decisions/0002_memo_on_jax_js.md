@@ -69,7 +69,8 @@ light as possible. Within that target, memo models should run unchanged.
   - **a.** onnxruntime is no longer a required dependency in plain Python. Tests may keep it as a test dependency.
   - **b.** The tests that run in plain Python are removed (decided on 2026-12-28; it replaces "the tests run without
     onnxruntime, for example on an executor of the same plans that jax-js runs"). What stays is tested in Pyodide.
-  - **c.** The fallback to onnxruntime-web is removed, and jaxort no longer downloads it. Before that, every memo
+  - **c.** (Done on 2026-12-28, before a and b, as the user decided.) The fallback to
+    onnxruntime-web is removed, and jaxort no longer downloads it. Before that, every memo
     example has to run on jax-js. A model that jax-js still cannot run then raises an error that says why.
     Decided on 2026-12-28: so does a counted Loop too long to unroll (more than `UNROLL_LIMIT` nodes in all, in
     `_plan.py`), rather than running on jax-js as a while loop: run so, a `scan` of 3,000 steps took 6.3 s on jax-js,
@@ -116,4 +117,6 @@ Each is a separate change.
   - A loop body that changes the dtype of a strongly typed carry, such as `np.int32(0)` or `True`, is cast back
     silently. JAX raises TypeError.
 - Hand over to jaxodide what it decides to take (see the list in Decision).
-- Steps a, b and c, in that order.
+- Steps a and b. Step c was made first, on 2026-12-28: by then the memo examples measured ran on jax-js without a
+  fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to unroll, which now
+  raise).

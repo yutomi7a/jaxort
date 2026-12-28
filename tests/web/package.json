@@ -2,10 +2,9 @@
   "name": "jaxort-pyodide-check",
   "private": true,
   "type": "module",
-  "description": "Run jaxort on Pyodide + onnxruntime-web (Node.js) and compare with plain Python",
+  "description": "Run jaxort on Pyodide + jax-js (Node.js) and compare with plain Python",
   "dependencies": {
     "@jax-js/jax": "0.1.30",
-    "onnxruntime-web": "1.23.2",
     "pyodide": "0.27.7"
   },
   "packageManager": "pnpm@10.33.4"

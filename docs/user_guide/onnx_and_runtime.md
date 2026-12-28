@@ -62,8 +62,7 @@ new_traces = jax.STATS["traces"] - before       # 1
 
 ## Backends
 
-`jaxort.get_backend()` returns the backend in use: onnxruntime in plain Python, jax-js in Pyodide (with
-onnxruntime-web for the models jax-js cannot run, or for all of them after `init_web`).
+`jaxort.get_backend()` returns the backend in use: onnxruntime in plain Python, jax-js in Pyodide.
 `jaxort.set_backend()` replaces it with any object that has:
 
 ```text

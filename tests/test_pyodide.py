@@ -1,4 +1,4 @@
-"""Run jaxort with the same stack as the browser (Pyodide + jax-js / onnxruntime-web) and compare with plain Python.
+"""Run jaxort with the same stack as the browser (Pyodide + jax-js) and compare with plain Python.
 
 Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise.
 """
@@ -16,7 +16,6 @@ import numpy
 import pytest
 
 from jaxort._jax_js import JAX_JS_FILES, JAX_JS_VERSION
-from jaxort._runtime import ORT_FILES, ORT_VERSION
 
 WEB = pathlib.Path(__file__).parent / "web"
 ROOT = WEB.parent.parent
@@ -98,23 +97,21 @@ def _run_cpython(script):
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
 # check_array_ops.py: jnp operator functions and array operations
 # check_linalg.py: linear algebra (Loops with MatMul) and the scipy.stats distributions, with gradients
-# On jax-js, the models it cannot run (Loops among them) fall back to onnxruntime-web.
-@pytest.mark.parametrize("backend", ["onnxruntime-web", "jax-js"])
+# Everything runs on jax-js: a model it cannot run raises (there is no fallback to onnxruntime-web).
 @pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py"])
-def test_pyodide_matches_cpython(wheel, script, backend):
+def test_pyodide_matches_cpython(wheel, script):
     # Run the script in Pyodide; stderr names the backend, which shows what ran.
     web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
         ["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
-        capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_BACKEND": backend},
+        capture_output=True, text=True, timeout=600,
     )
     assert web.returncode == 0, web.stderr[-3000:]
-    assert f"backend: {backend}" in web.stderr
+    assert "backend: jax-js" in web.stderr
     got, expected = _last_json(web.stdout), _run_cpython(script)
     assert got.keys() == expected.keys()
     # jax-js divides by multiplying by the reciprocal, which may be an ulp off.
-    rtol = 1e-7 if backend == "onnxruntime-web" else 3e-7
     for name in expected:
-        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, rtol=rtol, err_msg=name)
+        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, rtol=3e-7, err_msg=name)
 
 
 def _assert_same_edges(got, expected, subnormals):
@@ -132,9 +129,9 @@ def _assert_same_edges(got, expected, subnormals):
 
 def test_jax_js_edge_values(wheel):
     web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_edges.py")],
-                         capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_BACKEND": "jax-js"}, check=False)
+                         capture_output=True, text=True, timeout=600, check=False)
     assert web.returncode == 0, web.stderr[-3000:]
-    assert "fallbacks: {}" in web.stderr  # all of it ran on jax-js
+    assert 'runs: {"wasm"' in web.stderr
     _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=True)
 
 
@@ -142,7 +139,7 @@ def test_jax_js_edge_values(wheel):
 # as long as with the table given as an argument.
 def test_jax_js_computes_broadcast_tables_once(wheel):
     web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_broadcast.py")],
-                         capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_BACKEND": "jax-js"}, check=False)
+                         capture_output=True, text=True, timeout=600, check=False)
     assert web.returncode == 0, web.stderr[-3000:]
     assert "backend: jax-js" in web.stderr
     got, expected = _last_json(web.stdout), _run_cpython("check_broadcast.py")
@@ -161,7 +158,7 @@ def test_webgpu_edge_values(wheel):
     web = subprocess.run(["node", str(WEB / "run_firefox.mjs"), str(wheel), str(WEB / "check_edges.py"), "webgpu"],
                          capture_output=True, text=True, timeout=120, check=False)
     assert web.returncode == 0, web.stderr[-3000:]
-    assert 'runs: {"webgpu"' in web.stderr and "fallbacks: {}" in web.stderr
+    assert 'runs: {"webgpu"' in web.stderr
     _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=False)
 
 
@@ -185,77 +182,15 @@ def test_runner_flushes_large_output(wheel, tmp_path):
     assert "E" * 100_000 in result.stderr
 
 
-# onnxruntime-web used to keep every session (and its model in WebAssembly memory) for the life of the page:
-# 1500 dropped models left 1501 sessions. At most MAX_SESSIONS now stay live, as on onnxruntime, also for one function
-# traced for many shapes; an evicted model is loaded again when it runs.
-SESSIONS_SCRIPT = """
-import gc, json
-import numpy as np
-import jaxort
-from js import globalThis
-
-backend = jaxort.get_backend()
-backend.MAX_SESSIONS = 8
-def js_sessions():
-    return len(globalThis.Object.keys(globalThis.__jaxort.sessions))
-
-held = jaxort.jit(lambda value: value * 7.5 - 1)
-results = [float(held(np.float32(2.0)))]
-for index in range(100):
-    results.append(float(jaxort.jit(lambda value, index=index: value * index + 1)(np.float32(2.0))))
-gc.collect()
-live = js_sessions()
-before = jaxort.STATS["sessions"]
-results += [float(held(np.float32(4.0))), float(jaxort.jit(lambda value: value * 7.5 - 1)(np.float32(0.0)))]
-shared = jaxort.STATS["sessions"] - before
-for _ in range(5):
-    results.append(jaxort.vmap(lambda value: value * 3 + 0.25)(np.array([1.0, 2.0], np.float32)).tolist())
-    gc.collect()
-vmap = jaxort.STATS["sessions"] - before - shared
-shaped = jaxort.jit(lambda value: value * 2.0 + 1.0)
-shapes_ok = all(shaped(np.arange(size, dtype=np.float32)).tolist() == (np.arange(size) * 2.0 + 1.0).tolist()
-                for size in range(1, 41))
-gc.collect()
-print(json.dumps({"live": live, "shared": shared, "vmap": vmap, "results": results, "shapes_ok": shapes_ok,
-                  "live_after_shapes": js_sessions()}))
-"""
-
-
-def test_web_sessions_released(wheel, tmp_path):
-    script = tmp_path / "sessions_check.py"
-    script.write_text(SESSIONS_SCRIPT)
-    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
-                            capture_output=True, text=True, timeout=600)
-    assert result.returncode == 0, result.stderr[-3000:]
-    report = _last_json(result.stdout)
-    assert report["live"] <= 8
-    assert report["shared"] == 1  # the held function loads its evicted model again, and an identical model shares it
-    assert report["vmap"] <= 1  # eager vmap re-traces each call but reuses the live session
-    assert report["shapes_ok"] and report["live_after_shapes"] <= 8  # one function on 40 shapes
-    assert report["results"][:101] == [14.0] + [2.0 * index + 1 for index in range(100)]
-    assert report["results"][101:103] == [29.0, -1.0]
-    assert report["results"][103:] == [[3.25, 6.25]] * 5
-
-
-# onnxruntime-web used to be imported straight from its URL, with nothing checking what was served there. jaxort now
-# downloads each file once, checks its SHA-256 and runs onnxruntime-web from the checked bytes.
-def test_ort_files_are_those_of_the_npm_release():
-    # pnpm checks node_modules against pnpm-lock.yaml, so these are the files npm publishes for ORT_VERSION.
-    package = json.loads((WEB / "node_modules" / "onnxruntime-web" / "package.json").read_text())
-    assert package["version"] == ORT_VERSION
-    dist = WEB / "node_modules" / "onnxruntime-web" / "dist"
-    assert {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name in ORT_FILES} == ORT_FILES
-
-
-# A backend made without init_web loads onnxruntime-web at its first computation, through run_sync.
+# A backend downloads each file of jax-js once and checks it; jax-js downloads nothing itself.
 LAZY_SCRIPT = """
 import json
 import __main__
 import numpy as np
 import jaxort
-from jaxort import _runtime
+from jaxort import _jax_js
 
-jaxort.set_backend(_runtime.WebBackend(__main__.ORT_URL))
+jaxort.set_backend(_jax_js.JaxJsBackend(__main__.FILES_URL))
 print(json.dumps(jaxort.jit(lambda value: value * 2.0 + 1.0)(np.array([0.0, -0.0, 3.5], np.float32)).tolist()))
 """
 
@@ -268,13 +203,13 @@ def test_web_downloads_only_the_checked_files(wheel, tmp_path):
     assert result.returncode == 0, result.stderr[-3000:]
     assert _last_json(result.stdout) == [1.0, 1.0, 8.0]
     served = [line.removeprefix("served: ") for line in result.stderr.splitlines() if line.startswith("served: ")]
-    # Once for init_web in the runner and once for the backend above; onnxruntime-web downloads nothing itself.
-    assert sorted(served) == sorted(list(ORT_FILES) * 2)
-
+    # Once for init_jax_js in the runner and once for the backend above.
+    assert sorted(served) == sorted(list(JAX_JS_FILES) * 2)
 
 
 # Without an init function, Pyodide computes on jax-js, which is loaded at the first computation through run_sync, and
-# loads onnxruntime-web only for a model jax-js cannot run (here one whose plan is refused). Each file is downloaded once.
+# downloads nothing else. A model that jax-js cannot run raises NotImplementedError with the reason (ADR 0002, step c):
+# one whose plan is refused here, and a loop too long to unroll.
 DEFAULT_SCRIPT = """
 import json
 import __main__
@@ -282,20 +217,29 @@ import numpy as np
 import jaxort
 
 backend = jaxort.get_backend()
-backend.url = backend.ort_url = __main__.ORT_URL  # the files served by the runner, not jsDelivr
+backend.url = __main__.FILES_URL  # the files served by the runner, not jsDelivr
 ready_before = backend.ready
 value = jaxort.jit(lambda value: value * 2.0 + 1.0)(np.array([0.0, 3.5], np.float32)).tolist()
+
+def error(function, *args):
+    try:
+        function(*args)
+    except NotImplementedError as raised:
+        return str(raised)
+    return None
+
 from jaxort import _plan
 plan = _plan.make_plan
 def refuse(model, shapes):
     raise _plan.Unsupported("a model that jax-js cannot run")
 _plan.make_plan = refuse
-loop = float(jaxort.jit(lambda value: jaxort.lax.while_loop(lambda carry: carry < 10.0, lambda carry: carry * 2.0, value))(
-    np.float32(1.5)))
+refused = error(jaxort.jit(lambda value: value * 3.0), np.float32(1.5))
 _plan.make_plan = plan
+long_loop = error(jaxort.jit(lambda value: jaxort.lax.fori_loop(0, 30_000, lambda index, carry: carry * 0.5, value)),
+                  np.float32(1.5))
 again = jaxort.jit(lambda value: value - 1.0)(np.float32(2.0)).tolist()
 print(json.dumps({"name": backend.name, "ready_before": ready_before, "ready": backend.ready, "value": value,
-                  "loop": loop, "again": again, "runs": dict(backend.runs)}))
+                  "refused": refused, "long_loop": long_loop, "again": again, "runs": dict(backend.runs)}))
 """
 
 
@@ -308,25 +252,29 @@ def test_web_default_backend_is_jax_js(wheel, tmp_path):
     assert result.returncode == 0, result.stderr[-3000:]
     report = _last_json(result.stdout)
     assert report["name"] == "jax-js" and not report["ready_before"] and report["ready"]
-    assert report["value"] == [1.0, 8.0] and report["loop"] == 12.0 and report["again"] == 1.0
-    assert report["runs"] == {"wasm": 2, "onnxruntime-web": 1}
+    assert report["value"] == [1.0, 8.0] and report["again"] == 1.0
+    assert report["refused"] == "jaxort cannot run this computation on jax-js: a model that jax-js cannot run"
+    assert report["long_loop"].startswith("jaxort cannot run this computation on jax-js: a Loop too long to unroll (30000 "
+                                          "iterations of ")
+    assert report["runs"] == {"wasm": 2}
     served = [line.removeprefix("served: ") for line in result.stderr.splitlines() if line.startswith("served: ")]
-    assert sorted(served) == sorted([*JAX_JS_FILES, *ORT_FILES])
+    assert sorted(served) == sorted(JAX_JS_FILES)
 
-@pytest.mark.parametrize("changed", list(ORT_FILES))
+
+@pytest.mark.parametrize("changed", list(JAX_JS_FILES))
 def test_web_rejects_a_changed_file(wheel, tmp_path, changed):
-    dist = WEB / "node_modules" / "onnxruntime-web" / "dist"
+    dist = WEB / "node_modules" / "@jax-js" / "jax" / "dist"
     served = tmp_path / "dist"
     served.mkdir()
-    for name in ORT_FILES:
+    for name in JAX_JS_FILES:
         data = (dist / name).read_bytes()
         (served / name).write_bytes(data + b"\n" if name == changed else data)
     script = tmp_path / "unreached.py"
     script.write_text('print("unreached")\n')
     result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
-                            capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_ORT_DIR": str(served)})
+                            capture_output=True, text=True, timeout=600, env={**os.environ, "JAXORT_JS_DIR": str(served)})
     assert result.returncode != 0
     assert "unreached" not in result.stdout
     actual = hashlib.sha256((served / changed).read_bytes()).hexdigest()
     assert re.search(rf"RuntimeError: SHA-256 mismatch for http://127\.0\.0\.1:\d+/{re.escape(changed)}: "
-                     rf"expected {ORT_FILES[changed]}, got {actual}\.", result.stderr), result.stderr[-3000:]
+                     rf"expected {JAX_JS_FILES[changed]}, got {actual}\.", result.stderr), result.stderr[-3000:]

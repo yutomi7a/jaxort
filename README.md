@@ -4,8 +4,8 @@
 written for JAX run where JAX cannot be installed, above all Python in the browser (Pyodide, marimo's WASM notebooks).
 
 A function decorated with `jax.jit` is traced once, its computation is recorded as an [ONNX](https://onnx.ai/) graph,
-and the graph runs on onnxruntime, or in the browser on [jax-js](https://github.com/ekzhang/jax-js) (WebAssembly or
-WebGPU) and [onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web) for what jax-js cannot run.
+and the graph runs in the browser on [jax-js](https://github.com/ekzhang/jax-js) (WebAssembly or WebGPU), or on
+onnxruntime in plain Python (for development and tests only).
 The original goal is to run probabilistic models written in [memo](https://github.com/kach/memo) (memo-lang) in the
 browser **without changing their source**. memo is pure Python and compiles models into `@jax.jit` functions, so
 swapping `jax` for jaxort lets real memo run as is.
@@ -46,7 +46,7 @@ uv build --wheel                # dist/jaxort-<version>-py3-none-any.whl, for Py
 ```
 
 jaxort depends on NumPy (2.0 or newer) and, in plain Python, on onnxruntime. In the browser it needs only NumPy:
-jax-js and onnxruntime-web are loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
+jax-js is loaded from a CDN instead (see [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)).
 
 ## How it works
 
@@ -58,13 +58,13 @@ jax-js and onnxruntime-web are loaded from a CDN instead (see [Using it in the b
 - **ONNX serialization**: Pyodide has no `onnx` package, so jaxort writes the protobuf itself (`_onnx.py`, IR version 9,
   opset 18). The `onnx` package is only used in tests.
 - **Execution** (`_runtime.py`, `_jax_js.py`): onnxruntime in plain Python. In Pyodide, jax-js runs in JavaScript
-  (onnxruntime-web for the models it cannot run, such as loops) and is awaited with `pyodide.ffi.run_sync`, so calls
-  stay ordinary synchronous functions.
+  and is awaited with `pyodide.ffi.run_sync`, so calls stay ordinary synchronous functions. A model jax-js cannot
+  run (such as a loop too long to unroll) raises `NotImplementedError`, which says why.
 - **Sessions**: identical model bytes share one onnxruntime session, so code that re-traces the same model on every
   call (eager `vmap`, loops outside `jit`) does not rebuild it. At most 64 sessions stay live, the least recently used
   is released, and a model whose session was released loads it again when it runs (about 0.5 ms for a small model).
   The bound holds however many models are in use, including one jitted function traced for many shapes: on
-  onnxruntime each session owns a thread pool, and on onnxruntime-web its model stays in WebAssembly memory.
+  onnxruntime each session owns a thread pool.
 
 ## What is supported
 
@@ -131,8 +131,7 @@ The tests compare against real JAX, bit for bit where possible.
   it does depends on the CPU and on how the expression is compiled, and jaxort cannot follow that. So
   `uniform(minval, maxval)` can differ from JAX by a few ulp. When `maxval - minval` is not finite (e.g.
   `[-3e38, 3e38)` or `[0, inf)`), jaxort returns NaN, which is what JAX gives on macOS arm64; other XLA builds return
-  ±inf or `minval`. An HMC chain gives the same numbers on onnxruntime and onnxruntime-web, but differs from JAX by
-  about 3e-5 because XLA fuses its leapfrog updates.
+  ±inf or `minval`. An HMC chain differs from JAX by about 3e-5 because XLA fuses its leapfrog updates.
 - **Subnormal numbers**: XLA on CPU flushes them to zero; onnxruntime keeps them.
 
 ## Using it in the browser (Pyodide / marimo WASM)
@@ -143,15 +142,14 @@ await micropip.install("jaxort-<version>-py3-none-any.whl")   # URL of the wheel
 micropip.add_mock_package("jax", "0.4.30")                # an empty jax, for memo-lang's dependency on it
 await micropip.install("memo-lang==1.3.3")
 import jaxort
-await jaxort.init_jax_js()   # load jax-js now (otherwise on the first computation); init_web() for onnxruntime-web
+await jaxort.init_jax_js()   # load jax-js now (otherwise on the first computation)
 jaxort.install()
 ```
 
 - `run_sync` uses WebAssembly JSPI, so the browser must support JSPI (Chrome, Edge, ...).
-- jax-js and onnxruntime-web are loaded from jsDelivr by default (`jaxort.ORT_URL` for onnxruntime-web); pass other
-  URLs to `init_jax_js(url, ort_url=...)` or `init_web(ort_url)`. Each file is checked against its SHA-256
-  (`jaxort.ORT_FILES`, `jaxort._jax_js.JAX_JS_FILES`) before it is used. jax-js is less exact than onnxruntime-web
-  (a quotient may be an ulp off, the sign of 0 is not kept, WebGPU sums in float32): see the browser guide.
+- jax-js is loaded from jsDelivr by default; pass another URL to `init_jax_js(url)`. Each file is checked against
+  its SHA-256 (`jaxort._jax_js.JAX_JS_FILES`) before it is used. jax-js is less exact than onnxruntime (a quotient
+  may be an ulp off, the sign of 0 is not kept, WebGPU sums in float32): see the browser guide.
 - memo reads the model source, so define models in a file or a marimo / Jupyter cell (strings passed to `exec` do not
   work).
 
@@ -207,13 +205,13 @@ Measured on a 4-core Linux CPU:
 ```sh
 uv sync --extra test                                      # the exact versions in uv.lock
 uv run --extra test pytest -q --ignore=tests/test_pyodide.py
-(cd tests/web && pnpm install) && uv run --extra test pytest -q tests/test_pyodide.py   # Pyodide + onnxruntime-web
+(cd tests/web && pnpm install) && uv run --extra test pytest -q tests/test_pyodide.py   # Pyodide + jax-js
 ```
 
 - The tests compare values, gradients and second derivatives with real JAX (installed only for tests) and accuracy
   with float64 NumPy. They also check the ONNX writer, an end-to-end memo model, and session and thread cleanup.
-- `tests/test_pyodide.py` runs the checks in `tests/web/` in Pyodide on onnxruntime-web (Node.js 22 or newer) and
-  compares them with plain Python.
+- `tests/test_pyodide.py` runs the checks in `tests/web/` in Pyodide on jax-js (Node.js 22 or newer) and compares
+  them with plain Python.
 - CI (GitHub Actions, Ubuntu) installs exactly `uv.lock` and runs both. To move to a newer JAX, run
   `uv lock --upgrade-package jax --upgrade-package jaxlib` and commit the lock.
 

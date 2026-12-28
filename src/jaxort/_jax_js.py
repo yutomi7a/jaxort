@@ -1,12 +1,11 @@
 """Runs models on jax-js (https://github.com/ekzhang/jax-js) in the browser, on WebAssembly or WebGPU.
 
-The default backend in Pyodide, loaded at the first computation or ahead of it with `await jaxort.init_jax_js()`;
-`await jaxort.init_web()` chooses onnxruntime-web instead. It downloads about 170 KB (compressed) instead of 3.8 MB,
-and it has a WebGPU backend, which is faster for models on large grids.
+The backend in Pyodide, loaded at the first computation or ahead of it with `await jaxort.init_jax_js()`. It downloads
+about 170 KB (compressed), and it has a WebGPU backend, which is faster for models on large grids.
 
 A model is turned into a plan for the shapes of its inputs (`_plan.py`), and each plan into a function that jax-js
-compiles. Models that a plan or jax-js cannot express run on onnxruntime-web instead, which is loaded when the first
-of them comes up; `JaxJsBackend.fallbacks` counts them by reason.
+compiles. A model that a plan cannot express raises NotImplementedError, which says why (ADR 0002, step c: there is no
+fallback to onnxruntime-web any more).
 
 What differs from onnxruntime:
 
@@ -442,24 +441,22 @@ def _js_array(name: str, array: np.ndarray) -> list[Any]:
 
 
 class JaxJsBackend:
-    """Browser: runs on jax-js, and on onnxruntime-web what jax-js cannot run. The default in Pyodide; jax-js is
-    loaded at the first computation (through run_sync), or ahead of it by `jaxort.init_jax_js`."""
+    """Browser: runs on jax-js. The backend in Pyodide; jax-js is loaded at the first computation (through run_sync),
+    or ahead of it by `jaxort.init_jax_js`."""
 
     name = "jax-js"
     MAX_PROGRAMS = 64  # live compiled plans (one per model and input shapes), the least recently used evicted
 
-    def __init__(self, url: str = JAX_JS_URL, device: str = "auto", ort_url: str = _runtime.ORT_URL) -> None:
+    def __init__(self, url: str = JAX_JS_URL, device: str = "auto") -> None:
         if device not in ("auto", "wasm", "webgpu"):
             raise ValueError(f"device must be 'auto', 'wasm' or 'webgpu', not {device!r}")
         from pyodide.code import run_js
 
-        self.url, self.device, self.ort_url = url, device, ort_url
+        self.url, self.device = url, device
         self.helpers = run_js(_JS_HELPERS)
         self.devices: list[str] = []  # those that work here, set by `init`
-        self.programs: collections.OrderedDict[Any, _Program | None] = collections.OrderedDict()
-        self.runs: collections.Counter[str] = collections.Counter()  # device (or "onnxruntime-web") -> runs
-        self.fallbacks: collections.Counter[str] = collections.Counter()  # reason -> plans that fell back
-        self._fallback: _runtime.WebBackend | None = None
+        self.programs: collections.OrderedDict[Any, _Program] = collections.OrderedDict()
+        self.runs: collections.Counter[str] = collections.Counter()  # device -> runs
         self.ready = False
 
     async def init(self) -> None:
@@ -488,8 +485,8 @@ class JaxJsBackend:
             return self.device
         return "webgpu" if "webgpu" in self.devices and plan.largest >= WEBGPU_MIN_ELEMENTS else "wasm"
 
-    def _program(self, key: tuple[str, bytes], feeds: Mapping[str, np.ndarray]) -> _Program | None:
-        """The compiled plan for the shapes of `feeds`, or None if the model has to run on onnxruntime-web."""
+    def _program(self, key: tuple[str, bytes], feeds: Mapping[str, np.ndarray]) -> _Program:
+        """The compiled plan for the shapes of `feeds`; NotImplementedError if jax-js cannot run the model."""
         model_hash, data = key
         cache_key = (model_hash, *((name, array.shape) for name, array in feeds.items()))
         if cache_key in self.programs:
@@ -507,8 +504,7 @@ class JaxJsBackend:
             program = _Program(plan, device, self.helpers)
             _runtime.STATS["sessions"] += 1
         except _plan.Unsupported as reason:
-            self.fallbacks[str(reason)] += 1
-            program = None
+            raise NotImplementedError(f"jaxort cannot run this computation on jax-js: {reason}") from None
         self.programs[cache_key] = program
         while len(self.programs) > self.MAX_PROGRAMS:
             self.programs.popitem(last=False)
@@ -517,11 +513,6 @@ class JaxJsBackend:
     def run(self, key: tuple[str, bytes], feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
         feeds = {name: np.asarray(array) for name, array in feeds.items()}
         program = self._program(key, feeds)
-        if program is None:
-            if self._fallback is None:
-                self._fallback = _runtime.WebBackend(self.ort_url)
-            self.runs[self._fallback.name] += 1
-            return self._fallback.run(self._fallback.load(key[1]), feeds)
         self.runs[program.device] += 1
         computed = iter(self._run_program(program, feeds) if program.shapes else ())
         by_name = {name: next(computed) for name in program.shapes}

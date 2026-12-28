@@ -1,7 +1,7 @@
 """Script that runs the jnp operator functions and array operations in both Pyodide and plain Python so their outputs can be compared.
 
-onnxruntime-web may not implement every op and dtype that desktop onnxruntime does, so each function is run under jit and
-vmap (and grad / hessian where it is differentiable).
+jax-js may not run every op and dtype that desktop onnxruntime does, so each function is run under jit and vmap (and
+grad / hessian where it is differentiable).
 """
 import json
 import sys

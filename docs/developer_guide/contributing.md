@@ -17,7 +17,7 @@ uv run --extra test --with ty ty check                                          
 - Compare new behavior with real JAX (values, gradients, and second derivatives where relevant), or with float64 NumPy
   for accuracy. Real JAX is installed only for tests.
 - Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan.
-- Check both onnxruntime and onnxruntime-web when a change depends on how a kernel behaves.
+- Check both onnxruntime and jax-js (`tests/test_pyodide.py`) when a change depends on how a kernel behaves.
 
 ## Numerical conventions
 

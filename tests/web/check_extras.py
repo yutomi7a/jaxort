@@ -1,6 +1,6 @@
 """Script that runs jax.random, jax.lax and jax.grad in both Pyodide and plain Python so their outputs can be compared.
 
-Checks that uint32 ops (random), Loop (lax loops) and ScatterElements (grad) work on onnxruntime-web.
+Checks that uint32 ops (random), Loop (lax loops) and ScatterElements (grad) work on jax-js.
 """
 import json
 import sys
@@ -44,7 +44,7 @@ results = {
     "normal": jax.jit(lambda key_in: random.normal(key_in, (8,)))(key),
     "categorical": jax.jit(lambda key_in: random.categorical(key_in, jnp.log(jnp.array([0.2, 0.3, 0.5])), shape=(8,)))(key),
     "randint": jax.jit(lambda key_in: random.randint(key_in, (8,), 0, 100))(key),
-    # TopK (two outputs) ranks the draws; jax-js cannot run it, so these run on onnxruntime-web.
+    # TopK (two outputs) ranks the draws.
     "permutation": jax.jit(lambda key_in: random.permutation(key_in, 8))(key),
     "choice without replacement": jax.jit(lambda key_in, p: random.choice(key_in, 6, (3,), replace=False, p=p))(
         key, jnp.array([0.1, 0.2, 0.3, 0.1, 0.2, 0.1])),
@@ -53,6 +53,7 @@ results = {
     "grad": jax.grad(lambda value: jnp.sum(jnp.sin(value) * value[::-1] ** 2))(jnp.array([0.1, 0.5, 2.0])),
     "hessian": jax.hessian(lambda value: jnp.sum(value ** 3))(jnp.array([1.0, 2.0])),
     "grad_scan": jax.grad(lambda factor: jnp.sum(lax.scan(lambda carry, value: (carry * factor + jnp.sin(value), carry ** 2), 0.0, jnp.arange(5.0))[1]))(0.8),
-    "hmc": jax.jit(lambda key_in, initial_position: lax.scan(hmc_step, initial_position, random.split(key_in, 50))[1])(key, jnp.zeros(2)),
+    # 10 steps: 50 unrolled to more than _plan.UNROLL_LIMIT operations, which jax-js refuses to run.
+    "hmc": jax.jit(lambda key_in, initial_position: lax.scan(hmc_step, initial_position, random.split(key_in, 10))[1])(key, jnp.zeros(2)),
 }
 print(json.dumps({key_in: numpy.asarray(result, dtype=float).round(5).tolist() for key_in, result in results.items()}))

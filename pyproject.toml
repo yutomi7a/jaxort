@@ -2,14 +2,14 @@
 name = "jaxort"
 # The version comes from the git tag (hatch-vcs): 0.5.1 at the tag v0.5.1, 0.5.2.devN N commits after it.
 dynamic = ["version"]
-description = "A stand-in for JAX that records JAX code as ONNX and runs it on onnxruntime, or on jax-js / onnxruntime-web in Pyodide"
+description = "A stand-in for JAX that records JAX code as ONNX and runs it on jax-js in Pyodide"
 readme = "README.md"
 license = "MIT"
 # A name only: no e-mail address is published.
 authors = [{ name = "yutomi7a" }]
 requires-python = ">=3.12"
 # onnxruntime runs the models in plain Python. Pyodide (sys_platform "emscripten") has no onnxruntime wheel and uses
-# onnxruntime-web from JavaScript instead, so micropip skips it there.
+# jax-js from JavaScript instead, so micropip skips it there.
 dependencies = ["numpy>=2", "onnxruntime; sys_platform != 'emscripten'"]
 keywords = ["jax", "onnx", "onnxruntime", "pyodide", "webassembly", "autodiff", "memo"]
 classifiers = [

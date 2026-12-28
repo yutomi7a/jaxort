@@ -3,7 +3,8 @@
 memo-lang (pure Python) compiles `@memo` models into `@jax.jit` functions. jaxort's `jit` traces such a function once
 per combination of argument types and records computations on argument-dependent values (class `Traced`) as ONNX nodes.
 Values that do not depend on the arguments (domains, constants) are computed eagerly with NumPy (class `ConstArray`).
-The recorded graph is serialized to an ONNX model (`_onnx.py`) and run with onnxruntime (onnxruntime-web in the browser).
+The recorded graph is serialized to an ONNX model (`_onnx.py`) and run on jax-js in the browser (onnxruntime in plain
+Python).
 Every recorded value has a leading batch axis B, so the same model computes both a single call (B=1) and
 a call mapped with `jax.vmap` (B=N).
 

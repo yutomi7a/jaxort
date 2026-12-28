@@ -14,7 +14,7 @@ Graph of ONNX nodes          _trace/   (grad appends the backward pass: _ad/)
 ONNX model bytes             _onnx.py
    │  load once per distinct model
    ▼
-onnxruntime / onnxruntime-web session      _runtime.py
+jax-js program / onnxruntime session      _jax_js.py, _runtime.py
 ```
 
 1. `jit` traces a function once per combination of argument types.
@@ -23,8 +23,9 @@ onnxruntime / onnxruntime-web session      _runtime.py
 3. Every recorded value has a leading batch axis `B`. A single call uses `B=1`; `vmap` folds the mapped axis into `B`
    and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18), because Pyodide has no `onnx` package.
-5. The model runs on onnxruntime, or on onnxruntime-web through Pyodide's `run_sync`. Sessions are cached by the bytes
-   of the model.
+5. In Pyodide the model runs on jax-js through Pyodide's `run_sync` (a plan per model and input shapes, `_plan.py`);
+   in plain Python, for development and tests, on onnxruntime. Sessions and plans are cached by the bytes of the
+   model.
 
 ## Module map
 

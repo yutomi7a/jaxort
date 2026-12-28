@@ -1,7 +1,7 @@
 """Script that runs jax.numpy.linalg, jax.scipy.linalg and jax.scipy.stats in both Pyodide and plain Python so their
 outputs can be compared.
 
-Checks the factorization Loops (GatherElements, Where, MatMul inside an ONNX Loop) and their gradients on onnxruntime-web.
+Checks the factorization Loops (GatherElements, Where, MatMul inside an ONNX Loop) and their gradients on jax-js.
 """
 import json
 import sys

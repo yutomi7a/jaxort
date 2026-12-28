@@ -1,5 +1,5 @@
 // Run a Python script on jaxort in Pyodide in a headless Firefox, which has WebGPU (Node.js has none).
-// Usage: node run_firefox.mjs <jaxort wheel> <Python script> [device: auto | wasm | webgpu | onnxruntime-web]
+// Usage: node run_firefox.mjs <jaxort wheel> <Python script> [device: auto | wasm | webgpu]
 // Output goes to stdout and stderr, as in run_pyodide.mjs. It needs a Firefox with WebAssembly JSPI (153 or newer).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,13 +13,13 @@ const [wheel, script, device = "webgpu"] = process.argv.slice(2);
 const modules = path.join(here, "node_modules");
 // Everything is served from node_modules or next to the script; the wheels of NumPy and micropip are those that
 // run_pyodide.mjs left in Pyodide's directory (Pyodide checks their SHA-256).
-const directories = ["pyodide", "onnxruntime-web/dist", "@jax-js/jax/dist"].map((name) => path.join(modules, name));
+const directories = ["pyodide", "@jax-js/jax/dist"].map((name) => path.join(modules, name));
 // Every .py next to the script, for models that it imports.
 const scripts = fs.readdirSync(path.dirname(script)).filter((name) => name.endsWith(".py"));
 directories.push(path.dirname(script));
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 const wheelName = path.basename(wheel), moduleName = path.basename(script, ".py");
-const start = device === "onnxruntime-web" ? "init_web(URL)" : `init_jax_js(URL, "${device}", ort_url=URL)`;
+const start = `init_jax_js(URL, "${device}")`;
 const page = `<!doctype html><script type="module">
 const send = (stream, text) => fetch("/" + stream, { method: "POST", body: text + "\\n" });
 let pending = Promise.resolve();

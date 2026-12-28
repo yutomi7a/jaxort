@@ -421,7 +421,8 @@ class _Planner:
             return
         count = int(self.constant(trip_count, "Loop").item())
         if self.unrolled + count * len(body.nodes) > UNROLL_LIMIT:
-            raise Unsupported("a Loop too long to unroll")
+            raise Unsupported(f"a Loop too long to unroll ({count} iterations of {len(body.nodes)} operations, more than "
+                              f"the {UNROLL_LIMIT} that a plan may unroll)")
         carries, stacked = list(initial), [[] for _ in body_outputs[len(initial):]]
         enclosing = self.renames
         for iteration in range(count):

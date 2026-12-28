@@ -183,5 +183,5 @@ results = {
 }
 backend = jax.get_backend()  # ty: ignore[missing-attribute]
 if hasattr(backend, "runs"):
-    sys.stderr.write(f"runs: {json.dumps(dict(backend.runs))} fallbacks: {json.dumps(dict(backend.fallbacks))}\n")
+    sys.stderr.write(f"runs: {json.dumps(dict(backend.runs))}\n")
 print(json.dumps(results))

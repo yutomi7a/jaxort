@@ -1,15 +1,15 @@
 # jaxort
 
 jaxort is a JAX-compatible subset that runs JAX code as ONNX. It needs no JAX/XLA.
-It targets environments where JAX cannot be installed, mainly Pyodide (WASM), where it runs on jax-js
-(and on onnxruntime-web what jax-js cannot run); in plain Python it runs on onnxruntime.
+It targets environments where JAX cannot be installed, mainly Pyodide (WASM), where it runs on jax-js only (a model
+jax-js cannot run raises NotImplementedError); in plain Python, for development and tests, it runs on onnxruntime.
 Use it as `import jaxort as jax` / `import jaxort.numpy as jnp`, or call `jaxort.install()` so that third-party
 libraries doing `import jax` load jaxort instead.
 Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchanged in the browser on jax-js, with a
-light package. Plain Python on onnxruntime is not a goal; the final step drops the onnxruntime-web fallback, after
-handing over to jaxodide what it can use. Priorities: what memo needs on jax-js, then browser size and speed.
+light package. Plain Python on onnxruntime is not a goal; the onnxruntime-web fallback was dropped on 2026-12-28
+(step c, made before steps a and b). Priorities: what memo needs on jax-js, then browser size and speed.
 API coverage for its own sake is not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python
 is not needed: its tests (on onnxruntime, many compared with JAX) are to be removed at some point (ADR 0002, step b).
 
@@ -18,7 +18,7 @@ is not needed: its tests (on onnxruntime, many compared with JAX) are to be remo
 2. Argument-dependent values (`Traced`) are recorded as ONNX nodes; values that don't depend on arguments (`ConstArray`) are computed eagerly with NumPy.
 3. Every recorded value has a leading batch axis B, so `vmap` folds the mapped axis into B and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18; Pyodide has no `onnx` package).
-5. The model runs on onnxruntime, or in Pyodide on jax-js / onnxruntime-web (via `run_sync`); sessions are cached by model bytes.
+5. The model runs on jax-js in Pyodide (via `run_sync`), or on onnxruntime in plain Python; sessions are cached by model bytes.
 
 ## Layout (src/jaxort, ~8k lines)
 - `_trace/` tracing core and the jnp ops; `__init__.py` re-exports what the other modules use (`core.where`, ...)
@@ -32,15 +32,15 @@ is not needed: its tests (on onnxruntime, many compared with JAX) are to be remo
 - `_gamma_grad.py` d(Gamma sample)/d(shape) (`lax.random_gamma_grad`): digamma, an incomplete-gamma series and a continued fraction as ONNX Loops
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
-- `_runtime.py` ORT execution, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs); in the browser,
-  the files of onnxruntime-web (`ORT_FILES`) are downloaded once, checked against their SHA-256 and run from the
-  checked bytes. A new `ORT_VERSION` needs new hashes (`tests/test_pyodide.py` compares them with node_modules)
+- `_runtime.py` ORT execution in plain Python, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs),
+  the choice of backend, and the download of checked files (`download_checked`) that `_jax_js.py` uses
 - `_plan.py` turns a model into steps with known shapes for runtimes other than onnxruntime (shapes and int64 indices are
   computed ahead with NumPy), and refuses what does not fit; `_jax_js.py` runs plans on jax-js, on WebAssembly or
-  WebGPU, and falls back to onnxruntime-web. It is the default backend in Pyodide (`init_web` chooses onnxruntime-web
-  for everything). jax-js regroups float sums with constants and its `isnan` fails on GPUs, so `_jax_js.py` works
-  around both: check a new jax-js release with `check_edges.py`, also on a GPU (`JAXORT_TEST_FIREFOX=1`, see
-  "Testing changes")
+  WebGPU, and raises NotImplementedError with the reason for a model a plan refuses. It is the backend in Pyodide;
+  its files (`JAX_JS_FILES`) are downloaded once, checked against their SHA-256 and run from the checked bytes, and a
+  new `JAX_JS_VERSION` needs new hashes (`tests/test_pyodide.py` compares them with node_modules). jax-js regroups
+  float sums with constants and its `isnan` fails on GPUs, so `_jax_js.py` works around both: check a new jax-js
+  release with `check_edges.py`, also on a GPU (`JAXORT_TEST_FIREFOX=1`, see "Testing changes")
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
 - Public stand-ins: `numpy` (and `numpy.linalg`), `lax`, `random`, `nn`, `scipy.linalg`, `scipy.special`,
   `scipy.stats` (norm, binom, bernoulli, poisson, gamma, beta, expon, uniform, t, dirichlet, multivariate_normal), `tree`, `tree_util`, `typing`
@@ -83,7 +83,7 @@ is not needed: its tests (on onnxruntime, many compared with JAX) are to be remo
 ## Tests
 - pytest: numpy ops, grad, lax, random, tree, ONNX writer, and an end-to-end test of a third-party library that imports `jax`
 - `random`, `lax` and `grad` tests compare against real JAX (installed only for tests)
-- `tests/web/`: runs the same checks in Pyodide on onnxruntime-web and on jax-js, on Node.js 22
+- `tests/web/`: runs the same checks in Pyodide on jax-js, on Node.js 22
 - CI: GitHub Actions (`.github/workflows/test.yml`)
 
 ## Naming
@@ -148,7 +148,7 @@ is not needed: its tests (on onnxruntime, many compared with JAX) are to be remo
   counts as growth. Compare speeds by alternating the variants, at least 5 runs each, and report the median and
   the range.
 - Full suite: `uv run --extra test pytest -q --ignore=tests/test_pyodide.py`.
-- Browser stack (Pyodide + onnxruntime-web, Node.js 22 or newer): after `(cd tests/web && pnpm install)`,
+- Browser stack (Pyodide + jax-js, Node.js 22 or newer): after `(cd tests/web && pnpm install)`,
   `uv run --extra test pytest -q tests/test_pyodide.py`. For one-off checks:
   `uv build --wheel -o /tmp/whl . && node tests/web/run_pyodide.mjs /tmp/whl/jaxort-*.whl SCRIPT.py`
   (Node.js 22 needs `--experimental-wasm-jspi` before the script; Node.js 26 rejects it).
@@ -156,7 +156,7 @@ is not needed: its tests (on onnxruntime, many compared with JAX) are to be remo
   headless Firefox with a temporary profile. CI has no GPU, so run it by hand when `_plan.py` or `_jax_js.py` change.
 - Every file a script downloads is checked against a SHA-256 written in the script before it is used
   (`tests/web/fetch_verified.mjs`); files that uv or pnpm install are checked against their lock files.
-  The library does the same for onnxruntime-web in the browser (`ORT_FILES` in `_runtime.py`).
+  The library does the same for jax-js in the browser (`JAX_JS_FILES` in `_jax_js.py`).
 - New tests need not compare against real JAX (ADR 0002, 2026-12-28); what they check follows from what memo needs.
   Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
   division a divisor of 0 and INT_MIN / -1 (onnxruntime raises on the first and traps with SIGFPE on the second,
@@ -171,5 +171,5 @@ is not needed: its tests (on onnxruntime, many compared with JAX) are to be remo
   `stop_gradient` path and the gradient from a plain formula.
 - Prefer formulations that stay accurate in float32 (e.g. compensated `log1p` / `expm1`). Report
   accuracy in ulp or relative error against a float64 reference.
-- Results may differ slightly between onnxruntime (CPU) and onnxruntime-web; check both when a
-  change depends on kernel behaviour.
+- Results may differ slightly between onnxruntime (CPU) and jax-js; check both when a change depends on kernel
+  behaviour.

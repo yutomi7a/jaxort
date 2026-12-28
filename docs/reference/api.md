@@ -66,16 +66,12 @@ and `memo` modules.
 
 Restores the modules as they were before `install()`.
 
-### `await init_web(ort_url=ORT_URL)`
+### `await init_jax_js(url=JAX_JS_URL, device="auto")`
 
-Pyodide only. Computes every model on onnxruntime-web instead of jax-js, and loads it now. Raises `RuntimeError` if a
-file cannot be downloaded or differs from its SHA-256 in `ORT_FILES`.
-
-### `await init_jax_js(url=JAX_JS_URL, device="auto", ort_url=ORT_URL)`
-
-Pyodide only. Loads [jax-js](https://github.com/ekzhang/jax-js), the default backend there, ahead of the first
-computation. `device` is `"wasm"`, `"webgpu"`, or `"auto"`, which uses WebGPU for models on large grids. Models that
-jax-js cannot run use onnxruntime-web. See [jax-js and WebGPU](../user_guide/browser.md#jax-js-and-webgpu).
+Pyodide only. Loads [jax-js](https://github.com/ekzhang/jax-js), the backend there, ahead of the first computation.
+`device` is `"wasm"`, `"webgpu"`, or `"auto"`, which uses WebGPU for models on large grids. Raises `RuntimeError` if a
+file cannot be downloaded or differs from its SHA-256 in `jaxort._jax_js.JAX_JS_FILES`. A model that jax-js cannot run
+raises `NotImplementedError`. See [jax-js and WebGPU](../user_guide/browser.md#jax-js-and-webgpu).
 
 ### `export_onnx(*args)`
 
@@ -87,8 +83,7 @@ Method of a jitted function; also takes keyword arguments. Returns the ONNX mode
 
 The object that loads and runs models. See [Backends](../user_guide/onnx_and_runtime.md#backends).
 
-### `STATS`, `ORT_URL`, `ORT_VERSION`, `ORT_FILES`
+### `STATS`
 
-Counters of traces, nodes, bytes, sessions and runs; the default location and release of onnxruntime-web; the files
-of that release that jaxort loads, each with the SHA-256 it is checked against. See
-[Where onnxruntime-web comes from](../user_guide/browser.md#where-onnxruntime-web-comes-from).
+Counters of traces, nodes, bytes, sessions and runs. For where jax-js comes from and how its files are checked, see
+[Where jax-js comes from](../user_guide/browser.md#where-jax-js-comes-from).

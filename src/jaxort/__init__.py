@@ -1,8 +1,8 @@
 """jaxort: a stand-in for `jax` / `jax.numpy` that runs JAX code as ONNX.
 
 Use it as `import jaxort as jax` and `import jaxort.numpy as jnp`. A `jax.jit` function is traced once
-when called, its computation is recorded as an ONNX graph, and the graph is run with onnxruntime (in the browser
-via Pyodide: with jax-js, or onnxruntime-web). `jax.vmap` folds the mapped axis into the batch axis and runs once.
+when called, its computation is recorded as an ONNX graph, and the graph is run with jax-js in the browser (Pyodide),
+or with onnxruntime in plain Python. `jax.vmap` folds the mapped axis into the batch axis and runs once.
 
 For libraries that `import jax` (such as memo-lang), call `jaxort.install()` first so that
 importing `jax` loads jaxort.
@@ -15,7 +15,7 @@ from types import ModuleType
 
 from . import _jax_js, _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
 from ._ad import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
-from ._runtime import ORT_FILES, ORT_URL, ORT_VERSION, STATS, get_backend, set_backend  # noqa: F401
+from ._runtime import STATS, get_backend, set_backend  # noqa: F401
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
 
@@ -33,7 +33,6 @@ __all__ = [
     "grad",
     "hessian",
     "init_jax_js",
-    "init_web",
     "install",
     "jacfwd",
     "jacobian",
@@ -116,19 +115,12 @@ def uninstall() -> None:
     _saved = None
 
 
-async def init_web(ort_url: str = ORT_URL) -> None:
-    """In the browser, run models on onnxruntime-web instead of jax-js, and load it now."""
-    backend = _runtime.WebBackend(ort_url)
-    await backend.init()
-    set_backend(backend)
+async def init_jax_js(url: str = _jax_js.JAX_JS_URL, device: str = "auto") -> None:
+    """In the browser, load jax-js now (otherwise it is loaded at the first computation).
 
-
-async def init_jax_js(url: str = _jax_js.JAX_JS_URL, device: str = "auto", ort_url: str = ORT_URL) -> None:
-    """In the browser, load jax-js now (the default backend there, otherwise loaded at the first computation).
-
-    `device` is "wasm", "webgpu", or "auto": WebGPU, where the browser has it, for models on large grids only. Models
-    that jax-js cannot run (such as loops) run on onnxruntime-web, which is then downloaded from `ort_url`.
+    `device` is "wasm", "webgpu", or "auto": WebGPU, where the browser has it, for models on large grids only. A model
+    that jax-js cannot run raises NotImplementedError, which says why.
     """
-    backend = _jax_js.JaxJsBackend(url, device, ort_url)
+    backend = _jax_js.JaxJsBackend(url, device)
     await backend.init()
     set_backend(backend)
