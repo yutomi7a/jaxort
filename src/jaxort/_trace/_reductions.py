@@ -233,7 +233,10 @@ def _arg_reduce(op_type: str, numpy_func: Callable[..., Any], value: ArrayLike, 
     output = _graph.current.op(op_type, [value.name], axis=dim + 1, keepdims=int(keepdims))
     shape = tuple((1 if dim_index == dim else size) for dim_index, size in enumerate(value.shape) if keepdims or dim_index != dim)
     result = _cast(Traced(output, shape, I64), I32)
-    if value.dtype.kind == "f":  # as in JAX, a nan is the extremum: the index of the first nan (onnxruntime skips them)
+    # As in JAX, a nan is the extremum: the index of the first nan. onnxruntime skips nan, and so does jax-js on WebGPU
+    # (arbitrary indices); on WebAssembly jax-js gave the length of the axis, an index out of range (argmax([1, nan, 3])
+    # was 3). Reviewed and kept on 2026-12-28 (ADR 0002); "argmax with nan" in check_edges.py shows it.
+    if value.dtype.kind == "f":
         nans = _cast(cast(Traced, isnan(value)), I32)  # isnan of a traced value is traced
         first_nan = _arg_reduce("ArgMax", numpy_func, nans, dim, keepdims)
         result = cast(Traced, where(_reduce("ReduceMax", nans, dim, keepdims) > 0, first_nan, result))

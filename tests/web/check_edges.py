@@ -92,6 +92,12 @@ results = {
     "cumprod": text(jax.jit(jnp.cumprod)(EDGES[:9])),
     "max with nan": text(jax.jit(lambda x: jnp.max(x, axis=1))(EDGES.reshape(2, 7))),
     "min with nan": text(jax.jit(lambda x: jnp.min(x, axis=1))(EDGES.reshape(2, 7))),
+    # The index of the first nan, as in JAX. Without the check in _arg_reduce, jax-js gave the length of the axis on
+    # WebAssembly (an index out of range) and arbitrary indices on WebGPU.
+    "argmax with nan": text(jax.jit(lambda x: jnp.concatenate([jnp.argmax(x, axis=1), jnp.argmax(x)[None]]))(
+        EDGES.reshape(2, 7))),
+    "argmin with nan": text(jax.jit(lambda x: jnp.concatenate([jnp.argmin(x, axis=0), jnp.argmin(x[::-1])[None]]))(
+        EDGES.reshape(2, 7))),
     "integer sum wraps": text(jax.jit(jnp.sum)(INTS)),
     "integer cumsum wraps": text(jax.jit(jnp.cumsum)(INTS)),
     "cumsum": text(jax.jit(lambda x: jnp.cumsum(x.reshape(2, 7), axis=1))(EDGES)),
