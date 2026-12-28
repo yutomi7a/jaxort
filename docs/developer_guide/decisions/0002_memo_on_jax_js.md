@@ -140,4 +140,8 @@ Each is a separate change.
   are; sums, products and cumulative sums of bool stay int32, as in JAX (jax-js's sum of bools was their or, its
   product failed, and on WebGPU its shaders did not compile). The memo examples measured had none of it (their nodes
   did not change); the checks of tests/web/ lost 189 of 14,881 nodes. Plain Python on onnxruntime, which has no
-  kernels for them, no longer runs a uint32 sum or a bool argmax.
+  kernels for them, no longer runs a uint32 sum or a bool argmax. Done: summing int32 in int64 (2026-12-28). jax-js
+  wraps around on overflow as JAX does, with or without it, on WebAssembly and WebGPU (18 cases, 200,000 random
+  values among them). The memo examples measured lost 66 of their 20,142 nodes. Plain Python on onnxruntime, whose
+  int32 ReduceSum saturates, now gives 2147483647 for sum([2^31 - 1, 1, 5]) without an error, where JAX gives
+  -2147483643.

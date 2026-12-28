@@ -589,7 +589,8 @@ def _check_wide(steps: Sequence[Step], known: Mapping[str, tuple[tuple[int, ...]
                 constants: Mapping[str, np.ndarray], escaping: Set[str] = frozenset()) -> None:
     """Raise unless every int64 and uint8 value may be computed in int32.
 
-    jaxort widens to int64 where onnxruntime has no int32 kernel, or one that saturates, and to normalize indices.
+    jaxort widens to int64 where onnxruntime has no int32 kernel, and to normalize indices (until 2026-12-28 also
+    for int32 sums, which onnxruntime saturates).
     Values that come from int32 fit. A sum or product may not: it wraps in int32, which is harmless only where the
     result is cast back to int32 or uint32 (which wraps too) or is an index, which is smaller than the array.
     Values that come from uint32 may not fit either (2^31 becomes -2^31 in int32), with the same exceptions. (Until
