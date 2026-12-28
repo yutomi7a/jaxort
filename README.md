@@ -121,7 +121,8 @@ def leapfrog(q, p):
 
 ## Numerical agreement with JAX
 
-The tests compare against real JAX, bit for bit where possible.
+Until 2026-12-28 the tests compared jaxort with real JAX, bit for bit where possible. Agreement with JAX's values is no
+longer a goal (ADR 0002), and what follows was measured then, not tested since.
 
 - **Bit for bit**: `split`, `bits`, `randint`, `categorical`, `choice` (also weighted without replacement), `permutation`,
   `poisson` (rates up to about 100; above that a few draws can differ) and `uniform` on `[0, 1)`; float powers with a known integer exponent (`x ** 2`, `jnp.power(x, 3)`), in value, gradient and second
@@ -205,16 +206,14 @@ Measured on a 4-core Linux CPU:
 
 ```sh
 uv sync --extra test                                      # the exact versions in uv.lock
-uv run --extra test pytest -q --ignore=tests/test_pyodide.py
-(cd tests/web && pnpm install) && uv run --extra test pytest -q tests/test_pyodide.py   # Pyodide + jax-js
+(cd tests/web && pnpm install) && uv run --extra test pytest -q   # Pyodide + jax-js
 ```
 
-- The tests compare values, gradients and second derivatives with real JAX (installed only for tests) and accuracy
-  with float64 NumPy. They also check the ONNX writer, an end-to-end memo model, and session and thread cleanup.
-- `tests/test_pyodide.py` runs the checks in `tests/web/` in Pyodide on jax-js (Node.js 22 or newer) and compares
-  them with plain Python.
-- CI (GitHub Actions, Ubuntu) installs exactly `uv.lock` and runs both. To move to a newer JAX, run
-  `uv lock --upgrade-package jax --upgrade-package jaxlib` and commit the lock.
+- The tests run in Pyodide only: `tests/test_pyodide.py` runs the checks in `tests/web/` on jax-js (Node.js 22 or
+  newer), among them an end-to-end memo model, and compares them with snapshots of jax-js's results
+  (`tests/web/expected/`).
+- CI (GitHub Actions, Ubuntu) installs exactly `uv.lock` and runs them. The coverage page is generated from the JAX
+  release in uv.lock (`uv run --group coverage python scripts/gen_coverage.py`).
 
 ## References
 

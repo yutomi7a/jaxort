@@ -1,4 +1,4 @@
-"""Script that runs the jnp operator functions and array operations in both Pyodide and plain Python so their outputs can be compared.
+"""Script that runs the jnp operator functions and array operations in Pyodide, compared with tests/web/expected/.
 
 jax-js may not run every op and dtype that desktop onnxruntime does, so each function is run under jit and vmap (and
 grad / hessian where it is differentiable).
@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy
 
 # The test checks this line to be sure which backend ran.
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 
 floats = numpy.array([[0.5, -1.5, 2.0], [3.0, 0.25, -2.0]], numpy.float32)
 other = numpy.array([[1.5, 2.0, -0.5], [3.0, -4.0, 0.75]], numpy.float32)

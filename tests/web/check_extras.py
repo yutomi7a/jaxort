@@ -1,4 +1,4 @@
-"""Script that runs jax.random, jax.lax and jax.grad in both Pyodide and plain Python so their outputs can be compared.
+"""Script that runs jax.random, jax.lax and jax.grad in Pyodide, compared with tests/web/expected/.
 
 Checks that uint32 ops (random), Loop (lax loops) and ScatterElements (grad) work on jax-js.
 """
@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy
 
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 random, lax = jax.random, jax.lax
 key = random.PRNGKey(0)
 

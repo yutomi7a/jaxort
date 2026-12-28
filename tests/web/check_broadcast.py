@@ -52,5 +52,5 @@ results |= {f"also_result {index}": result for index, result in enumerate(also_r
 results["special"] = jax.jit(sum_special)(rows, special)
 ratio = statistics.median(seconds(whole, values, values) for _ in range(9)) / statistics.median(
     seconds(given_table, table, values) for _ in range(9))
-sys.stderr.write(f"backend: {jax.get_backend().name}\nratio: {ratio:.2f}\n")  # ty: ignore[missing-attribute]
+sys.stderr.write(f"backend: {jax.get_backend().name}\nratio: {ratio:.2f}\n")
 print(json.dumps({name: numpy.asarray(result).tolist() for name, result in results.items()}))

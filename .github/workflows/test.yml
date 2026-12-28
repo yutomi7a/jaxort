@@ -10,36 +10,29 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      # Report every Python version, not only the first that fails.
-      fail-fast: false
-      matrix:
-        # Every version that requires-python (>=3.12) admits and that has wheels of the locked dependencies.
-        python-version: ["3.12", "3.13", "3.14"]
     steps:
       # The whole history, with the tags: the version of the package is worked out from the last tag.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # setup-uv publishes no major tags since v8, only immutable releases: name the release
+      # The tests run in Pyodide, which has its own Python; this one only builds the wheel and drives pytest.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: ${{ matrix.python-version }}
-      # The browser tests run Pyodide's own Python, so they run once, with the newest version.
-      - if: matrix.python-version == '3.14'
-        uses: pnpm/action-setup@v6
+          python-version: "3.14"
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: tests/web/package.json
-      - if: matrix.python-version == '3.14'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      # Install the exact versions in uv.lock (--locked fails if it is out of date with pyproject.toml), so
-      # that the tests compare against the same JAX as locally, not whatever version is newest.
+      # Install the exact versions in uv.lock (--locked fails if it is out of date with pyproject.toml).
       - name: Install
         run: uv sync --locked --extra test
-      - if: matrix.python-version == '3.14'
-        name: Install the browser test dependencies
+      - name: Install the browser test dependencies
         run: (cd tests/web && pnpm install --frozen-lockfile)
+      # JAXORT_REQUIRE_NODE: fail instead of skipping if Node.js or node_modules is missing.
       - name: Test
-        run: uv run --no-sync pytest -v ${{ matrix.python-version != '3.14' && '--ignore=tests/test_pyodide.py' || '' }}
+        run: uv run --no-sync pytest -v
+        env:
+          JAXORT_REQUIRE_NODE: "1"

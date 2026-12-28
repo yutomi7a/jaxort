@@ -9,15 +9,15 @@ uv sync --extra test                                       # the exact versions 
 ## Tests
 
 ```sh
-uv run --extra test pytest -q --ignore=tests/test_pyodide.py
-(cd tests/web && pnpm install) && uv run --extra test pytest -q tests/test_pyodide.py    # Pyodide, Node.js 22+
-uv run --extra test --with ty ty check                                                   # types
+(cd tests/web && pnpm install) && uv run --extra test pytest -q    # Pyodide + jax-js, Node.js 22+
+uv run --extra test --with ty ty check                            # types
 ```
 
-- Compare new behavior with real JAX (values, gradients, and second derivatives where relevant), or with float64 NumPy
-  for accuracy. Real JAX is installed only for tests.
+- The tests run the scripts in `tests/web/` in Pyodide on jax-js and compare their results exactly with snapshots in
+  `tests/web/expected/`. After a change that is meant to change results, rewrite them with
+  `JAXORT_UPDATE_EXPECTED=1 uv run --extra test pytest -q` and review the diff. Since 2026-12-28 no test runs in plain
+  Python or compares with JAX (ADR 0002).
 - Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan.
-- Check both onnxruntime and jax-js (`tests/test_pyodide.py`) when a change depends on how a kernel behaves.
 
 ## Numerical conventions
 
@@ -41,11 +41,10 @@ The manuals are Markdown files in `docs/`, readable on GitHub and built as a sit
 uv run --group docs zensical serve
 ```
 
-- `tests/test_docs.py` runs the Python examples of each page in order, on jaxort and on real JAX, and compares the
-  variables they define. Put `<!-- jaxort only -->` before an example that cannot run on JAX, and `<!-- not run -->`
-  before one that cannot run in the test.
+- The examples of the pages are no longer run by a test (they were until 2026-12-28); the `<!-- jaxort only -->` and
+  `<!-- not run -->` markers before some of them are left from then.
 - `docs/reference/coverage.md` is generated. After adding a function, run
-  `uv run --extra test python scripts/gen_coverage.py`; the test fails while the page is out of date.
+  `uv run --group coverage python scripts/gen_coverage.py`.
 
 ## Releases
 

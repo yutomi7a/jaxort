@@ -1,5 +1,5 @@
-"""Script that runs jax.numpy.linalg, jax.scipy.linalg and jax.scipy.stats in both Pyodide and plain Python so their
-outputs can be compared.
+"""Script that runs jax.numpy.linalg, jax.scipy.linalg and jax.scipy.stats in Pyodide, compared with
+tests/web/expected/.
 
 Checks the factorization Loops (GatherElements, Where, MatMul inside an ONNX Loop) and their gradients on jax-js.
 """
@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy
 
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 linalg, stats = jax.scipy.linalg, jax.scipy.stats
 
 rng = numpy.random.default_rng(0)

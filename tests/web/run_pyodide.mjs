@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchVerified } from "./fetch_verified.mjs";
 
-// memo-lang's wheel, as uv.lock records it (tests/test_pyodide.py checks that the two agree).
+// memo-lang's wheel, checked against its SHA-256 before it is installed.
 const MEMO_LANG_WHEEL = {
   url: "https://files.pythonhosted.org/packages/5f/e0/3ee89b4e67dbfed0bbe8847049902634fb451c8e6cde04431426ca41eadc/memo_lang-1.3.3-py3-none-any.whl",
   sha256: "7048f4a7cfb7b1926ec4760598528cf7211d3abfc2798ef617f94195d0c167f9",

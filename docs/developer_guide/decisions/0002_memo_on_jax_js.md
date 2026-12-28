@@ -63,14 +63,18 @@ light as possible. Within that target, memo models should run unchanged.
   then, results that differ from JAX without an error came first; now jaxort does not aim at JAX's bits, its ulps or
   its edge values, and its tests need not compare with JAX.
 - **Plain Python is not needed** (decided on 2026-12-28), for running or for testing: the tests that run in plain
-  Python (on onnxruntime, many of them compared with JAX) are removed at some point, as step b. When is not decided.
+  Python (on onnxruntime, many of them compared with JAX) are removed, as step b.
 - **The final goal is to run only on jax-js.** jaxort leaves onnxruntime in three steps, each a separate change made
   when the user decides:
   - **a.** (Done on 2026-12-28, after c.) onnxruntime is no longer a required dependency in plain Python. Tests may
     keep it as a test dependency. The `local` extra, which installed only onnxruntime, is removed too, since plain
     Python is not needed. Computing there without onnxruntime raises ImportError, which says to install it.
-  - **b.** The tests that run in plain Python are removed (decided on 2026-12-28; it replaces "the tests run without
-    onnxruntime, for example on an executor of the same plans that jax-js runs"). What stays is tested in Pyodide.
+  - **b.** (Done on 2026-12-28, after c and a.) The tests that run in plain Python are removed (decided on 2026-12-28;
+    it replaces "the tests run without onnxruntime, for example on an executor of the same plans that jax-js runs").
+    What stays is tested in Pyodide: the checks of `tests/web/` are compared exactly with snapshots of jax-js's own
+    results (`tests/web/expected/`, decided on 2026-12-28), which replace the comparison with onnxruntime in plain
+    Python. All 30 plain Python test files were removed, including those that computed nothing on onnxruntime (the
+    package metadata, the ONNX writer, pytrees, the plans, the examples of the manuals).
   - **c.** (Done on 2026-12-28, before a and b, as the user decided.) The fallback to
     onnxruntime-web is removed, and jaxort no longer downloads it. Before that, every memo
     example has to run on jax-js. A model that jax-js still cannot run then raises an error that says why.
@@ -93,15 +97,16 @@ light as possible. Within that target, memo models should run unchanged.
 
 - Work on new JAX functions, and on agreement with JAX's values (bits, ulps, edge values), stops unless memo asks
   for it. Since 2026-12-28 a difference from JAX is not a defect in itself.
-- Once the plain Python tests are removed (step b), nothing in jaxort compares with JAX any more, and `jax` leaves the
-  test dependencies. What jaxort's code says about matching JAX then documents where it came from, not a promise.
+- Since step b, nothing in jaxort compares with JAX any more, and `jax` has left the test dependencies; it remains
+  only in the `coverage` group, which generates the API coverage page. What jaxort's code says about matching JAX
+  documents where it came from, not a promise.
 - Once step c is done, the workarounds that exist only for onnxruntime's kernels can be reviewed. Each one that
   jax-js does not need can be removed, with its differentiation rules and tests. Until then they stay: the fallback
   still runs them.
 - After the handover, jaxort's `_onnx.py` and `_runtime.py` will diverge from jaxodide's copies. The rule that a fix
   to either file is committed in both projects then ends, and jaxodide keeps its copies on its own.
-- Plain Python stays usable for development and tests until step b, but it is not a supported way to use jaxort.
-  The documentation says so since step a.
+- Plain Python stays usable for development with onnxruntime installed by hand, but it is not a supported way to use
+  jaxort and nothing tests it since step b. The documentation says so since step a.
 - On 2026-12-28 the plain Python suite (1,597 tests) ran 3,151 distinct models (a model and the shapes of its
   inputs). A plan for jax-js could be made for 3,149 of them; the other 2 have loops too long to unroll
   (`test_grad_through_loops[random_walk-jit]`, `test_hmc_matches_jax`) and would fall back to onnxruntime-web.
@@ -119,6 +124,6 @@ Each is a separate change.
   - A loop body that changes the dtype of a strongly typed carry, such as `np.int32(0)` or `True`, is cast back
     silently. JAX raises TypeError.
 - Hand over to jaxodide what it decides to take (see the list in Decision).
-- Step b. Steps c and a were made first, on 2026-12-28, in that order. For c, by then the memo examples measured ran
-  on jax-js without a fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to
+- Steps a, b and c: all done on 2026-12-28, in the order c, a, b. For c, by then the memo examples measured ran on
+  jax-js without a fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to
   unroll, which now raise).

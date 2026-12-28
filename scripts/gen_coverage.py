@@ -2,9 +2,7 @@
 
 The names come from the installed JAX (the version in uv.lock), so the page is compared, not hand-written:
 
-    uv run --extra test python scripts/gen_coverage.py
-
-tests/test_docs.py fails when the page is out of date.
+    uv run --group coverage python scripts/gen_coverage.py
 """
 from __future__ import annotations
 

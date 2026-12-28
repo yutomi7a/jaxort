@@ -49,7 +49,8 @@ Keys are plain `uint32` arrays, only threefry2x32 is available, and some distrib
 
 ## Numerical agreement
 
-The tests compare jaxort with real JAX, bit for bit where possible.
+Until 2026-12-28 the tests compared jaxort with real JAX, bit for bit where possible. Agreement with JAX's values is
+no longer a goal, and what follows was measured then, not tested since.
 
 - **Bit for bit**: the integer random functions, `poisson` (rates up to about 100) and `uniform` on `[0, 1)`; float powers with a known integer exponent
   (`x ** 2`, `jnp.power(x, 3)`) in value, gradient and second derivative; `where`, including `-0.0`.

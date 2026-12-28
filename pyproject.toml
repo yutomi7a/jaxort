@@ -28,7 +28,8 @@ Source = "https://github.com/yutomi7a/jaxort"
 Issues = "https://github.com/yutomi7a/jaxort/issues"
 
 [project.optional-dependencies]
-test = ["onnxruntime", "onnx", "pytest", "scipy", "memo-lang==1.3.3", "jax"]  # jax is only used to compare results
+# The tests run in Pyodide (tests/test_pyodide.py); pytest only drives them. memo-lang is downloaded by the runner.
+test = ["pytest"]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
@@ -45,9 +46,8 @@ local_scheme = "no-local-version"
 packages = ["src/jaxort"]
 
 # hatch builds the sdist from the working tree and skips only what .gitignore lists, so an uncommitted file would be
-# published. Name what it contains instead: the package, its tests, what the tests read (the manuals, the site
-# navigation and the coverage-page generator, checked by tests/test_docs.py), and uv.lock, so that the tests compare
-# against the JAX release the coverage page was generated for.
+# published. Name what it contains instead: the package, its tests, the manuals, the site navigation, the
+# coverage-page generator, and uv.lock, which pins the JAX release the coverage page was generated from.
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/docs", "/scripts", "/mkdocs.yml", "/README.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
 
@@ -55,9 +55,11 @@ include = ["/src", "/tests", "/docs", "/scripts", "/mkdocs.yml", "/README.md", "
 testpaths = ["tests"]
 
 [tool.ty.analysis]
-# Optional / platform-specific imports: onnxruntime and scipy are extras, pyodide exists only in the browser.
-# test_scripts/ and demo_scripts/ also use tools that are not project dependencies.
-allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "scipy.**", "jax2onnx.**", "marimo.**", "altair.**"]
+# Optional / platform-specific imports: onnxruntime is installed by hand for plain Python, pyodide exists only in the
+# browser, and jax and memo only in the coverage group or as jaxort in Pyodide (tests/web/). test_scripts/ and
+# demo_scripts/ also use tools that are not project dependencies.
+allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "jax", "jax.**", "memo", "memo.**", "scipy.**", "onnx",
+                              "onnx.**", "jax2onnx.**", "marimo.**", "altair.**"]
 
 [tool.ty.src]
 # Written in the memo DSL, whose annotations and names are not valid Python typing.
@@ -76,4 +78,8 @@ rules = { incompatible-method-override = "ignore", no-matching-overload = "ignor
 # Builds the manuals in docs/ (configured by mkdocs.yml).
 docs = [
     "zensical>=0.1.6",
+]
+# Writes docs/reference/coverage.md from the names of JAX's public API (scripts/gen_coverage.py).
+coverage = [
+    "jax",
 ]

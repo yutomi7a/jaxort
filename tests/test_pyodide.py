@@ -1,6 +1,7 @@
-"""Run jaxort with the same stack as the browser (Pyodide + jax-js) and compare with plain Python.
+"""Run jaxort with the same stack as the browser (Pyodide + jax-js) and compare with snapshots of its results.
 
-Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise.
+Requires Node.js 22+ and `pnpm install` in tests/web. Skipped otherwise, unless JAXORT_REQUIRE_NODE is set (as in CI,
+where these are the only tests): then the missing tools are an error.
 """
 import hashlib
 import json
@@ -9,8 +10,6 @@ import pathlib
 import re
 import shutil
 import subprocess
-import sys
-import tomllib
 
 import numpy
 import pytest
@@ -20,10 +19,10 @@ from jaxort._jax_js import JAX_JS_FILES, JAX_JS_VERSION
 WEB = pathlib.Path(__file__).parent / "web"
 ROOT = WEB.parent.parent
 # Skip the whole module unless Node.js and the JavaScript dependencies are available.
-pytestmark = pytest.mark.skipif(
-    shutil.which("node") is None or not (WEB / "node_modules" / "pyodide").exists(),
-    reason="Node.js or tests/web/node_modules is missing",
-)
+_MISSING = shutil.which("node") is None or not (WEB / "node_modules" / "pyodide").exists()
+if _MISSING and os.environ.get("JAXORT_REQUIRE_NODE"):
+    raise RuntimeError("JAXORT_REQUIRE_NODE is set, but Node.js or tests/web/node_modules is missing")
+pytestmark = pytest.mark.skipif(_MISSING, reason="Node.js or tests/web/node_modules is missing")
 
 
 # The scripts print their results as JSON on the last line of stdout.
@@ -36,22 +35,6 @@ def _jspi_flags():
     flag = "--experimental-wasm-jspi"
     accepted = subprocess.run(["node", flag, "-e", ""], capture_output=True, check=False).returncode == 0
     return [flag] if accepted else []
-
-
-# The runner used to install memo-lang with micropip, which takes whatever PyPI serves for "memo-lang==1.3.3" with no
-# hash written anywhere. It now downloads one wheel and checks its SHA-256; the two must be the ones uv.lock records.
-def test_runner_pins_memo_lang_as_uv_lock():
-    runner = (WEB / "run_pyodide.mjs").read_text()
-    block = re.search(r"const MEMO_LANG_WHEEL = \{(.*?)\};", runner, re.DOTALL)
-    assert block is not None
-    url = re.search(r'url: "([^"]+)"', block.group(1))
-    sha256 = re.search(r'sha256: "([0-9a-f]{64})"', block.group(1))
-    assert url is not None and sha256 is not None
-    lock = tomllib.loads((ROOT / "uv.lock").read_text())
-    (memo,) = [package for package in lock["package"] if package["name"] == "memo-lang"]
-    assert {"url": url.group(1), "hash": f"sha256:{sha256.group(1)}"} in [
-        {"url": wheel["url"], "hash": wheel["hash"]} for wheel in memo["wheels"]
-    ]
 
 
 FETCH_CHECK = """
@@ -85,13 +68,27 @@ def wheel(tmp_path_factory):
     return next(output.glob("jaxort-*.whl"))
 
 
-# Run a script with CPython and onnxruntime, for the results to compare with.
-def _run_cpython(script):
-    local = subprocess.run(
-        [sys.executable, "-c", f"import jaxort, runpy; jaxort.install(); runpy.run_path('{script}')"],
-        capture_output=True, text=True, cwd=WEB, check=True,
-    )
-    return _last_json(local.stdout)
+# Nothing computes in plain Python since ADR 0002 step b (2026-12-28): each check is compared, exactly, with a snapshot
+# of what jax-js gave on WebAssembly (tests/web/expected/). JAXORT_UPDATE_EXPECTED=1 writes the snapshots instead; look
+# at their diff before committing it. They were first written on 2026-12-28 with Node.js 26, and agreed then, within
+# the tolerances of the comparison they replace, with onnxruntime in plain Python.
+EXPECTED = WEB / "expected"
+
+
+def _expected(script):
+    return json.loads((EXPECTED / f"{pathlib.Path(script).stem}.json").read_text())
+
+
+def _check_snapshot(script, got):
+    path = EXPECTED / f"{pathlib.Path(script).stem}.json"
+    if os.environ.get("JAXORT_UPDATE_EXPECTED"):
+        EXPECTED.mkdir(exist_ok=True)
+        path.write_text(json.dumps(got, indent=1, sort_keys=True) + "\n")
+        return
+    expected = _expected(script)
+    assert got.keys() == expected.keys()
+    for name in expected:  # as JSON text, so that a nan equals a nan
+        assert json.dumps(got[name]) == json.dumps(expected[name]), name
 
 
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
@@ -99,7 +96,7 @@ def _run_cpython(script):
 # check_linalg.py: linear algebra (Loops with MatMul) and the scipy.stats distributions, with gradients
 # Everything runs on jax-js: a model it cannot run raises (there is no fallback to onnxruntime-web).
 @pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py"])
-def test_pyodide_matches_cpython(wheel, script):
+def test_pyodide_matches_snapshot(wheel, script):
     # Run the script in Pyodide; stderr names the backend, which shows what ran.
     web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)
         ["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / script)],
@@ -107,11 +104,7 @@ def test_pyodide_matches_cpython(wheel, script):
     )
     assert web.returncode == 0, web.stderr[-3000:]
     assert "backend: jax-js" in web.stderr
-    got, expected = _last_json(web.stdout), _run_cpython(script)
-    assert got.keys() == expected.keys()
-    # jax-js divides by multiplying by the reciprocal, which may be an ulp off.
-    for name in expected:
-        numpy.testing.assert_allclose(got[name], expected[name], atol=1e-5, rtol=3e-7, err_msg=name)
+    _check_snapshot(script, _last_json(web.stdout))
 
 
 def _assert_same_edges(got, expected, subnormals):
@@ -132,7 +125,7 @@ def test_jax_js_edge_values(wheel):
                          capture_output=True, text=True, timeout=600, check=False)
     assert web.returncode == 0, web.stderr[-3000:]
     assert 'runs: {"wasm"' in web.stderr
-    _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=True)
+    _check_snapshot("check_edges.py", _last_json(web.stdout))
 
 
 # jax-js computed a table again for every element of the grid that it was broadcast to: this model took about 100 times
@@ -142,11 +135,7 @@ def test_jax_js_computes_broadcast_tables_once(wheel):
                          capture_output=True, text=True, timeout=600, check=False)
     assert web.returncode == 0, web.stderr[-3000:]
     assert "backend: jax-js" in web.stderr
-    got, expected = _last_json(web.stdout), _run_cpython("check_broadcast.py")
-    assert got.keys() == expected.keys()
-    for name in expected:  # nan and inf must be the same; 3e38 - 3e38 + 1 depends on the order of the additions
-        atol = 1e32 if name == "special" else 1e-6
-        numpy.testing.assert_allclose(got[name], expected[name], rtol=1e-5, atol=atol, err_msg=name)
+    _check_snapshot("check_broadcast.py", _last_json(web.stdout))
     (ratio,) = re.findall(r"ratio: ([\d.]+)", web.stderr)
     assert float(ratio) < 3
 
@@ -159,7 +148,8 @@ def test_webgpu_edge_values(wheel):
                          capture_output=True, text=True, timeout=120, check=False)
     assert web.returncode == 0, web.stderr[-3000:]
     assert 'runs: {"webgpu"' in web.stderr
-    _assert_same_edges(_last_json(web.stdout), _run_cpython("check_edges.py"), subnormals=False)
+    # WebGPU sums in float32 and flushes subnormals: compared with the WebAssembly snapshot within the printed digits.
+    _assert_same_edges(_last_json(web.stdout), _expected("check_edges.py"), subnormals=False)
 
 
 def test_jax_js_files_are_those_of_the_npm_release():

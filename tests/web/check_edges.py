@@ -1,6 +1,6 @@
 """Edge values through the operators that memo models use: 0, -0, tiny and huge values, inf, -inf and nan.
 
-Run on each backend and compared with CPython. Values are printed as text, so that nan, inf and -0 are compared too.
+Run in Pyodide and compared with tests/web/expected/ (on WebGPU too). Values are printed as text, so that nan, inf and -0 are compared too.
 """
 import json
 import sys
@@ -11,7 +11,7 @@ import numpy
 from jaxort import _trace as jaxort_core  # its private helpers, for TopK
 from jaxort import random as jaxort_random
 
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 
 EDGES = numpy.array([0.0, -0.0, 1e-30, 1.0, -1.0, 2.5, -3.5, 80.0, 1e30, -1e30, 3e38, numpy.inf, -numpy.inf, numpy.nan], numpy.float32)
 LEFT, RIGHT = (grid.ravel() for grid in numpy.meshgrid(EDGES, EDGES, indexing="ij"))
@@ -181,7 +181,7 @@ results = {
     "0 / 0": text(jax.jit(lambda x: normalize(x, 0))(numpy.array([[0, 1], [0, 3]], numpy.float32))),
     "0 / 0, large": text(jax.jit(lambda x: normalize(x, 0).sum(axis=0))(LARGE)),
 }
-backend = jax.get_backend()  # ty: ignore[missing-attribute]
+backend = jax.get_backend()
 if hasattr(backend, "runs"):
     sys.stderr.write(f"runs: {json.dumps(dict(backend.runs))}\n")
 print(json.dumps(results))

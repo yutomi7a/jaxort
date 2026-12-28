@@ -12,6 +12,6 @@ Where `CLAUDE.md` is written for Claude, read it as follows:
   reply before the next change), "Do not push" and "never rewrite published history" apply to you exactly as written.
   Change the version only when the user asks for a release (see "Change the version only for a release" in
   `CLAUDE.md`).
-- Run the checks from `CLAUDE.md` before you report a change as done: `uv run --extra test --with ty ty check` and
-  `uv run --extra test pytest -q --ignore=tests/test_pyodide.py`. The full suite takes about 5 minutes, so start it
-  with a long timeout or in the background.
+- Run the checks from `CLAUDE.md` before you report a change as done: `uv run --extra test --with ty ty check` and,
+  after `(cd tests/web && pnpm install)`, `uv run --extra test pytest -q`, which runs the tests in Pyodide (about a
+  minute).

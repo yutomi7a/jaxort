@@ -1,4 +1,4 @@
-"""Script run in both Pyodide and plain Python to check that the outputs are the same."""
+"""A memo model run in Pyodide, compared with tests/web/expected/."""
 import json
 import sys
 
@@ -6,9 +6,9 @@ import jax
 import jax.numpy as jnp
 import numpy
 
-sys.stderr.write(f"backend: {jax.get_backend().name}\n")  # ty: ignore[missing-attribute]  (`jax` is jaxort here)
+sys.stderr.write(f"backend: {jax.get_backend().name}\n")
 
-# same model as tests/test_memo.py
+# a memo model
 from rsa_model import L0, L1, S1
 
 # Single calls, a vmap over the memo model and a plain jitted function.
