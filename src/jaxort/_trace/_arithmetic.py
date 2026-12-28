@@ -80,15 +80,14 @@ def _zero_divisor_result(lhs: ArrayLike, result_dtype: np.dtype, remainder: bool
     return np.uint32(0xFFFFFFFF) if result_dtype == U32 else where(equal(lhs, 0), -1, -2)
 
 
-# A divisor onnxruntime can divide by: 1 in place of 0, where it fails, and in place of -1 for a dividend of INT_MIN,
-# whose quotient overflows: integer Div traps with SIGFPE there, killing the process, for the elements it does not
-# divide with SIMD (an input of 1 to 3 elements, for instance). INT_MIN / 1 = INT_MIN is the wrapped quotient JAX
-# gives, and INT_MIN rem 1 = 0 its remainder.
+# A divisor that can be divided by: 1 in place of 0, where WebAssembly's integer division traps (and onnxruntime's
+# fails); JAX's result for a zero divisor is written in afterwards. INT_MIN / -1, whose quotient overflows, is left to
+# the runtime: jax-js's division negates the dividend for a divisor of -1 (see `divide` in _jax_js.py), giving the
+# wrapped INT_MIN that JAX gives. Until 2026-12-28 jaxort divided by 1 there too, for onnxruntime, whose integer Div
+# traps with SIGFPE on it for the elements it does not divide with SIMD (an input of 1 to 3 elements, for instance):
+# in plain Python on onnxruntime, INT_MIN // -1 may now kill the process (ADR 0002).
 def _safe_divisor(lhs: Array, rhs: Array, dtype: np.dtype) -> Array:
     replace = equal(rhs, 0)
-    minus_one = equal(rhs, -1)
-    if dtype.kind == "i" and (isinstance(minus_one, Traced) or bool(np.any(minus_one))):  # nothing to do for a constant b != -1
-        replace = logical_or(replace, logical_and(equal(lhs, np.iinfo(dtype).min), minus_one))
     may_replace = isinstance(replace, Traced) or bool(np.any(replace))
     return where(replace, 1, rhs) if may_replace else rhs
 
@@ -101,7 +100,7 @@ def _integer_division(lhs: ArrayLike, rhs: ArrayLike, remainder: bool) -> Traced
     lhs, rhs = array(lhs).astype(dtype), array(rhs).astype(dtype)
     by_zero = equal(rhs, 0)  # mask of b = 0
     may_be_zero = isinstance(by_zero, Traced) or bool(np.any(by_zero))
-    divisor = _safe_divisor(lhs, rhs, dtype)  # b' != 0 everywhere, and != -1 for a = INT_MIN
+    divisor = _safe_divisor(lhs, rhs, dtype)  # b' != 0 everywhere
     if remainder:
         # ONNX integer Mod (fmod=0) is floored: sign(a mod b) = sign(b), as in Python
         output = _binary("Mod", lhs, divisor)
@@ -135,7 +134,7 @@ def _lax_division(lhs: ArrayLike, rhs: ArrayLike, remainder: bool) -> Array:
         return _binary("Mod", lhs, rhs, fmod=1) if remainder else _binary("Div", lhs, rhs)
     # JAX returns x for x rem 0, and -1 (the largest value for uint32) for x div 0.
     by_zero = equal(rhs, 0)
-    divisor = _safe_divisor(lhs, rhs, dtype)  # b' != 0 everywhere, and != -1 for a = INT_MIN
+    divisor = _safe_divisor(lhs, rhs, dtype)  # b' != 0 everywhere
     if not traced:
         lhs_value, divisor_value = cast(np.ndarray, lhs), cast(np.ndarray, divisor)
         # rem = fmod(a, b) (sign of a); div = (a - fmod(a, b)) // b = trunc(a / b),

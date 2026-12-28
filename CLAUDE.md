@@ -159,8 +159,9 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
   The library does the same for jax-js in the browser (`JAX_JS_FILES` in `_jax_js.py`).
 - New tests need not compare against real JAX (ADR 0002, 2026-12-28); what they check follows from what memo needs.
   Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
-  division a divisor of 0 and INT_MIN / -1 (onnxruntime raises on the first and traps with SIGFPE on the second,
-  killing the process). A comparison with a tolerance hides differences such as XLA's flushing of subnormals.
+  division a divisor of 0 and INT_MIN / -1 (WebAssembly traps on both: jaxort divides by 1 in place of 0, and jax-js's
+  division handles -1; in plain Python, onnxruntime traps with SIGFPE on INT_MIN / -1, killing the process, which
+  jaxort no longer prevents since 2026-12-28). A comparison with a tolerance hides differences such as XLA's flushing of subnormals.
 - Check that each new test fails on the code before the fix.
 
 ## Numerical conventions

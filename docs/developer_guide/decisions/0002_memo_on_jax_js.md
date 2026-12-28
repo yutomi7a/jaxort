@@ -144,4 +144,8 @@ Each is a separate change.
   wraps around on overflow as JAX does, with or without it, on WebAssembly and WebGPU (18 cases, 200,000 random
   values among them). The memo examples measured lost 66 of their 20,142 nodes. Plain Python on onnxruntime, whose
   int32 ReduceSum saturates, now gives 2147483647 for sum([2^31 - 1, 1, 5]) without an error, where JAX gives
-  -2147483643.
+  -2147483643. Kept: dividing integers by 1 in place of 0 (2026-12-28), since WebAssembly's integer division
+  traps on 0 (every integer //, %, lax.div and lax.rem failed with "divide by zero" without it; WebGPU did not need it).
+  Done: dividing INT_MIN by 1 in place of -1, which jax-js's division handles itself (results unchanged on WebAssembly
+  and WebGPU). The memo examples measured have no integer division. Plain Python on onnxruntime, whose integer Div
+  traps with SIGFPE there, now dies on INT_MIN // -1 (exit code 136 for a one-element array).
