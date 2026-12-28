@@ -36,20 +36,23 @@ output = session.run(None, {"x0": np.array([1.0], np.float32)})[0]     # shape (
 This is different in purpose from [jax2onnx](https://github.com/enpasos/jax2onnx), which converts functions running
 on real JAX into ONNX models to deploy. jaxort records ONNX in order to *execute* JAX code where JAX is absent.
 
-## Sessions
+## Compiled models
 
-Identical model bytes share one onnxruntime session, so code that traces the same model again and again reuses it.
-At most 64 sessions stay live; the least recently used is released, and a model whose session was released loads it
-again when it next runs (about 0.5 ms for a small model). Each session costs memory, and on onnxruntime a thread pool
-(5 threads on a 4-core Linux machine), so the bound covers every model in use, including one jitted function called
-on many shapes. Set `jaxort.get_backend().MAX_SESSIONS` to change it.
+In the browser, jax-js compiles a model once for each combination of input shapes it is called with, and identical
+model bytes share the compiled program, so code that traces the same model again and again reuses it. At most 64
+programs stay live; the least recently used is released and compiled again when it next runs. Set
+`jaxort.get_backend().MAX_PROGRAMS` to change it.
+
+In plain Python, onnxruntime sessions are kept the same way: at most 64 (`jaxort.get_backend().MAX_SESSIONS`), each
+with its own thread pool (5 threads on a 4-core Linux machine); loading a released one again takes about 0.5 ms for a
+small model.
 
 Keep jitted functions and call them again, instead of calling `jax.jit` inside a loop: a new wrapper traces again.
 
 ## Counters
 
 `jaxort.STATS` counts, since import: `traces` (models built), `nodes` and `bytes` (their total size), `sessions`
-(created) and `runs`.
+(programs compiled by jax-js, or onnxruntime sessions created) and `runs`.
 
 <!-- jaxort only -->
 ```python
@@ -74,7 +77,8 @@ Call it before the first computation; functions that are already traced keep the
 
 ## Performance
 
-Measured on a 4-core Linux CPU:
+For jax-js in the browser, see [jax-js and WebGPU](browser.md#jax-js-and-webgpu). In plain Python on onnxruntime
+(4-core Linux CPU, measured before 2026-12-28):
 
 - First call (trace, export and session creation): 2–14 ms.
 - Later calls: under 0.2 ms for small inputs. Each call copies its inputs (about 0.5 ms per 1M elements).

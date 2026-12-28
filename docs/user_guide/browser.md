@@ -79,16 +79,19 @@ onnxruntime-web), and `gamma` about twice as long as on onnxruntime-web. A model
 unrolled, since run one iteration at a time a `scan` of 3,000 steps took 6.3 s. `jaxort.get_backend().runs` counts the
 runs on each device.
 
-Results are less exact than on onnxruntime:
+Some results differ from those of onnxruntime and of JAX:
 
 - On WebGPU, sums and cumulative sums are computed in float32, not float64: a sum of 100,000 equal values was off by
   1.5e-4 of its value.
   Functions such as `log` are the GPU's own, which are less accurate; `betaln(1e6, 1)`, a small difference of large terms,
   was off by 0.3%. Subnormal numbers become 0.
-- A quotient may be off by one ulp, and the sign of 0 is not kept.
+- A quotient may be off by one ulp. jax-js drops additions of 0 and products with 1, so the sign of a 0 can change.
 - `sin`, `cos` and `tan` are wrong for |x| of 1e10 and more: `sin(1e20)` was -3.3e27, and `sin(1e30)` -inf.
 
 ## Differences from plain Python
 
-Results may differ slightly between onnxruntime (plain Python, for development only) and jax-js, as listed above. The
-repository runs the same checks on both (`tests/web/`).
+Results may differ between onnxruntime (plain Python, for development only) and jax-js, as listed above, and since
+2026-12-28 some cases no longer run correctly in plain Python (see
+[Limitations](https://github.com/yutomi7a/jaxort/blob/main/README.md#limitations)). The repository tests jax-js only:
+`tests/test_pyodide.py` runs the checks of `tests/web/` in Pyodide and compares them with snapshots of jax-js's
+results.

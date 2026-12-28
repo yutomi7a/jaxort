@@ -62,7 +62,7 @@ no longer a goal, and what follows was measured then, not tested since.
 - **XLA fusions**: XLA sometimes fuses `a * b + c` into one multiply-add, depending on the CPU and on how the
   expression is compiled. jaxort cannot follow that, so such results can differ by a few ulp, and iterative
   computations accumulate it (an HMC chain differs by about 3e-5).
-- **Subnormal numbers**: XLA on CPU flushes them to zero; onnxruntime keeps them.
+- **Subnormal numbers**: XLA on CPU flushes them to zero. jax-js keeps them on WebAssembly and flushes them on WebGPU.
 
 ## Constant-only functions follow NumPy
 
