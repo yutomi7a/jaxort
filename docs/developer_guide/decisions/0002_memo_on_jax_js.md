@@ -158,4 +158,7 @@ Each is a separate change.
   broadcast_to a size of 0 (an Expand from 1 to 0 dropped), and a masked 1 / alpha in loggamma (DivMulFusion and
   Identity elimination made the model fail to load). jax-js gives the same results without them, except that the
   derivative of sinc at +0 is now -0 (JAX: +0). The memo examples measured have none of them. In plain Python on
-  onnxruntime, broadcast_to a size of 0 and loggamma may now fail, and x ** -n may round differently.
+  onnxruntime, broadcast_to a size of 0 and loggamma may now fail, and x ** -n may round differently. Kept: the
+  uint32 shift amounts computed as min(s, 32) >> 5 rather than with a comparison, which onnxruntime lacks for uint32
+  (2026-12-28): a comparison and a Cast would be two nodes as well, and jax-js runs Min and BitShift of uint32 as they
+  are. The memo examples measured have no shifts.

@@ -116,7 +116,9 @@ def _shift_amount(amount: ArrayLike) -> tuple[ArrayLike, ArrayLike | None]:
     The second part is None when it is known to be 0."""
     if isinstance(amount, Traced):
         unsigned = _cast(amount, U32)
-        # min(s, 32) >> 5 is 1 for s >= 32 and 0 below, without a comparison (onnxruntime has none for uint32)
+        # min(s, 32) >> 5 is 1 for s >= 32 and 0 below, without a comparison (onnxruntime has none for uint32).
+        # Reviewed and kept on 2026-12-28 (ADR 0002): a comparison and a Cast would be two nodes too, and jax-js runs
+        # Min and BitShift of uint32 as they are (check_edges.py shifts by amounts outside [0, 32)).
         return _binary("Min", unsigned, 31, force=U32), _binary("BitShift", _binary("Min", unsigned, 32, force=U32), 5, force=U32, direction="RIGHT")
     values = np.asarray(amount).astype(np.int64)
     out_of_range = (values < 0) | (values >= 32)
