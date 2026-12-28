@@ -305,9 +305,13 @@ def arctan2(x1: ArrayLike, x2: ArrayLike) -> Array:
     y0, x0 = _stop_gradient(y), _stop_gradient(x)
     ratio = _binary("Div", _cast(_unary("Abs", y0), F64), _cast(_unary("Abs", x0), F64), force=F64)  # |y| / |x|, inf for x = 0
     # onnxruntime has Atan for float32 only: take it of the rounded ratio, then one Newton step for tan(angle) = ratio in
-    # float64, angle += (ratio cos - sin) / (cos + ratio sin), which squares the 1e-7 error of the first guess
+    # float64, angle += (ratio cos - sin) / (cos + ratio sin), which squares the 1e-7 error of the first guess.
+    # Reviewed and kept on 2026-12-28 (ADR 0002): a float64 Atan alone was 11 nodes fewer, but less accurate on jax-js
+    # (1.9 ulp at most instead of 1.4 on WebAssembly; 346 ulp instead of 9 at the 99.9th percentile on WebGPU, which
+    # has no float64)
     guess = _cast(_unary("Atan", _cast(ratio, F32)), F64)
-    # cos = sin(pi/2 - guess), because onnxruntime-web has no float64 Cos
+    # cos = sin(pi/2 - guess), because onnxruntime-web has no float64 Cos (a Cos would save one node, with the same
+    # results on jax-js; kept, ADR 0002)
     sine, cosine = _unary("Sin", guess), _unary("Sin", _binary("Sub", np.float64(np.pi / 2), guess, force=F64))
     numerator = _binary("Sub", _binary("Mul", ratio, cosine, force=F64), sine, force=F64)
     denominator = _binary("Add", cosine, _binary("Mul", ratio, sine, force=F64), force=F64)

@@ -161,4 +161,9 @@ Each is a separate change.
   onnxruntime, broadcast_to a size of 0 and loggamma may now fail, and x ** -n may round differently. Kept: the
   uint32 shift amounts computed as min(s, 32) >> 5 rather than with a comparison, which onnxruntime lacks for uint32
   (2026-12-28): a comparison and a Cast would be two nodes as well, and jax-js runs Min and BitShift of uint32 as they
-  are. The memo examples measured have no shifts.
+  are. The memo examples measured have no shifts. Kept: arctan2's float32 Atan refined by a Newton step in float64,
+  and cosines computed as sines in arctan2 and in digamma's reflection, for onnxruntime's missing float64 Atan and
+  onnxruntime-web's missing float64 Cos (2026-12-28). Both are more accurate on jax-js than its own float64 functions:
+  a float64 Atan alone was 1.9 ulp off at most instead of 1.4 on WebAssembly, and 346 ulp instead of 9 at the 99.9th
+  percentile on WebGPU; a float64 Cos in digamma's reflection 5,585 ulp instead of 3,488 (2.8 on average instead of
+  1.9). A Cos in arctan2 would only save one node. The memo examples measured have neither function.

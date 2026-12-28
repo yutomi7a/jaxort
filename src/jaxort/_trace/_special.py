@@ -252,7 +252,10 @@ def _digamma(x: Traced) -> Array:
     # d/dz log gamma(z + 1) = log t + A_g'(z) / A_g(z) - g / t
     value = subtract(add(_unary("Log", t), divide(numerator, denominator)), divide(np.float64(7), t))
     # cot(pi x) of x reduced to [-1/2, 1/2] (exactly), with cos(pi r) = sin(pi (1/2 - |r|)): onnxruntime-web has no
-    # float64 Cos. 1/2 where the reflection is not used, to keep the unused branch finite.
+    # float64 Cos, and near r = +-1/2, where cos(pi r) is near 0, the sine keeps its relative accuracy where the cosine
+    # does not (reviewed and kept on 2026-12-28, ADR 0002: with jax-js's float64 Cos the gradient of gammaln below 0
+    # was 5,585 ulp off at most instead of 3,488, 2.8 on average instead of 1.9). 1/2 where the reflection is not used,
+    # to keep the unused branch finite.
     reduced = _where64(reflect, subtract(wide, _unary("Round", wide)), np.float64(0.5))
     cosine = _unary("Sin", multiply(subtract(np.float64(0.5), _unary("Abs", reduced)), np.float64(np.pi)))
     sine = _unary("Sin", multiply(reduced, np.float64(np.pi)))
