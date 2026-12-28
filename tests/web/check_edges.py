@@ -61,6 +61,7 @@ MODERATE = numpy.concatenate([MODERATE, -MODERATE])
 # Where e^-x overflows (x < -88.7), where sigma is subnormal (down to -103.3) or 0, and where 1 - sigma is 0 in float32.
 SIGMOID_POINTS = numpy.concatenate([EDGES, MODERATE,
                                     numpy.array([-104, -100, -89, -50, -17, -15, 17, 40], numpy.float32)])
+SINC_POINTS = numpy.concatenate([EDGES, MODERATE])
 # Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
 UINTS = INTS.view(numpy.uint32)
 UINT_LEFT, UINT_RIGHT = INT_LEFT.view(numpy.uint32), INT_RIGHT.view(numpy.uint32)
@@ -83,6 +84,18 @@ results = {
     # One ONNX Sigmoid, jax-js's jax.nn.sigmoid (1 / (1 + e^-x)); its gradient is sigma (1 - sigma) of the result.
     "sigmoid": text(jax.jit(jax.nn.sigmoid)(SIGMOID_POINTS)),
     "grad of sigmoid": text(jax.jit(jax.vmap(jax.grad(jax.nn.sigmoid)))(SIGMOID_POINTS)),
+    # x ** -n is 1 / x^n, with its gradient and second derivative.
+    "power -3": text(jax.jit(lambda x: x ** -3)(EDGES)),
+    "grad of power -3": text(jax.jit(jax.vmap(jax.grad(lambda x: x ** -3)))(EDGES)),
+    "second derivative of power -2": text(jax.jit(jax.vmap(jax.grad(jax.grad(lambda x: x ** -2))))(EDGES)),
+    "grad of sinc": text(jax.jit(jax.vmap(jax.grad(jnp.sinc)))(SINC_POINTS)),
+    "second derivative of sinc": text(jax.jit(jax.vmap(jax.grad(jax.grad(jnp.sinc))))(SINC_POINTS)),
+    # Broadcasting to a shape with a 0 in it: no values, but the shape.
+    "broadcast to empty": text(jax.jit(lambda x: jnp.concatenate([
+        jnp.array(jnp.broadcast_to(x[:3], (0, 3)).shape, float), jnp.broadcast_to(x[0], (2, 0)).sum(axis=1)]))(EDGES)),
+    # alpha < 1 boosts a sample of Gamma(alpha + 1) by u^(1 / alpha), in log space for loggamma.
+    "loggamma": text(jax.jit(lambda key: jax.random.loggamma(key, jnp.array([0.1, 0.5, 0.99, 1.0, 2.5, 30.0]), (2, 6)))(
+        jax.random.PRNGKey(3))),
     # fmod of float32 is exact, as onnxruntime's: pairs over the whole range, compared with NumPy here and on CPython.
     "integer fmod is exact": text(exact_fmod(*REMAINDER_PAIRS)),
     # Empty arrays: inside a model, as an argument and as a result. jaxort's cumprod pads with empty pieces.

@@ -12,7 +12,6 @@ import numpy as np
 from ._array import Traced, _as_constant
 from ._elementwise import abs, logical_not, round, sign
 from ._primitives import (
-    _batch_const,
     _binary,
     _bitwise,
     _cast,
@@ -243,11 +242,10 @@ def _integer_pow_value(base: Array, count: int) -> Array:
             return result  # x^n
         if not isinstance(result, Traced):
             return divide(np.float32(1.0), result)  # x^(-n) = 1 / x^n
-        # 1 / result with the 1 expanded to the batch at run time (like JAX's full_like): onnxruntime's
-        # DivMulFusion rewrites c * Div(1, y) with a constant 1 into Div(c, y), which rounds once instead of
-        # twice (the gradient -3 * x**-4 of x**-3 changed by 1 ulp). Its Reciprocal kernel is not exact for
-        # vectors (1 / 1e-45 gave -inf).
-        return divide(_batch_const(np.ones(result.shape, np.float32), result), result)  # x^(-n) = 1 / x^n
+        # 1 / x^n with a constant 1. Until 2026-12-28 the 1 was expanded to the batch at run time, against
+        # onnxruntime's optimizer (DivMulFusion rounded the gradient of x**-3 once instead of twice, and its
+        # Reciprocal gave -inf for 1 / 1e-45); jax-js gives the same results either way (ADR 0002).
+        return divide(np.float32(1.0), result)  # x^(-n) = 1 / x^n
 
 
 # Wrap a pair (NumPy function, traced implementation) into the jnp function of an operator.

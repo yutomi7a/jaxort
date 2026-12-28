@@ -152,4 +152,10 @@ Each is a separate change.
   sigmoid out as 1 / (1 + e^-x) (2026-12-28). It is one ONNX Sigmoid again, which the plans run with jax-js's
   jax.nn.sigmoid, the same formula: within 2.1 ulp of float64 on WebAssembly (the formula: 1.6), the same on WebGPU,
   and no longer 0 where e^-x overflows (sigma(-100) is 3.8e-44, as in float64). The memo examples measured have no
-  sigmoid. Plain Python on onnxruntime now gets its approximate kernel (0 from x = -18 on).
+  sigmoid. Plain Python on onnxruntime now gets its approximate kernel (0 from x = -18 on). Done: the workarounds
+  for onnxruntime's graph optimizer (2026-12-28): the 1 of x ** -n expanded to the batch (DivMulFusion, Reciprocal),
+  s - stop_gradient(s) for the sign of 0 in sinc's derivative (an Add of 0 dropped), an empty constant for
+  broadcast_to a size of 0 (an Expand from 1 to 0 dropped), and a masked 1 / alpha in loggamma (DivMulFusion and
+  Identity elimination made the model fail to load). jax-js gives the same results without them, except that the
+  derivative of sinc at +0 is now -0 (JAX: +0). The memo examples measured have none of them. In plain Python on
+  onnxruntime, broadcast_to a size of 0 and loggamma may now fail, and x ** -n may round differently.

@@ -498,9 +498,10 @@ def _gamma_sample_values(key: Key, alpha: Traced | np.ndarray, log_space: bool) 
     boost_uniform = _draw_uniform(boost_key)
     if log_space:
         log_samples = core.log1p(-boost_uniform)  # -exponential(subkey)
-        # Only elements with alpha < 1 use the reciprocal, so masking it changes nothing. It keeps `Mul(x, Div(1, alpha))` out of
-        # the graph: onnxruntime's DivMulFusion and Identity elimination together make such a model fail to load.
-        inverse_alpha = core.where(boost_mask, zero, one / alpha)
+        # Only elements with alpha < 1 use the reciprocal. (Until 2026-12-28 it was masked with a where, since
+        # onnxruntime's DivMulFusion and Identity elimination together made `Mul(x, Div(1, alpha))` fail to load;
+        # ADR 0002.)
+        inverse_alpha = one / alpha
         log_boost = core.where(boost_mask | (log_samples == zero), zero, log_samples * inverse_alpha)
         return _out((core.log(d) + core.log(v)) + log_boost)
     boost = core.where(boost_mask, one, (one - boost_uniform) ** (one / alpha))

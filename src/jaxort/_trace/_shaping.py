@@ -81,11 +81,8 @@ def broadcast_to(x: ArrayLike, shape: Sequence[int]) -> Array:
     shape = tuple(int(size) for size in shape)
     if not isinstance(x, Traced):
         return _as_constant(np.broadcast_to(x, shape))
-    if 0 in shape:
-        # No value of x is in the result, so build it without Expand: onnxruntime's optimizer drops an Expand
-        # that takes a size from 1 to 0, which leaves the 1.
-        np.broadcast_to(np.empty(x.shape, np.int8), shape)  # raise as NumPy does on incompatible shapes
-        return _batch_const(np.zeros(shape, x.dtype), x)
+    # An Expand to a size of 0 too: jax-js's plans give the empty array. (Until 2026-12-28 an empty constant was built
+    # instead, since onnxruntime's optimizer drops an Expand from 1 to 0, which leaves the 1; ADR 0002.)
     padded = _add_leading_axes(x, len(shape))  # (B, *s) -> (B, 1, ..., 1, *s) of rank 1 + len(shape)
     # size-1 axes repeat to the target size; 1 for B keeps B
     output = _graph.current.op("Expand", [padded.name, _graph.current.const([1] + list(shape), I64)])

@@ -426,11 +426,10 @@ def _sinc_derivative(x: Traced) -> Array:
     cos_pi_remainder = where(magnitude > 0.25, sin(np.pi * (0.5 - magnitude)), cos(np.pi * remainder))
     sign = where(fmod(nearest, 2.0) == 0, 1.0, -1.0)  # (-1)^n
     large = sign * (cos_pi_remainder - sin(np.pi * remainder) / (np.pi * safe)) / safe
-    # the series: sum_k (-1)^k 2k pi^2k x^(2k-1) / (2k+1)!. At x = 0 it is -0 for x = +0; s - stop_gradient(s) = +0
-    # there keeps the derivative of s, as JAX does (x + 0.0 would not do: onnxruntime's graph optimizer drops an Add
-    # of 0, and a where on x == 0 would cut the second derivative)
+    # the series: sum_k (-1)^k 2k pi^2k x^(2k-1) / (2k+1)!. At x = +0 it is -0, where JAX gives +0: until 2026-12-28
+    # s - stop_gradient(s) made it +0 there, since onnxruntime's optimizer drops an Add of 0 (and so does jax-js);
+    # agreement with JAX's signs of 0 is no longer a goal (ADR 0002).
     series = x * polynomial
-    series = where(x == 0, series - _stop_gradient(series), series)
     return where(small, series, where(infinite, 0.0, large))
 
 

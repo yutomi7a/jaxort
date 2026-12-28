@@ -115,8 +115,9 @@ def _assert_same_edges(got, expected, subnormals):
             assert got[name] == expected[name], name
             continue
         values, references = numpy.array(got[name], float), numpy.array(expected[name], float)
-        if not subnormals:
+        if not subnormals:  # either side may have a subnormal where the other has 0 (grad of sinc at 3e38 on WebGPU)
             references[numpy.abs(references) < 2.0**-126] = 0
+            values[numpy.abs(values) < 2.0**-126] = 0
         numpy.testing.assert_allclose(values, references, rtol=1e-3, atol=0, err_msg=name)  # printed with 4 digits
 
 
