@@ -1,6 +1,7 @@
 # Architecture
 
-jaxort is about 8,000 lines of Python. It needs only NumPy, plus onnxruntime outside the browser.
+jaxort is about 10,000 lines of Python. It needs only NumPy; in the browser it loads jax-js, and in plain Python (for
+development only) it computes with onnxruntime, installed by hand.
 
 ## Pipeline
 
@@ -23,9 +24,11 @@ jax-js program / onnxruntime session      _jax_js.py, _runtime.py
 3. Every recorded value has a leading batch axis `B`. A single call uses `B=1`; `vmap` folds the mapped axis into `B`
    and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18), because Pyodide has no `onnx` package.
-5. In Pyodide the model runs on jax-js through Pyodide's `run_sync` (a plan per model and input shapes, `_plan.py`);
-   in plain Python, for development and tests, on onnxruntime. Sessions and plans are cached by the bytes of the
-   model.
+5. In Pyodide the model runs on jax-js through Pyodide's `run_sync`: `_plan.py` turns it into a plan for the shapes
+   of its inputs, and `_jax_js.py` has jax-js compile the plan into one function (WebAssembly or WebGPU). A model that
+   a plan cannot express raises `NotImplementedError`. Compiled plans are cached by the model's bytes and input
+   shapes. In plain Python, for development only, the model runs on onnxruntime, whose sessions are cached by the
+   model's bytes.
 
 ## Module map
 
@@ -48,7 +51,9 @@ jax-js program / onnxruntime session      _jax_js.py, _runtime.py
 | `_linalg.py` | factorizations as ONNX Loops, each with its own gradient rule |
 | `_gamma_grad.py` | the derivative of a Gamma sample with respect to its shape parameter, as ONNX Loops |
 | `_onnx.py` | ONNX protobuf writer |
-| `_runtime.py` | backends, session cache, `STATS` |
+| `_plan.py` | a model as steps with known shapes for jax-js (shapes and indices computed ahead with NumPy) |
+| `_jax_js.py` | the jax-js backend: downloads and checks jax-js, compiles plans and runs them |
+| `_runtime.py` | the choice of backend, onnxruntime (plain Python) and its sessions, `STATS`, checked downloads |
 | `_tree.py` | pytrees |
 | `numpy.py`, `lax.py`, `random.py`, `nn.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
 
