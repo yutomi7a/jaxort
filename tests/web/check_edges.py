@@ -58,6 +58,9 @@ def exact_fmod(a, b):
 TIES = numpy.array([[3.0, -1.0, 3.0, -0.0, 0.0, -1.0, 3.0, -numpy.inf, -1.0], [2.0] * 9], numpy.float32)
 MODERATE = numpy.array([1e-7, 1e-4, 0.1, 0.5, 0.9, 0.999, 1.001, 1.5, 3.0, 20.0, 88.0, 3000.0, 1e20], numpy.float32)
 MODERATE = numpy.concatenate([MODERATE, -MODERATE])
+# Where e^-x overflows (x < -88.7), where sigma is subnormal (down to -103.3) or 0, and where 1 - sigma is 0 in float32.
+SIGMOID_POINTS = numpy.concatenate([EDGES, MODERATE,
+                                    numpy.array([-104, -100, -89, -50, -17, -15, 17, 40], numpy.float32)])
 # Shifts by amounts outside [0, 32) too (the grid has -1, 2**31 - 1, ...); uint32 shifts are what threefry uses.
 UINTS = INTS.view(numpy.uint32)
 UINT_LEFT, UINT_RIGHT = INT_LEFT.view(numpy.uint32), INT_RIGHT.view(numpy.uint32)
@@ -77,6 +80,9 @@ results = {
     # erfc keeps its relative accuracy in the right tail (erfc(9) = 4.1e-37), where 1 - erf(x) is 0.
     "erfc": text(jax.jit(jax.scipy.special.erfc)(numpy.concatenate([EDGES, MODERATE[MODERATE < 10], [9.0, -9.0]]))),
     "grad of erfc": text(jax.jit(jax.vmap(jax.grad(jax.scipy.special.erfc)))(numpy.concatenate([EDGES, MODERATE]))),
+    # One ONNX Sigmoid, jax-js's jax.nn.sigmoid (1 / (1 + e^-x)); its gradient is sigma (1 - sigma) of the result.
+    "sigmoid": text(jax.jit(jax.nn.sigmoid)(SIGMOID_POINTS)),
+    "grad of sigmoid": text(jax.jit(jax.vmap(jax.grad(jax.nn.sigmoid)))(SIGMOID_POINTS)),
     # fmod of float32 is exact, as onnxruntime's: pairs over the whole range, compared with NumPy here and on CPython.
     "integer fmod is exact": text(exact_fmod(*REMAINDER_PAIRS)),
     # Empty arrays: inside a model, as an argument and as a result. jaxort's cumprod pads with empty pieces.

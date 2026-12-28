@@ -271,7 +271,7 @@ _JS_HELPERS = """
     Cos: unary((a) => np.cos(a)), Tan: unary((a) => np.tan(a)), Asin: unary((a) => np.arcsin(a)), Acos: unary(acos),
     Atan: unary((a) => np.arctan(a)), Sinh: unary(sinh), Cosh: unary(cosh), Tanh: unary((a) => np.tanh(a)),
     Asinh: unary(asinh), Acosh: unary(acosh), Atanh: unary(atanh), Reciprocal: unary((a) => np.reciprocal(a)),
-    Erf: unary((a) => jax.lax.erf(a)),
+    Erf: unary((a) => jax.lax.erf(a)), Sigmoid: unary((a) => jax.nn.sigmoid(a)),
     CumSum: ([x], { axis }) => np.cumsum(x, axis),
     // The indices of the k largest or smallest values, the lower index first among equal ones (as in ONNX): jax-js's
     // topK, and its argsort, which is stable, for the smallest.

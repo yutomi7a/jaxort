@@ -16,17 +16,16 @@ from ._types import Array, ArrayLike, Axis, F32
 
 
 # Implementations behind jax.nn and jax.scipy.special.
-# sigma(x) = 1 / (1 + e^-x), written out as JAX computes it. onnxruntime's Sigmoid kernel is a fast approximation that
-# is off by 2e-4 relative at x = -10 and 17% at -15, and returns 0 from x = -18 on (sigma(-50) = 1.9e-22). Its
-# gradient is JAX's rule, sigma (1 - sigma), on the result; differentiating the formula would give inf / inf at x = -89.
+# sigma(x) = 1 / (1 + e^-x): one ONNX Sigmoid, which jax-js computes with its jax.nn.sigmoid, the same formula as JAX
+# (within 2.1 ulp of float64 on WebAssembly). Its gradient is JAX's rule, sigma (1 - sigma), on the result (the VJP
+# rule of Sigmoid). Until 2026-12-28 the formula was written out (five nodes and a rule of its own) because
+# onnxruntime's Sigmoid kernel is a fast approximation, off by 17% at x = -15 and 0 from -18 on: in plain Python on
+# onnxruntime it is that approximation now (ADR 0002).
 def _sigmoid(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         with np.errstate(over="ignore"):  # e^-x = inf for x < -88.7 gives 0, as in JAX
             return _as_constant(1 / (1 + np.exp(-np.asarray(x, dtype=np.float32))))
-    x = _cast(x, F32)
-    value = 1.0 / (1.0 + exp(-_stop_gradient(x)))
-    output = _with_vjp(value, [x], lambda cotangent: [cotangent * output * (1.0 - output)])
-    return output
+    return _unary("Sigmoid", _cast(x, F32))
 
 
 def _erf(x: ArrayLike) -> Array:

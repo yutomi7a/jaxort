@@ -148,4 +148,8 @@ Each is a separate change.
   traps on 0 (every integer //, %, lax.div and lax.rem failed with "divide by zero" without it; WebGPU did not need it).
   Done: dividing INT_MIN by 1 in place of -1, which jax-js's division handles itself (results unchanged on WebAssembly
   and WebGPU). The memo examples measured have no integer division. Plain Python on onnxruntime, whose integer Div
-  traps with SIGFPE there, now dies on INT_MIN // -1 (exit code 136 for a one-element array).
+  traps with SIGFPE there, now dies on INT_MIN // -1 (exit code 136 for a one-element array). Done: writing
+  sigmoid out as 1 / (1 + e^-x) (2026-12-28). It is one ONNX Sigmoid again, which the plans run with jax-js's
+  jax.nn.sigmoid, the same formula: within 2.1 ulp of float64 on WebAssembly (the formula: 1.6), the same on WebGPU,
+  and no longer 0 where e^-x overflows (sigma(-100) is 3.8e-44, as in float64). The memo examples measured have no
+  sigmoid. Plain Python on onnxruntime now gets its approximate kernel (0 from x = -18 on).
