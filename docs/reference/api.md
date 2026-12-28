@@ -81,9 +81,10 @@ Method of a jitted function; also takes keyword arguments. Returns the ONNX mode
 
 ### `get_backend()`, `set_backend(backend)`
 
-The object that loads and runs models. See [Backends](../user_guide/onnx_and_runtime.md#backends).
+The object that loads and runs models: jax-js in Pyodide, onnxruntime in plain Python (for development only). See
+[Backends](../user_guide/onnx_and_runtime.md#backends).
 
 ### `STATS`
 
-Counters of traces, nodes, bytes, sessions and runs. For where jax-js comes from and how its files are checked, see
-[Where jax-js comes from](../user_guide/browser.md#where-jax-js-comes-from).
+Counters of traces, nodes, bytes, sessions (programs compiled by jax-js, or onnxruntime sessions in plain Python) and
+runs. See [Counters](../user_guide/onnx_and_runtime.md#counters).
