@@ -20,7 +20,7 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18; Pyodide has no `onnx` package).
 5. The model runs on jax-js in Pyodide (via `run_sync`), or on onnxruntime in plain Python; sessions are cached by model bytes.
 
-## Layout (src/jaxort, ~8k lines)
+## Layout (src/jaxort, ~10k lines)
 - `_trace/` tracing core and the jnp ops; `__init__.py` re-exports what the other modules use (`core.where`, ...)
   - `_array.py` (`Traced`, `ConstArray`), `_graph.py` (the graph being recorded), `_types.py` (aliases, dtypes)
   - `_primitives.py` (casts, broadcasting ops, `_with_vjp`), `_transforms.py` (jit, vmap, eval_shape), `_control.py` (Loop)
