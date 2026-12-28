@@ -129,4 +129,7 @@ Each is a separate change.
   unroll, which now raise).
 - Review the workarounds that exist only for onnxruntime's kernels (see Consequences), one change each. Done:
   keeping -0.0 in `where` (2026-12-28; 5.5% of the nodes of the memo examples measured, which ran 1.3% faster without
-  it, and jax-js now keeps -0.0 there, which the product of the two selections had turned into +0.0).
+  it, and jax-js now keeps -0.0 there, which the product of the two selections had turned into +0.0). Kept: the nan
+  check of float `max` / `min` (2026-12-28): jax-js needs it too on WebGPU, where max([1, nan, 3]) was 3 and
+  max([nan, nan, nan]) -inf without it; on WebAssembly it changes nothing. It is 70 of the 20,142 nodes of the memo
+  examples measured.

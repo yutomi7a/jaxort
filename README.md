@@ -196,8 +196,8 @@ Measured on a 4-core Linux CPU:
 - Later calls: under 0.2 ms for small inputs. At 1M elements, `grad` (which keeps the forward computation) and a
   traced `cond` (which evaluates every branch) are the slowest cases. Each call copies its inputs (about 0.5 ms per
   1M elements).
-- Float `max` and `min` cost about 1.4 times a plain ONNX ReduceMax: onnxruntime skips NaN, so a separate check
-  makes the result NaN, as in JAX.
+- Float `max` and `min` cost about 1.4 times a plain ONNX ReduceMax: onnxruntime, and jax-js on WebGPU, skip NaN, so
+  a separate check makes the result NaN, as in JAX.
 - The factorizations run one Loop iteration per row, so they suit small matrices: on a laptop, `cholesky` takes about
   0.2 ms at n = 10, 2 ms at n = 100 and 20 ms at n = 300; LU-based `solve` and `slogdet` about four times as long.
 

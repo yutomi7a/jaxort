@@ -23,7 +23,7 @@ def where(c: ArrayLike, a: ArrayLike, b: ArrayLike) -> Array:
 
     select_dtype = {BOOL: I32, U32: I64}.get(dtype, dtype)  # onnxruntime has no Where kernel for bool or uint32
     # One Where: -0.0 is not kept where onnxruntime's Where turns it into +0.0, as jax-js does not keep it elsewhere
-    # either. Keeping it took three Where nodes, an Equal, an Xor and a Mul, about 10% of memo's nodes (ADR 0002).
+    # either. Keeping it took three Where nodes, an Equal, an Xor and a Mul, 5.5% of memo's nodes (ADR 0002).
     condition = _as_input(c, BOOL, len(shape))
     output = _graph.current.op("Where", [condition, _as_input(a, select_dtype, len(shape)), _as_input(b, select_dtype, len(shape))])
     return _cast(Traced(output, shape, select_dtype), dtype)

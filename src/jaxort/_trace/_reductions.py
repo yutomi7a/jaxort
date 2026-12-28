@@ -52,7 +52,10 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     return _shift_to_uint32(result) if shifted else _cast(result, result_dtype)
 
 
-# onnxruntime's ReduceMax / ReduceMin skip nan (max([1, nan, 3]) = 3), but JAX's max is nan if any element is.
+# onnxruntime's ReduceMax / ReduceMin skip nan (max([1, nan, 3]) = 3), but JAX's max is nan if any element is. So do
+# jax-js's on WebGPU (reviewed on 2026-12-28, ADR 0002): max([1, nan, 3]) was 3 there, and max([nan, nan, nan]) -inf,
+# as if the elements were not there. On WebAssembly jax-js's max is nan already, and the check changes nothing.
+# check_edges.py ("max with nan", "min with nan") shows it on WebGPU (test_webgpu_edge_values).
 # y * where(any(isnan(x)), nan, 1) is y exactly without a nan (-0 and inf included), and nan with one; its gradient is
 # then nan everywhere, as JAX's (which divides by the number of elements equal to the nan maximum, 0).
 # The flags are reduced as uint8, not int32: a max along one axis of 1000 x 1000 takes 1.3 ms with the check (0.9 ms

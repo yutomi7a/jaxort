@@ -76,9 +76,10 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
 - Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
 - Factorizations (`cholesky`, LU) loop over rows: ~2 ms for Cholesky at n = 100, ~20 ms at n = 300; LU about 4x that
 - `where` is one ONNX Where; since 2026-12-28 it does not keep -0.0 where onnxruntime's Where turns it into +0.0
-  (keeping it took three Where nodes, an Equal, an Xor and a Mul, about 10% of memo's nodes)
-- Float `max` / `min` check for nan (onnxruntime skips it, JAX propagates it): about 1.4x a plain ReduceMax
-  (1.3 ms instead of 0.9 ms along one axis of 1000 x 1000; see `_propagate_nan` in `_trace/_reductions.py`)
+  (keeping it took three Where nodes, an Equal, an Xor and a Mul, 5.5% of memo's nodes)
+- Float `max` / `min` check for nan (onnxruntime and jax-js on WebGPU skip it, JAX propagates it): about 1.4x a plain
+  ReduceMax (1.3 ms instead of 0.9 ms along one axis of 1000 x 1000; see `_propagate_nan` in `_trace/_reductions.py`).
+  Reviewed and kept on 2026-12-28: on WebGPU, max([nan, nan, nan]) was -inf without it
 
 ## Tests
 - Only `tests/test_pyodide.py`, since 2026-12-28 (ADR 0002, step b): it runs the scripts in `tests/web/` in Pyodide on
