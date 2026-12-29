@@ -1,6 +1,6 @@
 # jaxort
 
-**jaxort** (JAX on ONNX Runtime) is a JAX-compatible subset that needs neither JAX nor XLA. It records code written
+**jaxort** is a JAX-compatible subset that needs neither JAX nor XLA. It records code written
 for [JAX](https://docs.jax.dev/en/latest/) as an [ONNX](https://onnx.ai/) graph and runs the graph on
 [jax-js](https://github.com/ekzhang/jax-js) in the browser ([onnxruntime](https://onnxruntime.ai/) in plain Python). It is meant for places where JAX cannot
 be installed, above all Python in the browser (e.g., Pyodide, marimo's WASM notebooks).

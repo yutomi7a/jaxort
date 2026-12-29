@@ -1,6 +1,6 @@
 # jaxort
 
-**jaxort** (JAX on ONNX Runtime) is a stand-in for `jax` / `jax.numpy` that needs neither JAX nor XLA. It lets code
+**jaxort** is a stand-in for `jax` / `jax.numpy` that needs neither JAX nor XLA. It lets code
 written for JAX run where JAX cannot be installed, above all Python in the browser (Pyodide, marimo's WASM notebooks).
 
 A function decorated with `jax.jit` is traced once, its computation is recorded as an [ONNX](https://onnx.ai/) graph,
@@ -248,3 +248,8 @@ MIT.
 jaxort is an independent project. It is not affiliated with or endorsed by Google, the JAX authors, the jax-js
 project, or the ONNX and ONNX Runtime projects: it implements JAX's public API so that code written for JAX can run on
 it.
+
+## Package name
+
+`jaxort` originally stood for "JAX on ONNX Runtime" (ORT). Since jaxort no longer runs on ONNX Runtime, the name is
+kept as it is, without standing for anything.
