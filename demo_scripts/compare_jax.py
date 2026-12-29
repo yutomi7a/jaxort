@@ -39,7 +39,6 @@ with app.setup:
     import jax.scipy.stats  # noqa: F401  (`import jax` alone does not load it)
     import marimo as mo
     import numpy as np
-    import onnxruntime
 
     import jaxort
 
@@ -58,7 +57,7 @@ def _():
     4. [How fast is it?](#4-how-fast-is-it)
     5. [Where the two differ](#5-where-the-two-differ)
 
-    jaxort {jaxort.__version__} on onnxruntime {onnxruntime.__version__}, JAX {jax.__version__} on
+    jaxort {jaxort.__version__} on onnxruntime, JAX {jax.__version__} on
     {jax.default_backend()}, Python {platform.python_version()}, {platform.system()} {platform.machine()}
     """)
 
@@ -258,7 +257,6 @@ def _():
         "sin(x) · exp(-x² / 10)": lambda library, x: library.numpy.sin(x) * library.numpy.exp(-(x**2) / 10),
         "softplus(x)": lambda library, x: library.nn.softplus(x),
         "erf(x)": lambda library, x: library.scipy.special.erf(x),
-        "gammaln(|x| + 0.1)": lambda library, x: library.scipy.special.gammaln(library.numpy.abs(x) + 0.1),
         "normal log density": lambda library, x: library.scipy.stats.norm.logpdf(x),
         "x³ / (1 + x²)": lambda library, x: x**3 / (1 + x**2),
     }
@@ -347,7 +345,6 @@ def _(draws_choice, seed_choice):
     _samplers: dict[str, Callable[[Any, Any], Any]] = {
         "bits": lambda random, key: random.bits(key, (_count,)),
         "randint(0, 1000)": lambda random, key: random.randint(key, (_count,), 0, 1000),
-        "permutation": lambda random, key: random.permutation(key, _count),
         "bernoulli(0.3)": lambda random, key: random.bernoulli(key, 0.3, (_count,)),
         "uniform": lambda random, key: random.uniform(key, (_count,)),
         "normal": lambda random, key: random.normal(key, (_count,)),
@@ -355,7 +352,6 @@ def _(draws_choice, seed_choice):
         "gumbel": lambda random, key: random.gumbel(key, (_count,)),
         "gamma(2.5)": lambda random, key: random.gamma(key, 2.5, (_count,)),
         "beta(2, 5)": lambda random, key: random.beta(key, 2.0, 5.0, (_count,)),
-        "poisson(4)": lambda random, key: random.poisson(key, 4.0, (_count,)),
     }
 
     def _draw(library: Any, sampler: Callable[[Any, Any], Any]) -> Any:
@@ -557,10 +553,8 @@ def _():
 
     _snippets: dict[str, Callable[[Any], Any]] = {
         "jit(lambda x: x[x > 0])(x)": lambda library: library.jit(lambda x: x[x > 0])(_x),
-        "jit(lambda x, i: x[i])(x, 10)": lambda library: library.jit(lambda x, i: x[i])(_x, np.int32(10)),
         "y = jit(f)(x); y[0] = 100": _assign,
         "jit(lambda x: x * 2)(1e-40)": lambda library: library.jit(lambda x: x * 2)(np.float32(1e-40)),
-        "jit(jnp.sort)(x)": lambda library: library.jit(lambda x: library.numpy.sort(x))(_x),
         "jax.vjp(jnp.sin, x)[0]": lambda library: library.vjp(library.numpy.sin, _x)[0],
     }
 
