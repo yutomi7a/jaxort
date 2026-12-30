@@ -11,12 +11,13 @@ These run without an error but do not do what JAX does. Check for them first.
 | gradient through a traced `lax.cond` / `switch` whose untaken branch has an infinite derivative | finite | **NaN** | [mask the branch input](control_flow.md#gradients-through-a-traced-cond-or-switch) |
 | `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
 | assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |
+| `isinstance(x, jax.Array)` (or `jnp.ndarray`) on a traced value | `True` | `False` | `hasattr(x, "shape")`, or test for what is not an array |
 
 ## Arrays and indexing
 
 | | jaxort |
 |---|---|
-| array type | `numpy.ndarray` subclass outside transformations |
+| array type | `numpy.ndarray` subclass outside transformations; traced values are not instances of it |
 | methods of traced values | [a subset](arrays.md#methods-of-traced-arrays); use the `jnp` function |
 | `jnp` functions not implemented for traced values (`median`, `interp`, `searchsorted`, ...) | [constants only](../reference/coverage.md#jaxnumpy) |
 | `.at[...]` | only `set` and `add`; with constants only, out of bounds raises (JAX drops the update); a traced index cannot be mixed with a slice |

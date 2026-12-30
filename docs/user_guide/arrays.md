@@ -19,7 +19,8 @@ selected = jnp.where(x > 2, x, 0.0)
 - **Inside `jit`, `grad` or `vmap`**, a value that depends on the arguments is a *traced* value. It has a shape and a
   dtype but no data.
 
-`jax.Array` is `numpy.ndarray`. Use `jax.typing.ArrayLike` and `DTypeLike` in annotations, as in JAX.
+`jax.Array` is `numpy.ndarray`. Use `jax.typing.ArrayLike` and `DTypeLike` in annotations, as in JAX. A traced
+value is not a `numpy.ndarray`, so `isinstance(x, jax.Array)` is `False` for it, where JAX gives `True`.
 
 ## Which functions work on traced values
 
