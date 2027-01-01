@@ -3,16 +3,15 @@
 # dependencies = [
 #     "altair>=5.4",
 #     "jax",
-#     "jaxort",
 #     "marimo",
 #     "numpy",
-#     "onnxruntime",
 # ]
-#
-# [tool.uv.sources]
-# jaxort = { path = "..", editable = true }
 # ///
 """marimo notebook that runs the same code on jaxort and on real JAX and compares results and speed.
+
+jaxort runs as its users run it: in Pyodide, on jax-js, here under Node.js with the test runner
+(tests/web/run_pyodide.mjs). JAX runs in this Python process. The computations are written once, in
+compare_cases.py next to this file. It needs Node.js 22 or newer and `(cd tests/web && pnpm install)`.
 
 From the project root:
     uvx marimo edit --sandbox demo_scripts/compare_jax.py    # edit and run in the browser
@@ -26,12 +25,13 @@ __generated_with = "0.26.1"
 app = marimo.App(width="medium", app_title="jaxort vs JAX")
 
 with app.setup:
+    import json
     import platform
-    import statistics
-    import time
-    from collections.abc import Callable, Iterator
-    from dataclasses import dataclass
-    from types import ModuleType
+    import subprocess
+    import sys
+    import tempfile
+    from collections.abc import Iterator
+    from pathlib import Path
     from typing import Any
 
     import altair as alt
@@ -40,26 +40,50 @@ with app.setup:
     import marimo as mo
     import numpy as np
 
-    import jaxort
+    # This file's directory: mo.notebook_dir() is the working directory when the file runs as a script.
+    _file = globals().get("__file__")
+    NOTEBOOK_DIRECTORY = (Path(_file).parent if _file else Path(mo.notebook_dir())).resolve()
+    REPOSITORY = NOTEBOOK_DIRECTORY.parent
+    if str(NOTEBOOK_DIRECTORY) not in sys.path:
+        sys.path.insert(0, str(NOTEBOOK_DIRECTORY))
+    import compare_cases
 
 
-@app.cell(hide_code=True)
-def _():
-    mo.md(f"""
-    # jaxort vs JAX
+@app.function
+def jaxort_wheel() -> Path:
+    """The jaxort wheel built from this checkout, once per session."""
+    if not hasattr(jaxort_wheel, "path"):
+        output = Path(tempfile.mkdtemp(prefix="jaxort-wheel-"))
+        subprocess.run(["uv", "build", "-q", "--wheel", "-o", str(output), str(REPOSITORY)], check=True)
+        jaxort_wheel.path = next(output.glob("jaxort-*.whl"))
+    return jaxort_wheel.path
 
-    Every function below is written once and takes the library as an argument, so `jax` and `jaxort` run the
-    same source. JAX compiles it with XLA; jaxort records it as an ONNX graph and runs that on onnxruntime.
 
-    1. [Do the results agree?](#1-do-the-results-agree)
-    2. [One function up close](#2-one-function-up-close)
-    3. [Do the same keys give the same random numbers?](#3-do-the-same-keys-give-the-same-random-numbers)
-    4. [How fast is it?](#4-how-fast-is-it)
-    5. [Where the two differ](#5-where-the-two-differ)
-
-    jaxort {jaxort.__version__} on onnxruntime, JAX {jax.__version__} on
-    {jax.default_backend()}, Python {platform.python_version()}, {platform.system()} {platform.machine()}
-    """)
+@app.function
+def run_on_jax_js(jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Run the jobs with jaxort in Pyodide on jax-js; returns {"environment": ..., "results": [one per job]}."""
+    directory = Path(tempfile.mkdtemp(prefix="jaxort-compare-"))
+    (directory / "compare_cases.py").write_text((NOTEBOOK_DIRECTORY / "compare_cases.py").read_text())
+    (directory / "compare_request.py").write_text(f"import json\nJOBS = json.loads({json.dumps(jobs)!r})\n")
+    (directory / "compare_main.py").write_text(
+        "import json, sys\n"
+        "import pyodide, jaxort, jaxort._jax_js\n"
+        "import compare_cases\n"
+        "from compare_request import JOBS\n"
+        "environment = {'jaxort': jaxort.__version__, 'jax-js': jaxort._jax_js.JAX_JS_VERSION,\n"
+        "               'pyodide': pyodide.__version__, 'python': sys.version.split()[0]}\n"
+        "results = [compare_cases.run_job(jaxort, job) for job in JOBS]\n"
+        "print(json.dumps({'environment': environment, 'results': results}))\n"
+    )
+    # Node.js 22 needs a flag for JSPI, which Pyodide's run_sync uses; newer versions reject it.
+    flag = "--experimental-wasm-jspi"
+    flags = [flag] if subprocess.run(["node", flag, "-e", ""], capture_output=True).returncode == 0 else []
+    runner = REPOSITORY / "tests" / "web" / "run_pyodide.mjs"
+    process = subprocess.run(["node", *flags, str(runner), str(jaxort_wheel()), str(directory / "compare_main.py")],
+                             capture_output=True, text=True, timeout=1800)
+    if process.returncode != 0:
+        raise RuntimeError(f"Pyodide failed:\n{process.stderr[-2000:]}")
+    return json.loads(process.stdout.strip().splitlines()[-1])
 
 
 @app.function
@@ -76,23 +100,36 @@ def ulp_distance(actual: np.ndarray, expected: np.ndarray) -> np.ndarray:
 
 
 @app.function
-def compare_results(actual_tree: Any, expected_tree: Any) -> dict[str, Any]:
-    """Largest differences between a jaxort result and a JAX result (both pytrees)."""
-    actual_leaves = [np.atleast_1d(np.asarray(leaf)) for leaf in jax.tree.leaves(actual_tree)]
-    expected_leaves = [np.atleast_1d(np.asarray(leaf)) for leaf in jax.tree.leaves(expected_tree)]
-    pairs = list(zip(actual_leaves, expected_leaves, strict=True))
+def compare_results(actual_leaves: list[np.ndarray], expected_leaves: list[np.ndarray]) -> dict[str, Any]:
+    """Largest differences between jaxort's result and JAX's (their leaves, in the same order)."""
+    pairs = [(np.atleast_1d(actual), np.atleast_1d(expected))
+             for actual, expected in zip(actual_leaves, expected_leaves, strict=True)]
     for actual, expected in pairs:
         if (actual.shape, actual.dtype) != (expected.shape, expected.dtype):
             raise ValueError(f"jaxort gave {actual.dtype}{actual.shape}, JAX {expected.dtype}{expected.shape}")
     # float64 so that uint32 differences do not wrap around
-    largest = max(float(np.max(np.abs(a.astype(np.float64) - e.astype(np.float64)))) for a, e in pairs)
-    scale = max(float(np.max(np.abs(e.astype(np.float64)))) for _, e in pairs)
+    largest = max(float(np.max(np.abs(a.astype(np.float64) - e.astype(np.float64)), initial=0)) for a, e in pairs)
+    scale = max(float(np.max(np.abs(e.astype(np.float64)), initial=0)) for _, e in pairs)
     same = sum(int(np.sum(ulp_distance(a, e) == 0 if a.dtype == np.float32 else a == e)) for a, e in pairs)
     return {
-        "identical": f"{100 * same / sum(a.size for a, _ in pairs):.1f}%",
+        "identical": f"{100 * same / max(sum(a.size for a, _ in pairs), 1):.1f}%",
         "max difference": f"{largest:.1e}" if largest else "0",
         "relative to largest value": f"{largest / scale:.1e}" if largest and scale else "0",
     }
+
+
+@app.function
+def compared_row(jaxort_result: dict[str, Any], jax_result: dict[str, Any], key: str) -> dict[str, Any]:
+    """compare_results of two job results, or the error either one raised."""
+    for library, result in (("jaxort", jaxort_result), ("JAX", jax_result)):
+        if "error" in result:
+            return {"identical": f"{library}: {result['error']}", "max difference": "", "relative to largest value": ""}
+    if key == "leaves":
+        actual = [compare_cases.decode(leaf) for leaf in jaxort_result["leaves"]]
+        expected = [compare_cases.decode(leaf) for leaf in jax_result["leaves"]]
+    else:
+        actual, expected = [compare_cases.decode(jaxort_result[key])], [compare_cases.decode(jax_result[key])]
+    return compare_results(actual, expected)
 
 
 @app.function
@@ -108,6 +145,51 @@ def show_table(rows: list[dict[str, Any]], wrapped_columns: list[str] | None = N
     return None
 
 
+@app.cell
+def _():
+    # Sections 1, 2 and 5 need one run in Pyodide, made here; sections 3 and 4 make their own.
+    arguments = compare_cases.case_arguments()
+    case_jobs = [{"kind": "case", "name": name, "gradient": gradient,
+                  "args": [compare_cases.encode(argument) for argument in arguments[name]]}
+                 for name, (_, differentiable) in compare_cases.CASES.items()
+                 for gradient in ((False, True) if differentiable else (False,))]
+    # Every function and order on one grid; section 2 shows the part in the chosen range.
+    grid = np.linspace(-20, 20, 2001, dtype=np.float32)
+    scalar_jobs = [{"kind": "scalar", "name": name, "order": order, "x": compare_cases.encode(grid)}
+                   for name in compare_cases.SCALAR_FUNCTIONS for order in compare_cases.ORDERS]
+    snippet_jobs = [{"kind": "snippet", "name": name} for name in compare_cases.SNIPPETS]
+    with mo.status.spinner("Running jaxort in Pyodide on jax-js..."):
+        first_run = run_on_jax_js(case_jobs + scalar_jobs + snippet_jobs)
+    environment = first_run["environment"]
+    _results = iter(first_run["results"])
+    case_results = [next(_results) for _ in case_jobs]
+    scalar_results = [next(_results) for _ in scalar_jobs]
+    snippet_results = [next(_results) for _ in snippet_jobs]
+    return (case_jobs, case_results, environment, grid, scalar_jobs, scalar_results, snippet_jobs,
+            snippet_results)
+
+
+@app.cell(hide_code=True)
+def _(environment):
+    mo.md(f"""
+    # jaxort vs JAX
+
+    Every function below is written once (`compare_cases.py`) and takes the library as an argument, so `jax` and
+    `jaxort` run the same source. JAX compiles it with XLA in this Python process. jaxort records it as an ONNX graph
+    and runs that on jax-js, in Pyodide under Node.js, as it runs in the browser.
+
+    1. [Do the results agree?](#1-do-the-results-agree)
+    2. [One function up close](#2-one-function-up-close)
+    3. [Do the same keys give the same random numbers?](#3-do-the-same-keys-give-the-same-random-numbers)
+    4. [How fast is it?](#4-how-fast-is-it)
+    5. [Where the two differ](#5-where-the-two-differ)
+
+    jaxort {environment["jaxort"]} on jax-js {environment["jax-js"]} (Pyodide {environment["pyodide"]}, Python
+    {environment["python"]}); JAX {jax.__version__} on {jax.default_backend()}, Python
+    {platform.python_version()}, {platform.system()} {platform.machine()}
+    """)
+
+
 @app.cell(hide_code=True)
 def _():
     mo.md("""
@@ -115,128 +197,20 @@ def _():
 
     Each case runs under `jit` in both libraries, then `grad` of its sum with respect to the first argument.
     *Identical* is the share of output numbers with exactly the same value. Small differences are expected: the two
-    runtimes use different kernels for `exp`, `tanh`, ..., and XLA sometimes fuses `a * b + c` into one operation.
+    use different kernels for `exp`, `tanh`, ..., and XLA sometimes fuses `a * b + c` into one operation. A case that
+    jaxort cannot run on jax-js shows its error.
     """)
 
 
-@app.class_definition
-@dataclass(frozen=True)
-class Case:
-    """A computation to compare. `build(library)` returns the function, with `library` being jax or jaxort."""
-
-    name: str
-    build: Callable[[Any], Callable[..., Any]]
-    args: tuple[np.ndarray, ...]
-    differentiable: bool = True
-
-
 @app.cell
-def _():
-    def elementwise(library: Any) -> Callable[..., Any]:
-        jnp = library.numpy
-        return lambda x: jnp.tanh(x) * jnp.exp(-(x**2) / 8) + jnp.log1p(jnp.abs(x))
-
-    def mlp(library: Any) -> Callable[..., Any]:
-        jnp = library.numpy
-        return lambda weights, inputs: library.nn.log_softmax(jnp.tanh(inputs @ weights) @ weights.T, axis=-1)
-
-    def gaussian_log_density(library: Any) -> Callable[..., Any]:
-        logpdf = library.scipy.stats.multivariate_normal.logpdf
-        return lambda mean, points, cov: logpdf(points, mean, cov)
-
-    def linear_solve(library: Any) -> Callable[..., Any]:
-        return lambda matrix, rhs: library.numpy.linalg.solve(matrix, rhs)
-
-    # One ONNX Loop that calls grad in every iteration.
-    def leapfrog(library: Any) -> Callable[..., Any]:
-        jnp = library.numpy
-
-        def simulate(position: Any, momentum: Any) -> Any:
-            force = library.grad(lambda q: -jnp.sum(q**2 / 2 + jnp.cos(q)))
-
-            def step(_index: Any, state: Any) -> Any:
-                q, p = state
-                p = p + 0.05 * force(q)
-                q = q + 0.1 * p
-                return q, p + 0.05 * force(q)
-
-            return library.lax.fori_loop(0, 50, step, (position, momentum))[0]
-
-        return simulate
-
-    def logistic_loss(library: Any) -> Callable[..., Any]:
-        jnp = library.numpy
-        return lambda weights, inputs, labels: jnp.mean(library.nn.softplus(-labels * (inputs @ weights)))
-
-    # Gradient descent inside lax.scan; returns the trained weights.
-    def training(library: Any) -> Callable[..., Any]:
-        loss = logistic_loss(library)
-
-        def train(weights: Any, inputs: Any, labels: Any) -> Any:
-            def step(current: Any, _: Any) -> Any:
-                value, gradient = library.value_and_grad(loss)(current, inputs, labels)
-                return current - 0.5 * gradient, value
-
-            return library.lax.scan(step, weights, None, length=200)[0]
-
-        return train
-
-    def hessian(library: Any) -> Callable[..., Any]:
-        return library.hessian(logistic_loss(library))
-
-    # Newton's method for the square root, stopping when the step is small.
-    def newton_sqrt(library: Any) -> Callable[..., Any]:
-        jnp = library.numpy
-
-        def root(a: Any) -> Any:
-            def unfinished(state: Any) -> Any:
-                previous, current = state
-                return jnp.abs(previous - current) > 1e-5 * current
-
-            return library.lax.while_loop(unfinished, lambda state: (state[1], (state[1] + a / state[1]) / 2),
-                                          (a, (a + 1) / 2))[1]
-
-        return library.vmap(root)
-
-    _generator = np.random.default_rng(0)
-
-    def _normal(*shape: int) -> np.ndarray:
-        return _generator.normal(size=shape).astype(np.float32)
-
-    _square = _normal(8, 8)
-    _inputs = _normal(200, 5)
-    _labels = np.sign(_inputs @ _normal(5) + _normal(200)).astype(np.float32)
-
-    cases = [
-        Case("elementwise math", elementwise, (np.linspace(-6, 6, 1001, dtype=np.float32),)),
-        Case("two-layer network", mlp, (_normal(16, 32), _normal(64, 16))),
-        Case("multivariate normal log density", gaussian_log_density,
-             (_normal(8), _normal(100, 8), _square @ _square.T + 8 * np.eye(8, dtype=np.float32))),
-        Case("linalg.solve", linear_solve, (_square + 8 * np.eye(8, dtype=np.float32), _normal(8))),
-        Case("50 leapfrog steps (fori_loop)", leapfrog, (_normal(10), _normal(10))),
-        Case("200 training steps (scan)", training, (np.zeros(5, np.float32), _inputs, _labels)),
-        Case("hessian of a logistic loss", hessian, (_normal(5), _inputs, _labels), differentiable=False),
-        Case("Newton's method (while_loop, vmap)", newton_sqrt,
-             (np.geomspace(0.01, 1e4, 200, dtype=np.float32),), differentiable=False),
-    ]
-    return (cases,)
-
-
-@app.cell
-def _(cases):
-    def _run(library: Any, case: Case, gradient: bool) -> Any:
-        function = case.build(library)
-        if gradient:
-            function = library.grad(lambda *args, value=function: library.numpy.sum(value(*args)))
-        return library.jit(function)(*case.args)
-
+def _(case_jobs, case_results):
     def _rows() -> Iterator[dict[str, Any]]:
-        for case in cases:
-            for gradient in (False, True) if case.differentiable else (False,):
-                result = compare_results(_run(jaxort, case, gradient), _run(jax, case, gradient))
-                yield {"case": case.name, "output": "gradient" if gradient else "value", **result}
+        for job, result in zip(case_jobs, case_results, strict=True):
+            expected = compare_cases.run_job(jax, job)
+            yield {"case": job["name"], "output": "gradient" if job["gradient"] else "value",
+                   **compared_row(result, expected, "leaves")}
 
-    show_table(list(_rows()))
+    show_table(list(_rows()), wrapped_columns=["identical"])
 
 
 @app.cell(hide_code=True)
@@ -245,26 +219,19 @@ def _():
     ## 2. One function up close
 
     Pick a function and a range. The left chart draws both libraries on top of each other; the right one shows what is
-    left when JAX's result is subtracted from jaxort's.
+    left when JAX's result is subtracted from jaxort's. jaxort computed every function and order once, on 2,001 points
+    from -20 to 20; add your own to `SCALAR_FUNCTIONS` in `compare_cases.py`.
     """)
 
 
 @app.cell
 def _():
-    # Add your own here: each entry takes the library and the (traced) input.
-    scalar_functions = {
-        "tanh(x)": lambda library, x: library.numpy.tanh(x),
-        "sin(x) · exp(-x² / 10)": lambda library, x: library.numpy.sin(x) * library.numpy.exp(-(x**2) / 10),
-        "softplus(x)": lambda library, x: library.nn.softplus(x),
-        "erf(x)": lambda library, x: library.scipy.special.erf(x),
-        "normal log density": lambda library, x: library.scipy.stats.norm.logpdf(x),
-        "x³ / (1 + x²)": lambda library, x: x**3 / (1 + x**2),
-    }
-    function_choice = mo.ui.dropdown(list(scalar_functions), value="sin(x) · exp(-x² / 10)", label="Function")
-    order_choice = mo.ui.radio(["value", "gradient", "second derivative"], value="value", inline=True, label="Show")
+    function_choice = mo.ui.dropdown(list(compare_cases.SCALAR_FUNCTIONS), value="sin(x) · exp(-x² / 10)",
+                                     label="Function")
+    order_choice = mo.ui.radio(compare_cases.ORDERS, value="value", inline=True, label="Show")
     range_choice = mo.ui.range_slider(-20, 20, step=1, value=[-8, 8], show_value=True, label="Range of x")
     mo.hstack([function_choice, order_choice, range_choice], justify="start", gap=2, wrap=True)
-    return function_choice, order_choice, range_choice, scalar_functions
+    return function_choice, order_choice, range_choice
 
 
 @app.cell
@@ -280,44 +247,47 @@ def _():
 @app.cell
 def _(
     function_choice,
+    grid,
     library_colors,
     order_choice,
     range_choice,
-    scalar_functions,
+    scalar_jobs,
+    scalar_results,
     single_color,
 ):
-    def _evaluate(library: Any, x: np.ndarray) -> np.ndarray:
-        def function(value: Any) -> Any:
-            return scalar_functions[function_choice.value](library, value)
-
-        for _ in range(["value", "gradient", "second derivative"].index(order_choice.value)):
-            function = library.grad(function)
-        return np.asarray(library.jit(library.vmap(function))(x))
-
+    _index = next(position for position, job in enumerate(scalar_jobs)
+                  if (job["name"], job["order"]) == (function_choice.value, order_choice.value))
     _low, _high = range_choice.value
-    _x = np.linspace(_low, _high, 401, dtype=np.float32)
-    _results = {"JAX": _evaluate(jax, _x), "jaxort": _evaluate(jaxort, _x)}
-    _curves = [{"x": float(x), "result": float(y), "library": name}
-               for name, values in _results.items() for x, y in zip(_x, values, strict=True)]
-    _differences = [{"x": float(x), "difference": float(ours) - float(theirs)}
-                    for x, ours, theirs in zip(_x, _results["jaxort"], _results["JAX"], strict=True)]
+    _inside = (grid >= _low) & (grid <= _high)
+    _x = grid[_inside]
+    if "error" in scalar_results[_index]:
+        _output = mo.md(f"jaxort: `{scalar_results[_index]['error']}`")
+    else:
+        _theirs = compare_cases.run_scalar(jax, function_choice.value, order_choice.value, _x)
+        _ours = compare_cases.decode(scalar_results[_index]["array"])[_inside]
+        _results = {"JAX": _theirs, "jaxort": _ours}
+        _curves = [{"x": float(x), "result": float(y), "library": name}
+                   for name, values in _results.items() for x, y in zip(_x, values, strict=True)]
+        _differences = [{"x": float(x), "difference": float(ours) - float(theirs)}
+                        for x, ours, theirs in zip(_x, _ours, _theirs, strict=True)]
 
-    # JAX is a wide pale band with jaxort as a thin line inside it, so both stay visible where they coincide.
-    _curve_chart = alt.Chart(alt.Data(values=_curves)).encode(
-        x=alt.X("x:Q", title="x"),
-        y=alt.Y("result:Q", title=order_choice.value),
-        color=alt.Color("library:N", scale=library_colors, legend=alt.Legend(title=None, orient="top")),
-        strokeWidth=alt.StrokeWidth("library:N", legend=None, scale=alt.Scale(domain=["JAX", "jaxort"], range=[8, 2])),
-        opacity=alt.Opacity("library:N", legend=None, scale=alt.Scale(domain=["JAX", "jaxort"], range=[0.4, 1])),
-        tooltip=["library:N", alt.Tooltip("x:Q", format=".3f"), alt.Tooltip("result:Q", format=".7g")],
-    ).properties(width=330, height=240, title=function_choice.value).mark_line()
-    _difference_chart = alt.Chart(alt.Data(values=_differences)).encode(
-        x=alt.X("x:Q", title="x"),
-        y=alt.Y("difference:Q", title="difference", axis=alt.Axis(format=".0e")),
-        tooltip=[alt.Tooltip("x:Q", format=".3f"), alt.Tooltip("difference:Q", format=".2e")],
-    ).properties(width=330, height=240, title="jaxort − JAX").mark_circle(size=40, color=single_color)
-
-    mo.hstack([_curve_chart, _difference_chart], justify="start", wrap=True)
+        # JAX is a wide pale band with jaxort as a thin line inside it, so both stay visible where they coincide.
+        _curve_chart = alt.Chart(alt.Data(values=_curves)).encode(
+            x=alt.X("x:Q", title="x"),
+            y=alt.Y("result:Q", title=order_choice.value),
+            color=alt.Color("library:N", scale=library_colors, legend=alt.Legend(title=None, orient="top")),
+            strokeWidth=alt.StrokeWidth("library:N", legend=None,
+                                        scale=alt.Scale(domain=["JAX", "jaxort"], range=[8, 2])),
+            opacity=alt.Opacity("library:N", legend=None, scale=alt.Scale(domain=["JAX", "jaxort"], range=[0.4, 1])),
+            tooltip=["library:N", alt.Tooltip("x:Q", format=".3f"), alt.Tooltip("result:Q", format=".7g")],
+        ).properties(width=330, height=240, title=function_choice.value).mark_line()
+        _difference_chart = alt.Chart(alt.Data(values=_differences)).encode(
+            x=alt.X("x:Q", title="x"),
+            y=alt.Y("difference:Q", title="difference", axis=alt.Axis(format=".0e")),
+            tooltip=[alt.Tooltip("x:Q", format=".3f"), alt.Tooltip("difference:Q", format=".2e")],
+        ).properties(width=330, height=240, title="jaxort − JAX").mark_circle(size=40, color=single_color)
+        _output = mo.hstack([_curve_chart, _difference_chart], justify="start", wrap=True)
+    _output
 
 
 @app.cell(hide_code=True)
@@ -326,7 +296,8 @@ def _():
     ## 3. Do the same keys give the same random numbers?
 
     jaxort implements JAX's threefry generator, so a seed should reproduce JAX's draws. The integer samplers and
-    `uniform` are expected to be identical; the others go through `log`, `erfinv`, ... and differ by rounding.
+    `uniform` are expected to be identical; the others go through `log`, `erfinv`, ... and differ by rounding. A new
+    seed or count runs jaxort in Pyodide again, which takes a few seconds.
     """)
 
 
@@ -341,24 +312,12 @@ def _():
 
 @app.cell
 def _(draws_choice, seed_choice):
-    _count = draws_choice.value
-    _samplers: dict[str, Callable[[Any, Any], Any]] = {
-        "bits": lambda random, key: random.bits(key, (_count,)),
-        "randint(0, 1000)": lambda random, key: random.randint(key, (_count,), 0, 1000),
-        "bernoulli(0.3)": lambda random, key: random.bernoulli(key, 0.3, (_count,)),
-        "uniform": lambda random, key: random.uniform(key, (_count,)),
-        "normal": lambda random, key: random.normal(key, (_count,)),
-        "exponential": lambda random, key: random.exponential(key, (_count,)),
-        "gumbel": lambda random, key: random.gumbel(key, (_count,)),
-        "gamma(2.5)": lambda random, key: random.gamma(key, 2.5, (_count,)),
-        "beta(2, 5)": lambda random, key: random.beta(key, 2.0, 5.0, (_count,)),
-    }
-
-    def _draw(library: Any, sampler: Callable[[Any, Any], Any]) -> Any:
-        return library.jit(lambda key: sampler(library.random, key))(library.random.PRNGKey(seed_choice.value))
-
-    show_table([{"sampler": name, **compare_results(_draw(jaxort, sampler), _draw(jax, sampler))}
-                for name, sampler in _samplers.items()])
+    _jobs = [{"kind": "sampler", "name": name, "seed": int(seed_choice.value), "count": draws_choice.value}
+             for name in compare_cases.SAMPLERS]
+    with mo.status.spinner("Drawing in Pyodide on jax-js..."):
+        _results = run_on_jax_js(_jobs)["results"]
+    show_table([{"sampler": job["name"], **compared_row(result, compare_cases.run_job(jax, job), "array")}
+                for job, result in zip(_jobs, _results, strict=True)], wrapped_columns=["identical"])
 
 
 @app.cell(hide_code=True)
@@ -367,101 +326,13 @@ def _():
     ## 4. How fast is it?
 
     *Per call* is the median time of a call that is already compiled. *First call* adds tracing and compilation: XLA for
-    JAX, building the ONNX model and its session for jaxort. Caches are cleared before each first call. Both run on the
-    CPU with their default thread settings, and JAX's calls are waited for with `block_until_ready`.
+    JAX, building the ONNX model and compiling it with jax-js for jaxort. jaxort is timed inside Pyodide under Node.js,
+    on single-threaded WebAssembly (Node.js has no WebGPU), JAX on this machine's CPU with its default threads, and its
+    calls are waited for with `block_until_ready`.
 
-    The numbers are for this machine and move a little between runs. In the browser jaxort runs on single-threaded
-    WebAssembly instead, so do not read these as browser timings.
+    The numbers are for this machine and move a little between runs. A browser runs jax-js much as Node.js does, and
+    on WebGPU for large arrays where it has one (see the browser guide).
     """)
-
-
-@app.class_definition
-@dataclass(frozen=True)
-class Workload:
-    """A computation to time at several sizes. `build(library, size)` returns the function and its NumPy arguments."""
-
-    name: str
-    size_label: str
-    sizes: tuple[int, ...]
-    build: Callable[[Any, int], tuple[Callable[..., Any], tuple[np.ndarray, ...]]]
-
-
-@app.cell
-def _():
-    def _vector(size: int) -> np.ndarray:
-        return np.random.default_rng(0).normal(size=size).astype(np.float32)
-
-    def _elementwise(library: Any, size: int) -> Any:
-        jnp = library.numpy
-        return lambda x: jnp.tanh(x) * jnp.exp(-(x**2)) + jnp.sin(x), (_vector(size),)
-
-    def _gradient(library: Any, size: int) -> Any:
-        function, args = _elementwise(library, size)
-        return library.grad(lambda x: library.numpy.sum(function(x))), args
-
-    def _matmul(library: Any, size: int) -> Any:
-        matrix = _vector(size * size).reshape(size, size)
-        return lambda a, b: a @ b, (matrix, matrix.T)
-
-    def _cholesky(library: Any, size: int) -> Any:
-        matrix = _vector(size * size).reshape(size, size)
-        return library.numpy.linalg.cholesky, (matrix @ matrix.T / size + np.eye(size, dtype=np.float32),)
-
-    def _normal_draws(library: Any, size: int) -> Any:
-        return lambda key: library.random.normal(key, (size,)), (np.array([0, 1], np.uint32),)
-
-    def _recurrence(library: Any, size: int) -> Any:
-        def scan(noise: Any) -> Any:
-            def step(state: Any, value: Any) -> Any:
-                state = 0.9 * state + library.numpy.tanh(value)
-                return state, state
-
-            return library.lax.scan(step, noise[0], noise)[1]
-
-        return scan, (_vector(size),)
-
-    workloads = [
-        Workload("elementwise math", "elements", (100, 10_000, 1_000_000), _elementwise),
-        Workload("its gradient", "elements", (100, 10_000, 1_000_000), _gradient),
-        Workload("random.normal", "draws", (100, 10_000, 1_000_000), _normal_draws),
-        Workload("matrix product", "rows", (10, 100, 1_000), _matmul),
-        Workload("cholesky", "rows", (10, 50, 200), _cholesky),
-        Workload("scan", "steps", (10, 100, 1_000), _recurrence),
-    ]
-    return (workloads,)
-
-
-@app.function
-def time_workload(library: ModuleType, workload: Workload, size: int) -> dict[str, float]:
-    """Milliseconds of the first call and of a typical later call."""
-    def wait(result: Any) -> None:
-        # JAX returns before the work is done; jaxort's calls are synchronous.
-        if library is jax:
-            jax.block_until_ready(result)
-
-    # Otherwise an earlier run of the same model would make the "first" call cheap.
-    if library is jax:
-        jax.clear_caches()
-    else:
-        jaxort.set_backend(type(jaxort.get_backend())())
-
-    function, numpy_args = workload.build(library, size)
-    args = tuple(library.numpy.asarray(arg) for arg in numpy_args)
-    wait(args)
-    compiled = library.jit(function)
-
-    def timed_call() -> float:
-        start = time.perf_counter()
-        wait(compiled(*args))
-        return 1e3 * (time.perf_counter() - start)
-
-    first = timed_call()
-    timed_call()  # warm up
-    # At least 5 calls, then as many as fit in 0.1 s.
-    samples: list[float] = []
-    while len(samples) < 5 or (sum(samples) < 100 and len(samples) < 1000):
-        samples.append(timed_call())
-    return {"first call": first, "per call": statistics.median(samples)}
 
 
 @app.cell
@@ -472,17 +343,22 @@ def _():
 
 
 @app.cell
-def _(measure_again, workloads):
+def _(measure_again):
     measure_again  # re-run this cell when the button is pressed
 
     def _measure() -> list[dict[str, Any]]:
-        libraries = {"JAX": jax, "jaxort": jaxort}
-        for library in libraries.values():  # start both runtimes before the clock runs
-            time_workload(library, workloads[0], 10)
-        # One library after the other, so that onnxruntime's idle threads do not slow JAX down.
-        return [{"workload": workload.name, "size": size, "size label": workload.size_label, "library": name,
-                 **time_workload(library, workload, size)}
-                for name, library in libraries.items() for workload in workloads for size in workload.sizes]
+        sizes = [(name, size) for name, (_, workload_sizes, _) in compare_cases.WORKLOADS.items()
+                 for size in workload_sizes]
+        # The first job starts jax-js before the clock runs for the others, as the first JAX call does here.
+        jobs = [{"kind": "timing", "name": "elementwise math", "size": 10}]
+        jobs += [{"kind": "timing", "name": name, "size": size} for name, size in sizes]
+        ours = run_on_jax_js(jobs)["results"][1:]
+        compare_cases.time_workload(jax, "elementwise math", 10)
+        theirs = [compare_cases.run_job(jax, job) for job in jobs[1:]]
+        return [{"workload": name, "size": size, "size label": compare_cases.WORKLOADS[name][0], "library": library,
+                 **result}
+                for library, results in (("JAX", theirs), ("jaxort", ours))
+                for (name, size), result in zip(sizes, results, strict=True)]
 
     with mo.status.spinner("Timing both libraries..."):
         timings = _measure()
@@ -490,43 +366,49 @@ def _(measure_again, workloads):
 
 
 @app.cell
-def _(library_colors, timings, workloads):
-    def _panel(workload: Workload) -> Any:
-        rows = [row for row in timings if row["workload"] == workload.name]
+def _(library_colors, timings):
+    def _panel(name: str) -> Any:
+        size_label, sizes, _ = compare_cases.WORKLOADS[name]
+        rows = [row for row in timings if row["workload"] == name and "error" not in row]
         return alt.Chart(alt.Data(values=rows)).encode(
-            x=alt.X("size:Q", title=workload.size_label, scale=alt.Scale(type="log"),
-                    axis=alt.Axis(values=list(workload.sizes), format="~s", grid=False)),
-            y=alt.Y("per call:Q", title="ms per call", scale=alt.Scale(type="log"), axis=alt.Axis(format="~g", tickCount=4)),
+            x=alt.X("size:Q", title=size_label, scale=alt.Scale(type="log"),
+                    axis=alt.Axis(values=list(sizes), format="~s", grid=False)),
+            y=alt.Y("per call:Q", title="ms per call", scale=alt.Scale(type="log"),
+                    axis=alt.Axis(format="~g", tickCount=4)),
             color=alt.Color("library:N", scale=library_colors, legend=alt.Legend(title=None, orient="top")),
-            tooltip=["library:N", alt.Tooltip("size:Q", title=workload.size_label, format=","),
+            tooltip=["library:N", alt.Tooltip("size:Q", title=size_label, format=","),
                      alt.Tooltip("per call:Q", title="ms per call", format=".3g"),
                      alt.Tooltip("first call:Q", title="ms first call", format=".3g")],
-        ).properties(width=200, height=150, title=workload.name).mark_line(
+        ).properties(width=200, height=150, title=name).mark_line(
             strokeWidth=2, point=alt.OverlayMarkDef(size=64, filled=True),
         )
 
     mo.vstack([
         mo.md("### Time per call (both axes logarithmic, lower is faster)"),
-        alt.concat(*(_panel(workload) for workload in workloads), columns=3).resolve_scale(x="independent", y="independent"),
+        alt.concat(*(_panel(name) for name in compare_cases.WORKLOADS), columns=3).resolve_scale(
+            x="independent", y="independent"),
     ])
 
 
 @app.cell
 def _(timings):
+    def _milliseconds(row: dict[str, Any], key: str) -> str:
+        return row["error"] if "error" in row else f"{row[key]:.3g}"
+
     def _rows() -> Iterator[dict[str, Any]]:
         by_library = {(row["workload"], row["size"], row["library"]): row for row in timings}
         for (workload, size, library), theirs in by_library.items():
             if library == "JAX":
                 ours = by_library[workload, size, "jaxort"]
-                ratio = ours["per call"] / theirs["per call"]
+                ratio = "" if "error" in ours or "error" in theirs else ours["per call"] / theirs["per call"]
                 yield {
                     "workload": workload,
                     "size": f"{size:,} {theirs['size label']}",
-                    "JAX (ms)": f"{theirs['per call']:.3g}",
-                    "jaxort (ms)": f"{ours['per call']:.3g}",
-                    "jaxort / JAX": f"{ratio:.0f}×" if ratio >= 10 else f"{ratio:.1f}×",
-                    "JAX first (ms)": f"{theirs['first call']:.3g}",
-                    "jaxort first (ms)": f"{ours['first call']:.3g}",
+                    "JAX (ms)": _milliseconds(theirs, "per call"),
+                    "jaxort (ms)": _milliseconds(ours, "per call"),
+                    "jaxort / JAX": ratio if ratio == "" else f"{ratio:.0f}×" if ratio >= 10 else f"{ratio:.1f}×",
+                    "JAX first (ms)": _milliseconds(theirs, "first call"),
+                    "jaxort first (ms)": _milliseconds(ours, "first call"),
                 }
 
     show_table(list(_rows()))
@@ -543,35 +425,13 @@ def _():
 
 
 @app.cell
-def _():
-    _x = np.array([-1, 2, -3, 4], np.float32)
+def _(snippet_jobs, snippet_results):
+    def _outcome(result: dict[str, Any]) -> str:
+        return result.get("text", result.get("error", ""))
 
-    def _assign(library: Any) -> Any:
-        result = library.jit(lambda x: x + 1)(_x)
-        result[0] = 100
-        return result
-
-    _snippets: dict[str, Callable[[Any], Any]] = {
-        "jit(lambda x: x[x > 0])(x)": lambda library: library.jit(lambda x: x[x > 0])(_x),
-        "y = jit(f)(x); y[0] = 100": _assign,
-        "jit(lambda x: x * 2)(1e-40)": lambda library: library.jit(lambda x: x * 2)(np.float32(1e-40)),
-        "jax.vjp(jnp.sin, x)[0]": lambda library: library.vjp(library.numpy.sin, _x)[0],
-    }
-
-    def _outcome(snippet: Callable[[Any], Any], library: Any) -> str:
-        try:
-            return np.array2string(np.asarray(snippet(library)), precision=4)
-        except Exception as error:  # noqa: BLE001  (the error is the result being shown)
-            return f"{type(error).__name__}: {str(error).strip().splitlines()[0][:90]}"
-
-    show_table([{"code, with x = [-1, 2, -3, 4]": code, "JAX": _outcome(snippet, jax),
-                 "jaxort": _outcome(snippet, jaxort)} for code, snippet in _snippets.items()],
+    show_table([{"code, with x = [-1, 2, -3, 4]": job["name"], "JAX": _outcome(compare_cases.run_job(jax, job)),
+                 "jaxort": _outcome(result)} for job, result in zip(snippet_jobs, snippet_results, strict=True)],
                wrapped_columns=["JAX", "jaxort"])
-
-
-@app.cell
-def _():
-    return
 
 
 if __name__ == "__main__":

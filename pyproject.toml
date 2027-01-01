@@ -61,6 +61,10 @@ testpaths = ["tests"]
 allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "jax", "jax.**", "memo", "memo.**", "scipy.**", "onnx",
                               "onnx.**", "jax2onnx.**", "marimo.**", "altair.**"]
 
+[tool.ty.environment]
+# demo_scripts/compare_jax.py imports compare_cases.py from its own directory, as Python does when it runs.
+extra-paths = ["demo_scripts"]
+
 [tool.ty.src]
 # Written in the memo DSL, whose annotations and names are not valid Python typing.
 exclude = ["tests/web/rsa_model.py"]
