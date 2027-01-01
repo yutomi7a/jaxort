@@ -4,8 +4,7 @@
 written for JAX run where JAX cannot be installed, above all Python in the browser (Pyodide, marimo's WASM notebooks).
 
 A function decorated with `jax.jit` is traced once, its computation is recorded as an [ONNX](https://onnx.ai/) graph,
-and the graph runs in the browser on [jax-js](https://github.com/ekzhang/jax-js) (WebAssembly or WebGPU), or on
-onnxruntime in plain Python (for development only).
+and the graph runs in the browser on [jax-js](https://github.com/ekzhang/jax-js) (WebAssembly or WebGPU).
 The original goal is to run probabilistic models written in [memo](https://github.com/kach/memo) (memo-lang) in the
 browser **without changing their source**. memo is pure Python and compiles models into `@jax.jit` functions, so
 swapping `jax` for jaxort lets real memo run as is.
@@ -21,7 +20,7 @@ from memo import memo     # real memo-lang (in Pyodide, see "Using it in the bro
 @memo
 def L0[u: U, o: O]():
     ...
-L0()                      # recorded as ONNX and computed on jax-js (on onnxruntime in plain Python)
+L0()                      # recorded as ONNX and computed on jax-js
 ```
 
 Without `install()`, write `import jaxort as jax` and `import jaxort.numpy as jnp`.
@@ -41,13 +40,12 @@ documentation, the [differences from JAX](https://github.com/yutomi7a/jaxort/blo
 From a checkout of this repository:
 
 ```sh
-pip install . onnxruntime       # plain Python, for development: jaxort and onnxruntime
 uv build --wheel                # dist/jaxort-<version>-py3-none-any.whl, for Pyodide / marimo
 ```
 
 jaxort depends only on NumPy (2.0 or newer); jax-js is loaded from a CDN in the browser (see
-[Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)). Plain Python is for development and tests
-only, and computing there needs onnxruntime, which is not a dependency: install it yourself.
+[Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)). jaxort computes in Pyodide, on jax-js;
+plain Python is not supported.
 
 ## How it works
 
@@ -58,14 +56,13 @@ only, and computing there needs onnxruntime, which is not a dependency: install 
   mapped axis into B, so N points are computed in one run.
 - **ONNX serialization**: Pyodide has no `onnx` package, so jaxort writes the protobuf itself (`_onnx.py`, IR version 9,
   opset 18). jaxort does not use the `onnx` package.
-- **Execution** (`_runtime.py`, `_jax_js.py`): onnxruntime in plain Python. In Pyodide, jax-js runs in JavaScript
-  and is awaited with `pyodide.ffi.run_sync`, so calls stay ordinary synchronous functions. A model jax-js cannot
-  run (such as a loop too long to unroll) raises `NotImplementedError`, which says why.
+- **Execution** (`_jax_js.py`): jax-js runs in JavaScript and is awaited with `pyodide.ffi.run_sync`, so calls stay
+  ordinary synchronous functions. A model jax-js cannot run (such as a loop too long to unroll) raises
+  `NotImplementedError`, which says why.
 - **Caching**: jax-js compiles a model once for each combination of input shapes it is called with, and identical
   model bytes share the compiled program, so code that re-traces the same model on every call (eager `vmap`, loops
   outside `jit`) does not compile it again. At most 64 programs stay live, the least recently used is released, and a
-  released one is compiled again when it runs. Plain Python keeps onnxruntime sessions the same way (at most 64, each
-  with its own thread pool).
+  released one is compiled again when it runs.
 
 ## What is supported
 
@@ -156,8 +153,7 @@ jaxort.install()
   its SHA-256 (`jaxort._jax_js.JAX_JS_FILES`) before it is used. jax-js computes some things differently (a quotient
   may be an ulp off, additions of 0 can change the sign of 0, WebGPU sums in float32 and flushes subnormals): see the
   browser guide.
-- `init_web` and the fallback to onnxruntime-web are gone: a model that jax-js cannot run raises
-  `NotImplementedError`, which says why.
+- A model that jax-js cannot run raises `NotImplementedError`, which says why.
 - memo reads the model source, so define models in a file or a marimo / Jupyter cell (strings passed to `exec` do not
   work).
 
@@ -194,10 +190,6 @@ the backend in use, and `jaxort.set_backend()` replaces it with any object that 
   predicate evaluate every branch rather than using an ONNX `If`.
 - On jax-js, a loop with a known number of iterations is unrolled, and one whose iterations come to more than 20,000
   operations in all (`fori_loop(0, 30_000, ...)`) raises `NotImplementedError`.
-- Plain Python on onnxruntime is for development only, and nothing tests it. Since jaxort was simplified for jax-js
-  on 2026-12-28, some cases fail there (with onnxruntime 1.32: a uint32 sum, a bool `argmax`), some give other values
-  (an int32 sum that overflows saturates; `sigmoid` is onnxruntime's approximation, 0 from x = -18 on), and
-  `INT_MIN // -1` kills the process with SIGFPE (see ADR 0002).
 
 ## Performance
 
@@ -209,15 +201,6 @@ In the browser (jax-js; see the
   `device="auto"`); a run there costs a few milliseconds however small the model is.
 - Loops with a known number of iterations are unrolled, so their first call compiles every iteration: 1.2 s for a
   `scan` of 1,000 steps. A `while_loop` calls its body once an iteration: 66 ms for 1,000 iterations of a small body.
-
-In plain Python on onnxruntime (4-core Linux CPU, measured before 2026-12-28):
-
-- First call (trace, export and session creation): 2–14 ms. Later calls: under 0.2 ms for small inputs, plus about
-  0.5 ms per 1M elements for copying the inputs.
-- Float `max` and `min` cost about 1.4 times a plain ONNX ReduceMax: onnxruntime, and jax-js on WebGPU, skip NaN, so
-  a separate check makes the result NaN, as in JAX.
-- The factorizations run one Loop iteration per row, so they suit small matrices: `cholesky` takes about 0.2 ms at
-  n = 10, 2 ms at n = 100 and 20 ms at n = 300; LU-based `solve` and `slogdet` about four times as long.
 
 ## Development
 
