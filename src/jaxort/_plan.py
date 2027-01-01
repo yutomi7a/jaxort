@@ -179,7 +179,7 @@ class Plan:
     constants: dict[str, np.ndarray]  # those that the steps or the outputs use
     outputs: list[tuple[str, np.dtype]]
     largest: int  # number of elements of the largest value that a step computes
-    stored: list[str]  # values that are broadcast to a much larger one (see `_stored_before_broadcast`)
+    stored: list[str]  # values to compute once and keep (see `_stored_values`)
 
 
 _COMPARISONS = ("Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual")
@@ -200,6 +200,10 @@ _VIEWS = frozenset(("Reshape", "Expand", "Transpose"))  # these only change how 
 # A value is stored before a step whose result has at least this many elements, and this many times those of the value.
 # Storing it takes one more kernel, which is not worth it for small results.
 STORED_MIN_ELEMENTS, STORED_MIN_RATIO = 10_000, 4
+# Values are stored so that no fused expression would have more nodes than this if every shared subexpression were
+# copied, as jax-js 0.1.30 does (`_stored_against_copies`). It compiled about 5 microseconds a node: 0.9 s for the
+# 180,000 nodes of 6 leapfrog steps.
+FUSED_NODES_LIMIT = 1_000
 
 
 def _truncated_divide(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -663,6 +667,33 @@ def _stored_before_broadcast(steps: Sequence[Step]) -> list[str]:
     return list(stored)
 
 
+def _stored_against_copies(steps: Sequence[Step], stored: Set[str]) -> list[str]:
+    """The computed values to store so that no fused expression has more than FUSED_NODES_LIMIT nodes, counted as if
+    every shared subexpression were copied.
+
+    jax-js 0.1.30 fuses steps into one expression, in which a subexpression shared by two inputs of a step often
+    becomes two copies (`reindexGids` in its jit). Where two values update each other, as in leapfrog steps
+    (p = p + f(q), q = q + p), the copies multiply at every step: 6 steps took 0.9 s to compile, 7 steps 6 s, and 8
+    ran out of memory. A stored value is an input of the kernels that use it, so copying it costs nothing.
+    """
+    nodes: dict[str, int] = {}  # computed value -> nodes of its expression, if shared subexpressions are copied
+    chosen: dict[str, None] = {}  # a set that keeps the order
+    for step in steps:
+        if 1 + sum(nodes.get(name, 1) for name in step.inputs) > FUSED_NODES_LIMIT:
+            for name in step.inputs:
+                if nodes.get(name, 1) > 1:
+                    chosen[name] = None
+                    nodes[name] = 1
+        nodes[step.output] = 1 if step.output in stored else 1 + sum(nodes.get(name, 1) for name in step.inputs)
+    return list(chosen)
+
+
+def _stored_values(steps: Sequence[Step]) -> list[str]:
+    """The computed values that a runtime which fuses steps (jax-js) must compute once and keep in memory."""
+    broadcast = _stored_before_broadcast(steps)
+    return list(dict.fromkeys([*broadcast, *_stored_against_copies(steps, set(broadcast))]))
+
+
 def _needed_steps(steps: Sequence[Step], outputs: Sequence[tuple[str, np.dtype]]) -> tuple[list[Step], set[str]]:
     """The steps that lead to the outputs, and the names of all values that these steps or the outputs use."""
     needed, kept = {name for name, _ in outputs}, []
@@ -719,7 +750,7 @@ def factor_sums(plan: Plan) -> Plan:
         guarded = add("Where", [use_special, special, result], prefix + "guarded", F64)
         steps.append(Step("Reshape", [guarded], step.output, {}, step.shape, F64))
     steps, _ = _needed_steps(steps, plan.outputs)
-    return dataclasses.replace(plan, steps=steps, stored=_stored_before_broadcast(steps))
+    return dataclasses.replace(plan, steps=steps, stored=_stored_values(steps))
 
 
 def _table_and_factor(step: Step, by_output: Mapping[str, Step],
@@ -755,4 +786,4 @@ def make_plan(model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> Plan
         raise Unsupported("an empty array")
     _check_wide(steps, planner.known, planner.constants)
     return Plan(steps, {name: array for name, array in planner.constants.items() if name in needed}, model.outputs,
-                max((math.prod(step.shape) for step in steps), default=0), _stored_before_broadcast(steps))
+                max((math.prod(step.shape) for step in steps), default=0), _stored_values(steps))

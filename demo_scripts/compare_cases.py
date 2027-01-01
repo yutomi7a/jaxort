@@ -53,8 +53,8 @@ def _linear_solve(library: Any) -> Callable[..., Any]:
     return lambda matrix, rhs: library.numpy.linalg.solve(matrix, rhs)
 
 
-# One loop that calls grad in every iteration. Only 5 steps: on jax-js, compiling this loop unrolled took 0.9 s at 6
-# steps, 6.6 s at 7 and ran out of memory at 8 (2027-01-01), growing about 7 times a step.
+# One loop that calls grad in every iteration. jax-js copied the expressions that p and q share, so that compiling
+# this loop unrolled ran out of memory at 8 steps, until jaxort stored values to prevent it (2027-01-01).
 def _leapfrog(library: Any) -> Callable[..., Any]:
     jnp = library.numpy
 

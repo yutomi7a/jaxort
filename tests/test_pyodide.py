@@ -142,6 +142,20 @@ def test_jax_js_computes_broadcast_tables_once(wheel):
     assert float(ratio) < 3
 
 
+# jax-js copied the expressions that two values updating each other share, so that compiling 8 leapfrog steps ran out of
+# memory; the 30 steps of check_copies.py take a few hundredths of a second.
+def test_jax_js_compiles_values_that_update_each_other(wheel):
+    web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_copies.py")],
+                         capture_output=True, text=True, timeout=600, check=False)
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert "backend: jax-js" in web.stderr
+    got = _last_json(web.stdout)
+    assert got["pair"] == got["pair (NumPy)"]
+    _check_snapshot("check_copies.py", got)
+    (seconds,) = re.findall(r"first call: ([\d.]+) s", web.stderr)
+    assert float(seconds) < 5
+
+
 # WebGPU needs a real browser and a GPU, which CI does not have. On a GPU, jax-js's isnan was False for nan, and the 0 / 0
 # of a normalization became 3.4e38.
 @pytest.mark.skipif(not os.environ.get("JAXORT_TEST_FIREFOX"), reason="set JAXORT_TEST_FIREFOX=1 to test WebGPU in Firefox")

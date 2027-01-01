@@ -354,7 +354,8 @@ _JS_HELPERS = """
     return jitted;
   };
   // stored: names of values that jax-js must compute once and keep in memory. It fuses steps into one loop, where it would
-  // compute them again for every element. It always stores results, so they are returned too, and dropped after the run.
+  // compute them again for every element, or copy their expressions until they are too large to compile (see
+  // `_stored_values` in _plan.py). It always stores results, so they are returned too, and dropped after the run.
   helpers.compile = (stepsJson, constants, outputs, stored, device) => {
     const held = constants.map(([name, dtype, shape, bytes]) => [name, toArray(dtype, shape, bytes, device)]);
     const compiled = [];

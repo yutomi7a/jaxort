@@ -81,6 +81,9 @@ plain Python was removed: there `get_backend()` raises RuntimeError.
   there costs a few milliseconds however small the model is
 - Counted loops are unrolled, so their first call compiles every iteration (1.2 s for a `scan` of 1,000 steps); a
   `while_loop` calls its body once an iteration (66 ms for 1,000 iterations of a small body)
+- jax-js 0.1.30 copies subexpressions shared within a fused kernel, exponentially where two values update each other
+  (leapfrog steps: 8 ran out of memory). `_stored_against_copies` in `_plan.py` stores values to cap the copied
+  expression at `FUSED_NODES_LIMIT` nodes; `tests/web/check_copies.py` checks it. Drop it once jax-js fixes this
 - Float `max` / `min` check for nan (jax-js on WebGPU skips it, JAX propagates it; see `_propagate_nan` in
   `_trace/_reductions.py`). Reviewed and kept on 2026-12-28: on WebGPU, max([nan, nan, nan]) was -inf without it
 
