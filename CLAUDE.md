@@ -2,23 +2,25 @@
 
 jaxort is a JAX-compatible subset that runs JAX code as ONNX. It needs no JAX/XLA.
 It targets environments where JAX cannot be installed, mainly Pyodide (WASM), where it runs on jax-js only (a model
-jax-js cannot run raises NotImplementedError); in plain Python, for development and tests, it runs on onnxruntime.
+jax-js cannot run raises NotImplementedError). It needs onnxruntime nowhere, not even in development (ADR 0002,
+2027-01-01): where development compares jaxort's results with something, original JAX is the reference.
 Use it as `import jaxort as jax` / `import jaxort.numpy as jnp`, or call `jaxort.install()` so that third-party
 libraries doing `import jax` load jaxort instead.
 Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchanged in the browser on jax-js, with a
-light package. Plain Python on onnxruntime is not a goal; on 2026-12-28 the onnxruntime-web fallback was dropped
-(step c) and onnxruntime stopped being a dependency (step a; the test extra installs it). Priorities: what memo needs on jax-js, then browser size and speed.
-API coverage for its own sake is not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python
-is not needed: its tests (on onnxruntime, many compared with JAX) were removed on 2026-12-28 (ADR 0002, step b).
+light package. Priorities: what memo needs on jax-js, then browser size and speed. API coverage for its own sake is
+not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python is not supported. On 2026-12-28
+the onnxruntime-web fallback was dropped (step c), onnxruntime stopped being a dependency (step a) and the plain Python
+tests were removed (step b); on 2027-01-01 it was decided that onnxruntime is needed nowhere, and removing its
+remaining execution in plain Python (`_runtime.py`) is a follow-up of ADR 0002.
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.
 2. Argument-dependent values (`Traced`) are recorded as ONNX nodes; values that don't depend on arguments (`ConstArray`) are computed eagerly with NumPy.
 3. Every recorded value has a leading batch axis B, so `vmap` folds the mapped axis into B and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18; Pyodide has no `onnx` package).
-5. The model runs on jax-js in Pyodide (via `run_sync`), or on onnxruntime in plain Python; sessions are cached by model bytes.
+5. The model runs on jax-js in Pyodide (via `run_sync`); compiled programs are cached by model bytes and input shapes.
 
 ## Layout (src/jaxort, ~10k lines)
 - `_trace/` tracing core and the jnp ops; `__init__.py` re-exports what the other modules use (`core.where`, ...)
@@ -32,9 +34,10 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
 - `_gamma_grad.py` d(Gamma sample)/d(shape) (`lax.random_gamma_grad`): digamma, an incomplete-gamma series and a continued fraction as ONNX Loops
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
-- `_runtime.py` ORT execution in plain Python, session cache, `STATS` counters (traces/nodes/bytes/sessions/runs),
-  the choice of backend, and the download of checked files (`download_checked`) that `_jax_js.py` uses
-- `_plan.py` turns a model into steps with known shapes for runtimes other than onnxruntime (shapes and int64 indices are
+- `_runtime.py` the choice of backend, the cache of loaded models, `STATS` counters (traces/nodes/bytes/sessions/runs),
+  and the download of checked files (`download_checked`) that `_jax_js.py` uses; it still holds the execution on
+  onnxruntime in plain Python, which is to be removed (ADR 0002, 2027-01-01)
+- `_plan.py` turns a model into steps with known shapes for jax-js (shapes and int64 indices are
   computed ahead with NumPy), and refuses what does not fit; `_jax_js.py` runs plans on jax-js, on WebAssembly or
   WebGPU, and raises NotImplementedError with the reason for a model a plan refuses. It is the backend in Pyodide;
   its files (`JAX_JS_FILES`) are downloaded once, checked against their SHA-256 and run from the checked bytes, and a
@@ -71,15 +74,14 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
 - float64 / x64 mode
 - Removing the per-call input copy (~0.5 ms per 1M elements)
 
-## Performance (4-core Linux CPU)
-- First call (trace + export + session): 2–14 ms
-- Per call: <0.2 ms for small inputs. At 1M elements, grad and traced `cond` are the slowest cases (grad keeps the forward nodes; `cond` evaluates every branch)
-- Factorizations (`cholesky`, LU) loop over rows: ~2 ms for Cholesky at n = 100, ~20 ms at n = 300; LU about 4x that
-- `where` is one ONNX Where; since 2026-12-28 it does not keep -0.0 where onnxruntime's Where turns it into +0.0
-  (keeping it took three Where nodes, an Equal, an Xor and a Mul, 5.5% of memo's nodes)
-- Float `max` / `min` check for nan (onnxruntime and jax-js on WebGPU skip it, JAX propagates it): about 1.4x a plain
-  ReduceMax (1.3 ms instead of 0.9 ms along one axis of 1000 x 1000; see `_propagate_nan` in `_trace/_reductions.py`).
-  Reviewed and kept on 2026-12-28: on WebGPU, max([nan, nan, nan]) was -inf without it
+## Performance (jax-js)
+- jax-js is about 170 KB compressed, downloaded at the first computation or by `init_jax_js`
+- With `device="auto"`, a model whose largest intermediate array has 100,000 elements or more runs on WebGPU; a run
+  there costs a few milliseconds however small the model is
+- Counted loops are unrolled, so their first call compiles every iteration (1.2 s for a `scan` of 1,000 steps); a
+  `while_loop` calls its body once an iteration (66 ms for 1,000 iterations of a small body)
+- Float `max` / `min` check for nan (jax-js on WebGPU skips it, JAX propagates it; see `_propagate_nan` in
+  `_trace/_reductions.py`). Reviewed and kept on 2026-12-28: on WebGPU, max([nan, nan, nan]) was -inf without it
 
 ## Tests
 - Only `tests/test_pyodide.py`, since 2026-12-28 (ADR 0002, step b): it runs the scripts in `tests/web/` in Pyodide on
@@ -139,12 +141,9 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
   60 GB of swap on disk and no OOM daemon, so running out of RAM means thrashing, not a quick kill: on 2026-12-22,
   JAX's own tests run through jaxodide on jaxort's backend, with 8 workers, grew to 11 GB of RAM and 57 GB of swap
   and froze it until a forced restart.
-- Why such runs grow: every traced shape is a new model and an onnxruntime session, and each session has its own
-  thread pool (5 threads, about 40 MB of address space here). Until the session cache was bounded (`MAX_SESSIONS`,
-  64 live sessions over all models), a jitted function kept one session per shape for as long as it lived. Until ef77e5f9 each also kept its CPU memory arena
-  (2.6 times its inputs); without it about 4 MB per live session remains, not explained yet. onnxruntime-web keeps
-  no buffers per session, but its WebAssembly memory grows to about 3 times the largest run and never shrinks
-  (a 93 MB input: 290 MB in onnxruntime-web and 410 MB in Pyodide).
+- Why such runs grow: every traced shape is a new model and a new compiled program. That run grew through
+  onnxruntime's sessions, each with its own thread pool; jaxort no longer uses them, and jax-js keeps at most
+  `MAX_PROGRAMS` (64) programs live.
 - Before a long run, time one short run and estimate the whole. Output under `/tmp` is lost on a restart.
 - Measure memory (RSS) in a fresh process: after other tests, memory the allocator keeps counts as growth. Compare speeds by alternating the variants, at least 5 runs each, and report the median and
   the range.
@@ -158,10 +157,10 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
   (`tests/web/fetch_verified.mjs`); files that uv or pnpm install are checked against their lock files.
   The library does the same for jax-js in the browser (`JAX_JS_FILES` in `_jax_js.py`).
 - New tests need not compare against real JAX (ADR 0002, 2026-12-28); what they check follows from what memo needs.
+  Where development compares with something, original JAX is the reference, never onnxruntime (2027-01-01).
   Include edge inputs: 0, -0, tiny and huge values, inf, -inf, nan, and for integer
   division a divisor of 0 and INT_MIN / -1 (WebAssembly traps on both: jaxort divides by 1 in place of 0, and jax-js's
-  division handles -1; in plain Python, onnxruntime traps with SIGFPE on INT_MIN / -1, killing the process, which
-  jaxort no longer prevents since 2026-12-28). A comparison with a tolerance hides differences such as XLA's flushing of subnormals.
+  division handles -1). A comparison with a tolerance hides differences such as XLA's flushing of subnormals.
 - Check that each new test fails on the code before the fix.
 
 ## Numerical conventions
@@ -172,5 +171,5 @@ is not needed: its tests (on onnxruntime, many compared with JAX) were removed o
   `stop_gradient` path and the gradient from a plain formula.
 - Prefer formulations that stay accurate in float32 (e.g. compensated `log1p` / `expm1`). Report
   accuracy in ulp or relative error against a float64 reference.
-- Results may differ slightly between onnxruntime (CPU) and jax-js; check both when a change depends on kernel
-  behaviour.
+- Results may differ between jax-js on WebAssembly and on WebGPU; check both (`JAXORT_TEST_FIREFOX=1`) when a change
+  depends on kernel behaviour.
