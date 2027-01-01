@@ -1,7 +1,7 @@
 # Architecture
 
-jaxort is about 10,000 lines of Python. It needs only NumPy; in the browser it loads jax-js, and in plain Python (for
-development only) it computes with onnxruntime, installed by hand.
+jaxort is about 10,000 lines of Python. It needs only NumPy, and computes in the browser on jax-js, which it loads
+there.
 
 ## Pipeline
 
@@ -15,7 +15,7 @@ Graph of ONNX nodes          _trace/   (grad appends the backward pass: _ad/)
 ONNX model bytes             _onnx.py
    │  load once per distinct model
    ▼
-jax-js program / onnxruntime session      _jax_js.py, _runtime.py
+jax-js program               _plan.py, _jax_js.py
 ```
 
 1. `jit` traces a function once per combination of argument types.
@@ -27,8 +27,7 @@ jax-js program / onnxruntime session      _jax_js.py, _runtime.py
 5. In Pyodide the model runs on jax-js through Pyodide's `run_sync`: `_plan.py` turns it into a plan for the shapes
    of its inputs, and `_jax_js.py` has jax-js compile the plan into one function (WebAssembly or WebGPU). A model that
    a plan cannot express raises `NotImplementedError`. Compiled plans are cached by the model's bytes and input
-   shapes. In plain Python, for development only, the model runs on onnxruntime, whose sessions are cached by the
-   model's bytes.
+   shapes.
 
 ## Module map
 
@@ -53,7 +52,7 @@ jax-js program / onnxruntime session      _jax_js.py, _runtime.py
 | `_onnx.py` | ONNX protobuf writer |
 | `_plan.py` | a model as steps with known shapes for jax-js (shapes and indices computed ahead with NumPy) |
 | `_jax_js.py` | the jax-js backend: downloads and checks jax-js, compiles plans and runs them |
-| `_runtime.py` | the choice of backend, onnxruntime (plain Python) and its sessions, `STATS`, checked downloads |
+| `_runtime.py` | the choice of backend, the cache of loaded models, `STATS`, checked downloads |
 | `_tree.py` | pytrees |
 | `numpy.py`, `lax.py`, `random.py`, `nn.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
 
@@ -72,6 +71,4 @@ ONNX operator. The result is an ordinary graph, so differentiating it again give
 - **Traced branches are selects.** `cond` and `switch` on a traced predicate record every branch.
 - **Constants are computed early.** Anything independent of the arguments never enters the model. Constant outputs are
   kept in Python and merged with the model's outputs.
-- **`where` is one ONNX `Where`.** It does not keep `-0.0` where onnxruntime's `Where` turns it into `+0.0`; keeping
-  it took 5.5% of memo's nodes.
 - **Integer powers are multiplications**, which matches JAX bit for bit.

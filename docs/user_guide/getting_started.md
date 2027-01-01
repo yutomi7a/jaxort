@@ -2,15 +2,12 @@
 
 ## Install
 
-Python 3.12 or newer and NumPy 2.0 or newer. From a checkout of the repository:
+Python 3.12 or newer and NumPy 2.0 or newer. jaxort computes in the browser (Pyodide), on jax-js; plain Python is
+not supported. From a checkout of the repository, build a wheel and see [In the browser](browser.md):
 
 ```sh
-pip install . onnxruntime     # jaxort and NumPy, and onnxruntime to compute in plain Python
+uv build --wheel              # dist/jaxort-<version>-py3-none-any.whl
 ```
-
-jaxort is meant for the browser (Pyodide), where it computes on jax-js: build a wheel instead and see
-[In the browser](browser.md). Plain Python, on onnxruntime, is for development only and is not tested; some results
-differ there (see [Limitations](https://github.com/yutomi7a/jaxort/blob/main/README.md#limitations)).
 
 ## First program
 
@@ -48,8 +45,7 @@ The same program runs on real JAX by changing the two imports back.
 
 1. The first call of `update` **traces** it: the Python function runs once, and every operation on values that depend
    on the arguments is recorded as an ONNX node.
-2. The graph is turned into an ONNX model, which jax-js compiles for the shapes of the arguments (in plain Python,
-   onnxruntime loads it into a session).
+2. The graph is turned into an ONNX model, which jax-js compiles for the shapes of the arguments.
 3. Later calls with the same pytree structure, shapes and dtypes only run the compiled model. New array values do not
    trace again.
 

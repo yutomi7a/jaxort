@@ -2,8 +2,8 @@
 
 **jaxort** is a JAX-compatible subset that needs neither JAX nor XLA. It records code written
 for [JAX](https://docs.jax.dev/en/latest/) as an [ONNX](https://onnx.ai/) graph and runs the graph on
-[jax-js](https://github.com/ekzhang/jax-js) in the browser ([onnxruntime](https://onnxruntime.ai/) in plain Python). It is meant for places where JAX cannot
-be installed, above all Python in the browser (e.g., Pyodide, marimo's WASM notebooks).
+[jax-js](https://github.com/ekzhang/jax-js) in the browser. It is meant for places where JAX cannot be installed,
+above all Python in the browser (e.g., Pyodide, marimo's WASM notebooks).
 
 ```python
 import jaxort as jax
@@ -22,7 +22,7 @@ gradient = jax.grad(rms)(jnp.array([3.0, 4.0]))
 - **JAX's API**: `jit`, `grad`, `vmap`, `lax` control flow, `random`, `nn`, `scipy` and pytrees, under the same names.
 - **No source changes for libraries**: `jaxort.install()` makes `import jax` load jaxort.
 - **Same random numbers**: the threefry generator is reproduced bit for bit.
-- **Small**: it needs only NumPy, plus onnxruntime outside the browser.
+- **Small**: it needs only NumPy, and jax-js is about 170 KB compressed.
 - **Inspectable**: most jitted functions can be exported as an ONNX model.
 
 jaxort is a **subset** of JAX. Read [Differences from JAX](user_guide/differences_from_jax.md) before moving existing code
