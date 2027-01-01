@@ -3,7 +3,7 @@
 A model with the same bytes is loaded only once and reused: jax-js compiles it once for each set of input shapes (memo
 models call `jax.vmap` many times, which produces the same graph over and over). Plain Python has no backend: jaxort
 needs onnxruntime nowhere (ADR 0002, 2027-01-01), and its first computation there raises, unless `set_backend` has
-installed a backend.
+installed a backend. Models are loaded at their first run, so exporting one (`export_onnx`) works there too.
 """
 from __future__ import annotations
 
@@ -87,23 +87,28 @@ def set_backend(backend: Backend) -> None:
     _backend = backend
 
 
-def build_and_load(nodes: Sequence[_onnx.Node], initializers: Sequence[tuple[str, np.ndarray]],
-                   inputs: Sequence[_onnx.ValueInfo], outputs: Sequence[_onnx.ValueInfo]) -> Session:
-    """Serialize the graph to an ONNX model, load it, and return its `Session`."""
+def build_session(nodes: Sequence[_onnx.Node], initializers: Sequence[tuple[str, np.ndarray]],
+                  inputs: Sequence[_onnx.ValueInfo], outputs: Sequence[_onnx.ValueInfo]) -> Session:
+    """Serialize the graph to an ONNX model and return its `Session`, which loads it on the backend at its first run."""
     data = _onnx.model(nodes, initializers, inputs, outputs)
     STATS["traces"] += 1
     STATS["nodes"] += len(nodes)
     STATS["bytes"] += len(data)
-    return Session(get_backend(), data)
+    return Session(data)
 
 
-# A loaded model together with the backend that runs it.
+# A model, loaded on the backend at its first run: exporting its bytes (`export_onnx`) needs no backend, so it works
+# in plain Python too.
 class Session:
-    def __init__(self, backend: Backend, data: bytes) -> None:
-        self.backend = backend
-        self.data = data  # ONNX model bytes (kept so they can be exported, e.g. by `jaxort.export`)
-        self.key = backend.load(data)
+    def __init__(self, data: bytes) -> None:
+        self.data = data  # ONNX model bytes
+        self.backend: Backend | None = None
+        self.key: Any = None
 
     def run(self, feeds: Mapping[str, np.ndarray]) -> list[np.ndarray]:
+        if self.backend is None:
+            backend = get_backend()
+            self.key = backend.load(self.data)
+            self.backend = backend
         STATS["runs"] += 1
         return self.backend.run(self.key, feeds)

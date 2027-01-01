@@ -36,7 +36,8 @@ plain Python was removed: there `get_backend()` raises RuntimeError.
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` the choice of backend, the cache of loaded models, `STATS` counters (traces/nodes/bytes/sessions/runs),
   and the download of checked files (`download_checked`) that `_jax_js.py` uses; outside Pyodide there is no backend
-  (RuntimeError), unless `set_backend` installs one
+  (RuntimeError at a model's first run, unless `set_backend` installs one; a model is loaded at its first run, so
+  `export_onnx` works there)
 - `_plan.py` turns a model into steps with known shapes for jax-js (shapes and int64 indices are
   computed ahead with NumPy), and refuses what does not fit; `_jax_js.py` runs plans on jax-js, on WebAssembly or
   WebGPU, and raises NotImplementedError with the reason for a model a plan refuses. It is the backend in Pyodide;

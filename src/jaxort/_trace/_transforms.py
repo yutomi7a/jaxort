@@ -51,7 +51,7 @@ def eval_shape(f: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 
 def _run_graph(graph: Graph, inputs: Sequence[tuple[str, np.dtype, list[int]]], output_values: Sequence[Any],
                feeds: Mapping[str, np.ndarray] | None) -> tuple[_runtime.Session | None, list[ConstArray | None]]:
-    """Build an ONNX model from `graph` and load it. inputs: [(name, dtype, shape without the batch axis)]."""
+    """Build an ONNX model from `graph`. inputs: [(name, dtype, shape without the batch axis)]."""
     # Each output is either a graph output or a constant (independent of the arguments), which
     # is returned without running the model.
     outputs, constant_outputs, seen_names = [], [], set()
@@ -69,7 +69,7 @@ def _run_graph(graph: Graph, inputs: Sequence[tuple[str, np.dtype, list[int]]], 
             constant_outputs.append(_as_constant(value))
     if outputs:
         input_infos = [(name, _ONNX_TYPE[dtype], ["B", *dims]) for name, dtype, dims in inputs]
-        session = _runtime.build_and_load(graph.nodes, graph.initializers, input_infos, outputs)
+        session = _runtime.build_session(graph.nodes, graph.initializers, input_infos, outputs)
     else:
         session = None
     return session, constant_outputs

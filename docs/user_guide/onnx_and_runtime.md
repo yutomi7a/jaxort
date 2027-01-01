@@ -22,6 +22,7 @@ model = f.export_onnx(np.float32(1.0))     # bytes; write them to a .onnx file
   **not** part of the model.
 - It returns `None` when no output depends on the arguments.
 - Models use IR version 9 and opset 18.
+- It needs no backend, so it works in plain Python too: a model is loaded on the backend only when it first runs.
 
 An exported model is an ordinary ONNX model, which other ONNX tools can load.
 
@@ -62,7 +63,7 @@ load(data: bytes) -> key
 run(key, feeds: Mapping[str, numpy.ndarray]) -> list[numpy.ndarray]
 ```
 
-Call it before the first computation; functions that are already traced keep the backend they were loaded on.
+Call it before the first computation; models that have already run keep the backend they were loaded on.
 
 ## Performance
 

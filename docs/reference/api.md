@@ -76,7 +76,7 @@ raises `NotImplementedError`. See [jax-js and WebGPU](../user_guide/browser.md#j
 ### `export_onnx(*args)`
 
 Method of a jitted function; also takes keyword arguments. Returns the ONNX model for this argument signature as
-`bytes`, or `None`. See
+`bytes`, or `None`. It needs no backend, so it works in plain Python too. See
 [ONNX export](../user_guide/onnx_and_runtime.md#exporting-a-model).
 
 ### `get_backend()`, `set_backend(backend)`

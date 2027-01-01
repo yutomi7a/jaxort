@@ -3,7 +3,8 @@
 ## Install
 
 Python 3.12 or newer and NumPy 2.0 or newer. jaxort computes in the browser (Pyodide), on jax-js; plain Python is
-not supported. From a checkout of the repository, build a wheel and see [In the browser](browser.md):
+not supported, except for [exporting ONNX models](onnx_and_runtime.md#exporting-a-model). From a checkout of the
+repository, build a wheel and see [In the browser](browser.md):
 
 ```sh
 uv build --wheel              # dist/jaxort-<version>-py3-none-any.whl

@@ -272,6 +272,33 @@ def test_plain_python_has_no_backend(tmp_path):
     assert result.stdout.startswith("RuntimeError: jaxort computes only in Pyodide, on jax-js")
 
 
+EXPORT_SCRIPT = """
+import numpy as np
+import jaxort
+import jaxort.numpy as jnp
+
+f = jaxort.jit(lambda a: jnp.exp(a) * 2)
+model = f.export_onnx(np.float32(1.0))
+print(type(model).__name__, model[:2].hex(), b"Exp" in model, jaxort.STATS["traces"])
+try:
+    f(np.float32(1.0))
+except RuntimeError as error:
+    print("RuntimeError:", error)
+"""
+
+
+def test_plain_python_exports_without_a_backend(tmp_path):
+    # Exporting only records and serializes the model, so it works where no backend computes it: the model is loaded
+    # on a backend at its first run, which is where plain Python raises.
+    (tmp_path / "onnxruntime.py").write_text("raise AssertionError('jaxort imported onnxruntime')\n")
+    result = subprocess.run([sys.executable, "-c", EXPORT_SCRIPT], capture_output=True, text=True, timeout=120,
+                            env={**os.environ, "PYTHONPATH": str(tmp_path)}, check=False)
+    assert result.returncode == 0, result.stderr[-3000:]
+    exported, error = result.stdout.splitlines()
+    assert exported == "bytes 0809 True 1"  # field 1 of a ModelProto, ir_version, is 9
+    assert error.startswith("RuntimeError: jaxort computes only in Pyodide, on jax-js")
+
+
 @pytest.mark.parametrize("changed", list(JAX_JS_FILES))
 def test_web_rejects_a_changed_file(wheel, tmp_path, changed):
     dist = WEB / "node_modules" / "@jax-js" / "jax" / "dist"

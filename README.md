@@ -45,7 +45,7 @@ uv build --wheel                # dist/jaxort-<version>-py3-none-any.whl, for Py
 
 jaxort depends only on NumPy (2.0 or newer); jax-js is loaded from a CDN in the browser (see
 [Using it in the browser](#using-it-in-the-browser-pyodide--marimo-wasm)). jaxort computes in Pyodide, on jax-js;
-plain Python is not supported.
+plain Python is not supported, except for exporting ONNX models.
 
 ## How it works
 
@@ -161,7 +161,7 @@ jaxort.install()
 
 `export_onnx(*args)` on a jitted function returns the bytes of the model recorded for that argument signature. The
 pytree leaves of the arguments become inputs `x0`, `x1`, ..., each with a leading batch axis `B`. It returns None when
-every output is a constant.
+every output is a constant. Exporting needs no backend, so it works in plain Python too.
 
 ```python
 f = jaxort.jit(lambda a: jaxort.numpy.exp(a) * 2)
