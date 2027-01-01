@@ -1,8 +1,8 @@
 """jaxort: a stand-in for `jax` / `jax.numpy` that runs JAX code as ONNX.
 
 Use it as `import jaxort as jax` and `import jaxort.numpy as jnp`. A `jax.jit` function is traced once
-when called, its computation is recorded as an ONNX graph, and the graph is run with jax-js in the browser (Pyodide),
-or with onnxruntime in plain Python. `jax.vmap` folds the mapped axis into the batch axis and runs once.
+when called, its computation is recorded as an ONNX graph, and the graph is run with jax-js in the browser (Pyodide).
+`jax.vmap` folds the mapped axis into the batch axis and runs once.
 
 For libraries that `import jax` (such as memo-lang), call `jaxort.install()` first so that
 importing `jax` loads jaxort.

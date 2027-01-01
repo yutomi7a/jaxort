@@ -83,8 +83,7 @@ def _zero_divisor_result(lhs: ArrayLike, result_dtype: np.dtype, remainder: bool
 # fails); JAX's result for a zero divisor is written in afterwards. INT_MIN / -1, whose quotient overflows, is left to
 # the runtime: jax-js's division negates the dividend for a divisor of -1 (see `divide` in _jax_js.py), giving the
 # wrapped INT_MIN that JAX gives. Until 2026-12-28 jaxort divided by 1 there too, for onnxruntime, whose integer Div
-# traps with SIGFPE on it for the elements it does not divide with SIMD (an input of 1 to 3 elements, for instance):
-# in plain Python on onnxruntime, INT_MIN // -1 may now kill the process (ADR 0002).
+# traps with SIGFPE on it for the elements it does not divide with SIMD (an input of 1 to 3 elements, for instance).
 def _safe_divisor(lhs: Array, rhs: Array, dtype: np.dtype) -> Array:
     replace = equal(rhs, 0)
     may_replace = isinstance(replace, Traced) or bool(np.any(replace))

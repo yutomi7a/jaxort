@@ -132,8 +132,10 @@ Each is a separate change.
     silently. JAX raises TypeError.
 - Hand over to jaxodide what it decides to take (see the list in Decision).
 - Remove onnxruntime from the code and the documentation (decided on 2027-01-01): the execution on onnxruntime in plain
-  Python (`_runtime.py`), the README's and the manuals' descriptions of it, and the mentions in CLAUDE.md. What plain
-  Python does once it is gone is decided with that change.
+  Python (`_runtime.py`), the README's and the manuals' descriptions of it, and the mentions in CLAUDE.md. Done on
+  2027-01-01, after demo_scripts/compare_jax.py was rewritten to run jaxort in Pyodide on jax-js: in plain Python
+  there is no backend, and `get_backend()`, called by the first computation, raises RuntimeError unless
+  `set_backend` has installed one.
 - Steps a, b and c: all done on 2026-12-28, in the order c, a, b. For c, by then the memo examples measured ran on
   jax-js without a fallback, and of the 3,151 models of the plain Python suite only 2 fell back (loops too long to
   unroll, which now raise).

@@ -27,9 +27,8 @@ def _reduce(op_type: str, value: Traced, axis: Axis, keepdims: bool) -> Traced:
     if not axes:  # A empty: nothing to reduce (identity)
         return _cast(value, result_dtype)
     # int32 is summed as it is: jax-js wraps around on overflow, as JAX does. Until 2026-12-28 it was summed in int64
-    # and cast back, because onnxruntime's int32 ReduceSum saturates (ADR 0002): in plain Python on onnxruntime, an
-    # int32 sum that overflows is now 2^31 - 1 or -2^31. A float32 ReduceSum adds almost sequentially, so the error
-    # grows with the element count: sum in float64.
+    # and cast back, because onnxruntime's int32 ReduceSum saturates (ADR 0002). A float32 ReduceSum adds almost
+    # sequentially, so the error grows with the element count: sum in float64.
     wide = np.dtype("float64") if op_type == "ReduceSum" and value.dtype == F32 else None
     value = _cast(value, wide or result_dtype)
     # e.g. ReduceSum: y = sum_{i_a, a in A} x[i]; ONNX axis = logical axis + 1 (after B)

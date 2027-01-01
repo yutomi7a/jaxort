@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 
 import numpy
 import pytest
@@ -250,6 +251,25 @@ def test_web_default_backend_is_jax_js(wheel, tmp_path):
     assert report["runs"] == {"wasm": 2}
     served = [line.removeprefix("served: ") for line in result.stderr.splitlines() if line.startswith("served: ")]
     assert sorted(served) == sorted(JAX_JS_FILES)
+
+
+PLAIN_PYTHON_SCRIPT = """
+import jaxort
+try:
+    jaxort.jit(lambda value: value * 2)(1.0)
+except RuntimeError as error:
+    print("RuntimeError:", error)
+"""
+
+
+def test_plain_python_has_no_backend(tmp_path):
+    # jaxort computes only in Pyodide, on jax-js: outside it the first computation raises, and jaxort does not import
+    # onnxruntime, even where a module of that name could be imported (ADR 0002, 2027-01-01).
+    (tmp_path / "onnxruntime.py").write_text("raise AssertionError('jaxort imported onnxruntime')\n")
+    result = subprocess.run([sys.executable, "-c", PLAIN_PYTHON_SCRIPT], capture_output=True, text=True, timeout=120,
+                            env={**os.environ, "PYTHONPATH": str(tmp_path)}, check=False)
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert result.stdout.startswith("RuntimeError: jaxort computes only in Pyodide, on jax-js")
 
 
 @pytest.mark.parametrize("changed", list(JAX_JS_FILES))

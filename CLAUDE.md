@@ -12,8 +12,8 @@ Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchang
 light package. Priorities: what memo needs on jax-js, then browser size and speed. API coverage for its own sake is
 not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python is not supported. On 2026-12-28
 the onnxruntime-web fallback was dropped (step c), onnxruntime stopped being a dependency (step a) and the plain Python
-tests were removed (step b); on 2027-01-01 it was decided that onnxruntime is needed nowhere, and removing its
-remaining execution in plain Python (`_runtime.py`) is a follow-up of ADR 0002.
+tests were removed (step b); on 2027-01-01 it was decided that onnxruntime is needed nowhere, and its execution in
+plain Python was removed: there `get_backend()` raises RuntimeError.
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.
@@ -35,8 +35,8 @@ remaining execution in plain Python (`_runtime.py`) is a follow-up of ADR 0002.
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer
 - `_runtime.py` the choice of backend, the cache of loaded models, `STATS` counters (traces/nodes/bytes/sessions/runs),
-  and the download of checked files (`download_checked`) that `_jax_js.py` uses; it still holds the execution on
-  onnxruntime in plain Python, which is to be removed (ADR 0002, 2027-01-01)
+  and the download of checked files (`download_checked`) that `_jax_js.py` uses; outside Pyodide there is no backend
+  (RuntimeError), unless `set_backend` installs one
 - `_plan.py` turns a model into steps with known shapes for jax-js (shapes and int64 indices are
   computed ahead with NumPy), and refuses what does not fit; `_jax_js.py` runs plans on jax-js, on WebAssembly or
   WebGPU, and raises NotImplementedError with the reason for a model a plan refuses. It is the backend in Pyodide;

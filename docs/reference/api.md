@@ -81,7 +81,8 @@ Method of a jitted function; also takes keyword arguments. Returns the ONNX mode
 
 ### `get_backend()`, `set_backend(backend)`
 
-The object that loads and runs models: jax-js in Pyodide. See
+The object that loads and runs models: jax-js in Pyodide. Plain Python has none: there `get_backend()` raises
+`RuntimeError` unless `set_backend` has installed one. See
 [Backends](../user_guide/onnx_and_runtime.md#backends).
 
 ### `STATS`

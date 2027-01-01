@@ -19,8 +19,7 @@ from ._types import Array, ArrayLike, Axis, F32
 # sigma(x) = 1 / (1 + e^-x): one ONNX Sigmoid, which jax-js computes with its jax.nn.sigmoid, the same formula as JAX
 # (within 2.1 ulp of float64 on WebAssembly). Its gradient is JAX's rule, sigma (1 - sigma), on the result (the VJP
 # rule of Sigmoid). Until 2026-12-28 the formula was written out (five nodes and a rule of its own) because
-# onnxruntime's Sigmoid kernel is a fast approximation, off by 17% at x = -15 and 0 from -18 on: in plain Python on
-# onnxruntime it is that approximation now (ADR 0002).
+# onnxruntime's Sigmoid kernel is a fast approximation, off by 17% at x = -15 and 0 from -18 on (ADR 0002).
 def _sigmoid(x: ArrayLike) -> Array:
     if not isinstance(x, Traced):
         with np.errstate(over="ignore"):  # e^-x = inf for x < -88.7 gives 0, as in JAX

@@ -7,7 +7,7 @@ A model is turned into a plan for the shapes of its inputs (`_plan.py`), and eac
 compiles. A model that a plan cannot express raises NotImplementedError, which says why (ADR 0002, step c: there is no
 fallback to onnxruntime-web any more).
 
-What jax-js computes differently (from JAX, and from onnxruntime in plain Python):
+What jax-js computes differently from JAX:
 
 - WebGPU has no float64, so there the sums that jaxort computes in float64 are computed in float32.
 - jax-js divides by multiplying by the reciprocal, so a quotient may be off by one ulp.

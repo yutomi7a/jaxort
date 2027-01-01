@@ -8,10 +8,10 @@ license = "MIT"
 # A name only: no e-mail address is published.
 authors = [{ name = "yutomi7a" }]
 requires-python = ">=3.12"
-# jaxort runs in Pyodide on jax-js, loaded from JavaScript. Plain Python is for development and tests only (ADR 0002,
-# step a): it needs onnxruntime, which the test extra installs.
+# jaxort runs in Pyodide on jax-js, loaded from JavaScript. Plain Python has no backend, and nothing needs onnxruntime
+# (ADR 0002, 2027-01-01).
 dependencies = ["numpy>=2"]
-keywords = ["jax", "onnx", "onnxruntime", "pyodide", "webassembly", "autodiff", "memo"]
+keywords = ["jax", "onnx", "jax-js", "pyodide", "webassembly", "autodiff", "memo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: WebAssembly :: Emscripten",
@@ -55,9 +55,9 @@ include = ["/src", "/tests", "/docs", "/scripts", "/mkdocs.yml", "/README.md", "
 testpaths = ["tests"]
 
 [tool.ty.analysis]
-# Optional / platform-specific imports: onnxruntime is installed by hand for plain Python, pyodide exists only in the
-# browser, and jax and memo only in the coverage group or as jaxort in Pyodide (tests/web/). test_scripts/ and
-# demo_scripts/ also use tools that are not project dependencies.
+# Optional / platform-specific imports: pyodide exists only in the browser, and jax and memo only in the coverage group
+# or as jaxort in Pyodide (tests/web/). test_scripts/ and demo_scripts/ also use tools that are not project
+# dependencies, onnxruntime among them (jaxort itself does not).
 allowed-unresolved-imports = ["onnxruntime", "pyodide.**", "jax", "jax.**", "memo", "memo.**", "scipy.**", "onnx",
                               "onnx.**", "jax2onnx.**", "marimo.**", "altair.**"]
 

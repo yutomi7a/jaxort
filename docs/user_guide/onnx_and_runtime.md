@@ -53,7 +53,8 @@ new_traces = jax.STATS["traces"] - before       # 1
 
 ## Backends
 
-`jaxort.get_backend()` returns the backend in use: jax-js in Pyodide.
+`jaxort.get_backend()` returns the backend in use: jax-js in Pyodide. Plain Python has none, so there it raises
+`RuntimeError`, as does the first computation, unless `set_backend` has installed one.
 `jaxort.set_backend()` replaces it with any object that has:
 
 ```text
