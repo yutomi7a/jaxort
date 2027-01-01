@@ -204,6 +204,8 @@ STORED_MIN_ELEMENTS, STORED_MIN_RATIO = 10_000, 4
 # copied, as jax-js 0.1.30 does (`_stored_against_copies`). It compiled about 5 microseconds a node: 0.9 s for the
 # 180,000 nodes of 6 leapfrog steps.
 FUSED_NODES_LIMIT = 1_000
+# Steps whose results jax-js stores itself: it computes a gather into an array of its own.
+_STORED_BY_JAX_JS = frozenset(("Gather", "GatherND", "GatherElements"))
 
 
 def _truncated_divide(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -675,16 +677,30 @@ def _stored_against_copies(steps: Sequence[Step], stored: Set[str]) -> list[str]
     becomes two copies (`reindexGids` in its jit). Where two values update each other, as in leapfrog steps
     (p = p + f(q), q = q + p), the copies multiply at every step: 6 steps took 0.9 s to compile, 7 steps 6 s, and 8
     ran out of memory. A stored value is an input of the kernels that use it, so copying it costs nothing.
+
+    Only a value used by two fused steps is copied, so only such values are stored. jax-js itself stores the inputs
+    of a Concat and the results of a gather, so these need nothing. Storing more made each run slower: a scan of
+    1,000 steps, whose Concat has 1,000 inputs, took 154 ms a run with all of them stored instead of 13 ms.
     """
+    # How many steps that jax-js fuses with it use each value, looking through views: none for a Concat.
+    fused_uses: dict[str, int] = {}
+    for step in reversed(steps):
+        for name in step.inputs:
+            uses = fused_uses.get(step.output, 0) if step.op in _VIEWS else 0 if step.op == "Concat" else 1
+            fused_uses[name] = fused_uses.get(name, 0) + uses
     nodes: dict[str, int] = {}  # computed value -> nodes of its expression, if shared subexpressions are copied
     chosen: dict[str, None] = {}  # a set that keeps the order
     for step in steps:
+        if step.op == "Concat":
+            nodes[step.output] = 1 + len(step.inputs)
+            continue
         if 1 + sum(nodes.get(name, 1) for name in step.inputs) > FUSED_NODES_LIMIT:
             for name in step.inputs:
-                if nodes.get(name, 1) > 1:
+                if nodes.get(name, 1) > 1 and fused_uses.get(name, 0) > 1:
                     chosen[name] = None
                     nodes[name] = 1
-        nodes[step.output] = 1 if step.output in stored else 1 + sum(nodes.get(name, 1) for name in step.inputs)
+        kept = step.op in _STORED_BY_JAX_JS or step.output in stored
+        nodes[step.output] = 1 if kept else 1 + sum(nodes.get(name, 1) for name in step.inputs)
     return list(chosen)
 
 

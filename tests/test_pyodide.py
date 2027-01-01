@@ -156,6 +156,22 @@ def test_jax_js_compiles_values_that_update_each_other(wheel):
     assert float(seconds) < 5
 
 
+def test_plan_stores_no_value_of_a_chain():
+    # A scan whose steps form one chain copies nothing in jax-js, and jax-js stores the inputs of the Concat of its
+    # ys itself. Storing its 1,000 states as well made a run take 154 ms instead of 13 ms.
+    import jaxort
+    import jaxort.numpy as jnp
+    from jaxort import _plan
+
+    def scan(noise):
+        return jaxort.lax.scan(lambda state, value: (0.9 * state + jnp.tanh(value),) * 2, noise[0], noise)[1]
+
+    noise = numpy.zeros(1000, numpy.float32)
+    plan = _plan.factor_sums(_plan.make_plan(_plan.read_model(jaxort.jit(scan).export_onnx(noise)), {"x0": (1, 1000)}))
+    assert len(plan.steps) > 8000
+    assert plan.stored == []
+
+
 # WebGPU needs a real browser and a GPU, which CI does not have. On a GPU, jax-js's isnan was False for nan, and the 0 / 0
 # of a normalization became 3.4e38.
 @pytest.mark.skipif(not os.environ.get("JAXORT_TEST_FIREFOX"), reason="set JAXORT_TEST_FIREFOX=1 to test WebGPU in Firefox")
