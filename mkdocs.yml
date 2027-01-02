@@ -57,3 +57,4 @@ nav:
       - Contributing: developer_guide/contributing.md
       - "Decision 0001: no JAX needed": developer_guide/decisions/0001_jax_free_stand_in.md
       - "Decision 0002: memo on jax-js": developer_guide/decisions/0002_memo_on_jax_js.md
+      - "Decision 0003: optax too": developer_guide/decisions/0003_optax_on_jax_js.md

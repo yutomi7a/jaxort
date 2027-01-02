@@ -9,11 +9,12 @@ libraries doing `import jax` load jaxort instead.
 Scope (`docs/developer_guide/decisions/0001_jax_free_stand_in.md`): jaxort stays a reimplementation that needs no
 JAX or jaxlib at run time. Running real JAX as the front end belongs to the separate project jaxodide, not here.
 Goal (`docs/developer_guide/decisions/0002_memo_on_jax_js.md`): run memo unchanged in the browser on jax-js, with a
-light package. Priorities: what memo needs on jax-js, then browser size and speed. API coverage for its own sake is
-not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python is not supported. On 2026-12-28
-the onnxruntime-web fallback was dropped (step c), onnxruntime stopped being a dependency (step a) and the plain Python
-tests were removed (step b); on 2027-01-01 it was decided that onnxruntime is needed nowhere, and its execution in
-plain Python was removed: there `get_backend()` raises RuntimeError.
+light package; since 2027-01-02 optax too (`0003_optax_on_jax_js.md`: implemented names, not stubs; flax is not a
+target). Priorities: what memo needs on jax-js, then browser size and speed, then what optax needs. API coverage
+for its own sake is not a goal, and since 2026-12-28 neither is agreement with JAX's values. Plain Python is not
+supported. On 2026-12-28 the onnxruntime-web fallback was dropped (step c), onnxruntime stopped being a dependency
+(step a) and the plain Python tests were removed (step b); on 2027-01-01 it was decided that onnxruntime is needed
+nowhere, and its execution in plain Python was removed: there `get_backend()` raises RuntimeError.
 
 ## How it works
 1. `jit` traces a function once per combination of argument types.

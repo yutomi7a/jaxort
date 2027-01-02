@@ -5,6 +5,7 @@
   2027-01-01 (onnxruntime is needed nowhere; development compares with real JAX only)
 - Narrows [ADR 0001](0001_jax_free_stand_in.md): its design (A, a reimplementation that needs no JAX) stays; its
   target and its follow-up on real programs are replaced here.
+- Widened by [ADR 0003](0003_optax_on_jax_js.md) on 2027-01-02: optax is a second target, after memo and after size and speed.
 
 ## Context
 
