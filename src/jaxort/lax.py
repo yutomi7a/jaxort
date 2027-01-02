@@ -13,10 +13,19 @@ from typing import Any, cast
 import numpy as np
 
 from . import _trace as core
-from ._trace import Array, ArrayLike, ConstArray, DTypeLike, ShapeLike, Traced
+from ._trace import (
+    Array,
+    ArrayLike,
+    ConstArray,
+    DTypeLike,
+    Precision,
+    ShapeLike,
+    Traced,
+)
 from ._tree import PyTreeDef, tree_flatten, tree_leaves, tree_map
 
-__all__ = ["cond", "dynamic_slice", "fori_loop", "map", "scan", "select", "stop_gradient", "switch", "while_loop"]
+__all__ = ["Precision", "cond", "dynamic_slice", "fori_loop", "map", "scan", "select", "stop_gradient", "switch",
+           "while_loop"]
 
 
 def _ref(*trees: Any) -> Traced | None:

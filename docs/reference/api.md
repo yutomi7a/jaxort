@@ -40,6 +40,11 @@ operators (`add`, `mul`, `exp`, `eq`, `shift_left`, ...), `div` and `rem` (which
 `transpose`, `broadcast`, `expand_dims`, `squeeze`, `concatenate`), `dynamic_slice` (with traced starts, clamped as in
 JAX) and `convert_element_type`.
 
+`lax.Precision` (`DEFAULT`, `HIGH`, `HIGHEST`, and JAX's names such as `"highest"`) is accepted as `precision=` by
+`jnp.dot`, `matmul`, `vdot`, `tensordot`, `inner`, `vecdot` and `einsum`, and checked as JAX checks it. jax-js computes
+float32 products in float32 whatever the precision, as JAX does on CPU, so it changes nothing else.
+`preferred_element_type=` is accepted and ignored. There is no `lax.DotAlgorithm`.
+
 `lax.full`, `lax.full_like` and `lax.iota` build constants: their fill value and sizes cannot be traced.
 
 ### `jax.random` distributions

@@ -205,6 +205,7 @@ from ._primitives import (  # noqa: F401
     shape,
 )
 from ._products import (  # noqa: F401
+    Precision,
     _batched_matmul,
     corrcoef,
     cov,

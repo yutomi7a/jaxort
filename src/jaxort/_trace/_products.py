@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import builtins
+import enum
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -15,8 +16,55 @@ from ._shaping import array, broadcast_to, concatenate, expand_dims, moveaxis, p
 from ._types import Array, ArrayLike, ConstantLike, F32
 
 
-def dot(a: ArrayLike, b: ArrayLike) -> Array:
-    """Vector/matrix product (1-D and 2-D only). A float32 matrix product is one MatMul, the others multiply and sum."""
+class Precision(enum.Enum):
+    """`jax.lax.Precision`: how precisely an accelerator computes a float32 product (`precision=` of jnp.dot and the
+    like). jax-js computes float32 in float32 whatever is asked for, as JAX does on CPU, so it only checks the value.
+    """
+
+    DEFAULT = 0
+    HIGH = 1
+    HIGHEST = 2
+
+    @classmethod
+    def _missing_(cls, value: object) -> Precision | None:
+        return _PRECISION_STRINGS.get(value)
+
+    def __repr__(self) -> str:
+        return f"{self.__class__.__name__}.{self.name}"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+# JAX's names for the precisions (also accepted by Precision(...)).
+_PRECISION_STRINGS: dict[object, Precision] = {
+    "highest": Precision.HIGHEST, "float32": Precision.HIGHEST, "high": Precision.HIGH, "bfloat16_3x": Precision.HIGH,
+    "tensorfloat32": Precision.HIGH, "default": Precision.DEFAULT, "bfloat16": Precision.DEFAULT,
+    "fastest": Precision.DEFAULT, None: Precision.DEFAULT}
+
+
+def _check_precision(precision: Any) -> None:
+    """Raise for a `precision=` that JAX rejects: one value for both operands, or a tuple of two of the same kind
+    (JAX's products reject a list: it cannot be hashed)."""
+    if precision is None or isinstance(precision, Precision) or isinstance(precision, str) and precision in _PRECISION_STRINGS:
+        return
+    if isinstance(precision, tuple) and len(precision) == 2 and (
+            builtins.all(isinstance(value, Precision) for value in precision)
+            or builtins.all(isinstance(value, str) and value in _PRECISION_STRINGS for value in precision)):
+        return
+    raise ValueError("Precision argument must be one of:\n- None,\n"
+                     f"- a string in {list(_PRECISION_STRINGS)},\n- a lax.Precision value,\n"
+                     f"- a tuple of two lax.Precision values or strings;\nbut got {precision}.\n"
+                     "(jaxort has no lax.DotAlgorithm or DotAlgorithmPreset.)")
+
+
+def dot(a: ArrayLike, b: ArrayLike, *, precision: Any = None, preferred_element_type: Any = None,
+        out_sharding: Any = None) -> Array:
+    """Vector/matrix product (1-D and 2-D only). A float32 matrix product is one MatMul, the others multiply and sum.
+
+    `precision` is checked and has no other effect (see `Precision`); `preferred_element_type` has none either.
+    """
+    _check_precision(precision)
     if _first_traced(a, b) is None:
         return _as_constant(np.dot(a, b))
     dtype = _promote(a, b)
@@ -46,7 +94,9 @@ def _dot(a: ArrayLike, b: ArrayLike) -> Array:
     raise NotImplementedError("jnp.dot on traced values only supports 1-D and 2-D arrays")
 
 
-def matmul(a: ArrayLike, b: ArrayLike) -> Array:
+def matmul(a: ArrayLike, b: ArrayLike, *, precision: Any = None, preferred_element_type: Any = None,
+           out_sharding: Any = None) -> Array:
+    _check_precision(precision)
     if _first_traced(a, b) is None:
         return _as_constant(np.matmul(cast("ConstantLike", a), cast("ConstantLike", b)))
     return dot(a, b)
@@ -75,9 +125,9 @@ def _batched_matmul(a: ArrayLike, b: ArrayLike) -> Array:
 
 
 # Dot product of the flattened inputs.
-def vdot(a: ArrayLike, b: ArrayLike) -> Array:
+def vdot(a: ArrayLike, b: ArrayLike, *, precision: Any = None, preferred_element_type: Any = None) -> Array:
     # sum_i a_i b_i over the flattened inputs (real only, no conjugation)
-    return dot(reshape(a, (-1,)), reshape(b, (-1,)))
+    return dot(reshape(a, (-1,)), reshape(b, (-1,)), precision=precision)
 
 
 # Column of `a` times row of `b`, by broadcasting.
@@ -163,6 +213,7 @@ def _contract(a: Array, b: Array, a_axes: Sequence[int], b_axes: Sequence[int]) 
 def tensordot(a: ArrayLike, b: ArrayLike, axes: int | Sequence[Sequence[int] | int] = 2, *, precision: Any = None,
               preferred_element_type: Any = None, out_sharding: Any = None) -> Array:
     """Sum of products over the given axes: the last `axes` axes of a with the first of b, or explicit pairs."""
+    _check_precision(precision)
     if _first_traced(a, b) is None:
         return _as_constant(np.tensordot(cast("ConstantLike", a), cast("ConstantLike", b), axes))
     a, b = array(a), array(b)
@@ -182,6 +233,7 @@ def tensordot(a: ArrayLike, b: ArrayLike, axes: int | Sequence[Sequence[int] | i
 
 def inner(a: ArrayLike, b: ArrayLike, *, precision: Any = None, preferred_element_type: Any = None) -> Array:
     """Sum of products over the last axis of both."""
+    _check_precision(precision)
     if _first_traced(a, b) is None:
         return _as_constant(np.inner(cast("ConstantLike", a), cast("ConstantLike", b)))
     if ndim(a) == 0 or ndim(b) == 0:
@@ -191,6 +243,7 @@ def inner(a: ArrayLike, b: ArrayLike, *, precision: Any = None, preferred_elemen
 
 def vecdot(x1: ArrayLike, x2: ArrayLike, /, *, axis: int = -1, precision: Any = None, preferred_element_type: Any = None) -> Array:
     """Sum of products along an axis; the other axes broadcast."""
+    _check_precision(precision)
     if _first_traced(x1, x2) is None:
         return _as_constant(np.vecdot(cast("ConstantLike", x1), cast("ConstantLike", x2), axis=axis))
     return sum(cast("Array", x1) * cast("Array", x2), axis=axis)
@@ -297,6 +350,7 @@ def einsum(subscripts: str, /, *operands: ArrayLike, optimize: Any = "optimal", 
 
     Each operand is transposed to the order of all the labels, multiplied by broadcasting, and the labels that
     are not in the output are summed. A label repeated inside one operand (a diagonal) is not supported."""
+    _check_precision(precision)
     if _first_traced(*operands) is None:
         return _as_constant(np.einsum(subscripts, *[np.asarray(item) for item in operands]))
     values = [array(item) for item in operands]
