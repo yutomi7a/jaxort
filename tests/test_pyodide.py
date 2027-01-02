@@ -116,19 +116,23 @@ def test_pyodide_matches_snapshot(wheel, script):
     _check_snapshot(script, _last_json(web.stdout))
 
 
-# optax 0.2.9 on jax-js (ADR 0003): adam fits a least-squares problem in 30 steps, one jitted call each and as one scan.
-# JAXORT_WITH_OPTAX makes the runner install optax's wheel and absl-py's, each checked against its SHA-256. Real JAX
-# with optax agreed within 11 float32 ulps (a relative 1.2e-6) after the 30 steps on 2027-01-02.
-def test_optax_adam_trains_on_jax_js(wheel):
+# optax 0.2.9 on jax-js (ADR 0003): adam, adamw, sgd and sgd with momentum each fit a least-squares problem in 30 steps,
+# one jitted call each and as one scan. JAXORT_WITH_OPTAX makes the runner install optax's wheel and absl-py's, each
+# checked against its SHA-256. On 2027-01-02, real JAX with optax agreed after the 30 steps within 21 float32 ulps (a
+# relative 1.6e-6) in the parameters and losses; 83 ulps in a small component of sgd's momentum trace (-0.117, where
+# the others are 1.76 and 2.01: an absolute 6.2e-7, 3 to 5 ulps of those).
+def test_optax_optimizers_train_on_jax_js(wheel):
     web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_optax.py")],
                          capture_output=True, text=True, timeout=600, check=False,
                          env={**os.environ, "JAXORT_WITH_OPTAX": "1"})
     assert web.returncode == 0, web.stderr[-3000:]
     assert "backend: jax-js" in web.stderr
     got = _last_json(web.stdout)
-    assert got["losses"] == got["scan losses"] and got["params"] == got["scan params"]
-    assert got["count"] == got["scan count"] == 30
-    assert got["losses"][-1] < got["losses"][0] / 3
+    assert sorted(got) == ["adam", "adamw", "sgd", "sgd momentum"]
+    for name, trained in got.items():
+        assert trained["losses"] == trained["scan losses"], name
+        assert trained["params"] == trained["scan params"] and trained["state"] == trained["scan state"], name
+        assert trained["losses"][-1] < trained["losses"][0] / 3, name  # from 3.56 to 0.79-1.09
     _check_snapshot("check_optax.py", got)
 
 
