@@ -165,8 +165,16 @@ def _():
     case_results = [next(_results) for _ in case_jobs]
     scalar_results = [next(_results) for _ in scalar_jobs]
     snippet_results = [next(_results) for _ in snippet_jobs]
-    return (case_jobs, case_results, environment, grid, scalar_jobs, scalar_results, snippet_jobs,
-            snippet_results)
+    return (
+        case_jobs,
+        case_results,
+        environment,
+        grid,
+        scalar_jobs,
+        scalar_results,
+        snippet_jobs,
+        snippet_results,
+    )
 
 
 @app.cell(hide_code=True)
