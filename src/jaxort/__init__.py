@@ -17,6 +17,7 @@ from . import _jax_js, _runtime, dtypes, flatten_util, lax, nn, numpy, random, s
 from ._ad import custom_jvp, custom_vjp, grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
 from ._runtime import STATS, get_backend, set_backend  # noqa: F401
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
+from ._typeof import typeof
 from .lax import stop_gradient
 
 # The installed version, which the build takes from the git tag (see pyproject.toml). A source tree put on sys.path
@@ -50,6 +51,7 @@ __all__ = [
     "stop_gradient",
     "tree",
     "tree_util",
+    "typeof",
     "typing",
     "uninstall",
     "value_and_grad",

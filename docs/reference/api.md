@@ -14,6 +14,7 @@ accepts. [API coverage](coverage.md) lists every name.
 | [`jacrev(fun, argnums=0, has_aux=False)`](https://docs.jax.dev/en/latest/_autosummary/jax.jacrev.html) | `jacobian` and `jacfwd` are the same function. |
 | [`hessian(fun, argnums=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.hessian.html) | `has_aux` is ignored: every output is differentiated. |
 | [`eval_shape(f, *args)`](https://docs.jax.dev/en/latest/_autosummary/jax.eval_shape.html) | Describe inputs with `ShapeDtypeStruct(shape, dtype)`. |
+| [`typeof(x)`](https://docs.jax.dev/en/latest/_autosummary/jax.typeof.html) | A `ShapedArray`: shape, dtype, `weak_type` (False for traced values), and the `sharding` of one device, whose mesh has no axes. |
 | [`stop_gradient(x)`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.stop_gradient.html) | Also as `lax.stop_gradient`. |
 | [`custom_vjp(fun, nondiff_argnums=())`](https://docs.jax.dev/en/latest/_autosummary/jax.custom_vjp.html) | With `defvjp(fwd, bwd)`. `symbolic_zeros` is not supported. |
 | [`custom_jvp(fun, nondiff_argnums=())`](https://docs.jax.dev/en/latest/_autosummary/jax.custom_jvp.html) | With `defjvp(jvp)` or `defjvps(*jvps)`, for reverse mode. `symbolic_zeros` is not supported. |

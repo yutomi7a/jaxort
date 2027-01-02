@@ -11,6 +11,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | gradient through a traced `lax.cond` / `switch` whose untaken branch has an infinite derivative | finite | **NaN** | [mask the branch input](control_flow.md#gradients-through-a-traced-cond-or-switch) |
 | `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
 | assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |
+| a Python int passed to `jit`, or `jnp.asarray(2)`, with a `uint32` value (weak types are not kept) | `uint32` | `int32` | `np.uint32(2)` |
 | `isinstance(x, jax.Array)` (or `jnp.ndarray`) on a traced value | `True` | `False` | `hasattr(x, "shape")`, or test for what is not an array |
 
 ## Arrays and indexing
@@ -43,7 +44,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | `checkpoint` / `remat`, `pure_callback`, `debug`, `make_jaxpr`, `config` | not available |
 | `tree_util.register_dataclass`, `register_static` | not available (`register_pytree_node` and the like are) |
 | `block_until_ready` | not available (calls are synchronous) |
-| devices, sharding, `pmap` | not available |
+| devices, sharding, `pmap` | not available; `jax.typeof(x).sharding` is that of one device (a mesh without axes) |
 
 `cond` and `switch` with a traced predicate compute every branch, so put no work in a branch that you rely on being
 skipped.

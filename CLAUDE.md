@@ -47,7 +47,8 @@ nowhere, and its execution in plain Python was removed: there `get_backend()` ra
   new `JAX_JS_VERSION` needs new hashes (`tests/test_pyodide.py` compares them with node_modules). jax-js regroups
   float sums with constants and its `isnan` fails on GPUs, so `_jax_js_helpers.js` works around both: check a new
   jax-js release with `check_edges.py`, also on a GPU (`JAXORT_TEST_FIREFOX=1`, see "Testing changes")
-- `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
+- `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None, registered classes)
+- `_typeof.py` `jax.typeof`: shape, dtype and the sharding of one device (no mesh axes)
 - Public stand-ins: `numpy` (and `numpy.linalg`), `lax`, `random`, `nn`, `flatten_util`, `dtypes`, `scipy.linalg`, `scipy.special`,
   `scipy.stats` (norm, binom, bernoulli, poisson, gamma, beta, expon, uniform, t, dirichlet, multivariate_normal), `tree`, `tree_util`, `typing`
 
