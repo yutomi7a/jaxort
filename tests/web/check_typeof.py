@@ -1,4 +1,5 @@
-"""jax.typeof (optax reads the sharding of a value with it, ADR 0003), compared with tests/web/expected/.
+"""jax.typeof and jax.sharding (optax reads the sharding of a value, and names jax.sharding.Sharding in annotations that
+Python 3.12 evaluates at import, ADR 0003), compared with tests/web/expected/.
 
 It runs unchanged on real JAX, which gave the same results on 2027-01-02, on one device: there the mesh has no axes,
 so optax takes its code for one device.
@@ -41,6 +42,18 @@ def vdot(a, b):
     return jnp.tensordot(a, b, a.ndim, precision=jax.lax.Precision.HIGHEST, out_sharding=sharding)
 
 
+def sharding_module():
+    sharding = jax.typeof(jnp.ones((2, 2))).sharding
+    spec = jax.sharding.PartitionSpec
+    return [isinstance(sharding, jax.sharding.Sharding), isinstance(sharding, jax.sharding.NamedSharding),
+            issubclass(jax.sharding.NamedSharding, jax.sharding.Sharding),
+            isinstance(sharding.mesh, jax.sharding.AbstractMesh),
+            repr(spec()), repr(spec(None)), repr(spec(None, None)), spec(None, None) == sharding.spec,
+            sharding.spec == (None, None), len(spec(None)), list(spec(None, None)), isinstance(spec(), tuple),
+            hash(spec(None)) == hash(spec(None)), sharding == jax.typeof(jnp.zeros((2, 2))).sharding,
+            sharding == jax.typeof(jnp.zeros(2)).sharding]
+
+
 seen = []  # what typeof gives while jit traces
 
 
@@ -67,5 +80,6 @@ results = {
     "vdot": [numpy.asarray(vdot(matrix, matrix)).tolist(), numpy.asarray(jax.jit(vdot)(matrix, 2 * matrix)).tolist(),
              numpy.asarray(jax.grad(lambda a: vdot(a, a))(matrix)).tolist()],
     "errors": [error(jax.typeof, "a"), error(jax.typeof, [1.0])],
+    "sharding module": sharding_module(),
 }
 print(json.dumps(results))

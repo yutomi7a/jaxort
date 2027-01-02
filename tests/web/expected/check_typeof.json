@@ -10,6 +10,26 @@
   "TypeError",
   "TypeError"
  ],
+ "sharding module": [
+  true,
+  true,
+  true,
+  true,
+  "P()",
+  "P(None,)",
+  "P(None, None)",
+  true,
+  false,
+  1,
+  [
+   null,
+   null
+  ],
+  false,
+  true,
+  true,
+  false
+ ],
  "traced": [
   [
    "ShapedArray",

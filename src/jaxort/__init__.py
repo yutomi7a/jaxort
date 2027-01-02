@@ -13,7 +13,7 @@ import sys
 from importlib import metadata as _metadata
 from types import ModuleType
 
-from . import _jax_js, _runtime, dtypes, flatten_util, lax, nn, numpy, random, scipy, tree, tree_util, typing
+from . import _jax_js, _runtime, dtypes, flatten_util, lax, nn, numpy, random, scipy, sharding, tree, tree_util, typing
 from ._ad import custom_jvp, custom_vjp, grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
 from ._runtime import STATS, get_backend, set_backend  # noqa: F401
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
@@ -48,6 +48,7 @@ __all__ = [
     "numpy",
     "random",
     "scipy",
+    "sharding",
     "stop_gradient",
     "tree",
     "tree_util",
@@ -83,6 +84,7 @@ _ALIASES = {
     "jax.scipy.stats.t": scipy.stats.t,
     "jax.scipy.stats.uniform": scipy.stats.uniform,
     "jax.random": random,
+    "jax.sharding": sharding,
     "jax.dtypes": dtypes,
     "jax.flatten_util": flatten_util,
     "jax.lax": lax,

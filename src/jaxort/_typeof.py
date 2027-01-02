@@ -2,7 +2,7 @@
 
 jaxort runs on one device and has no meshes, so the sharding of every value is JAX's for that case: no mesh axes, so
 `mesh.are_all_axes_explicit` is False (optax reads it to choose between code for one device and for explicit sharding),
-and a spec of one None per axis. Only what JAX shows of these is here; there is no `jax.sharding` module.
+and a spec of one None per axis (the classes are in `sharding.py`).
 """
 from __future__ import annotations
 
@@ -13,47 +13,7 @@ import numpy as np
 
 from ._trace import Traced
 from ._trace._primitives import _dtype_of, _is_weak
-
-
-@dataclasses.dataclass(frozen=True)
-class AbstractMesh:
-    """A mesh without axes: the one device that jaxort runs on."""
-
-    axis_names: tuple[str, ...] = ()
-    axis_types: tuple[Any, ...] = ()
-
-    @property
-    def shape(self) -> dict[str, int]:
-        return {}
-
-    @property
-    def empty(self) -> bool:
-        return True
-
-    @property
-    def are_all_axes_explicit(self) -> bool:
-        return False  # as JAX gives it for a mesh without axes
-
-    def __repr__(self) -> str:
-        return "AbstractMesh((), axis_types=())"
-
-
-class PartitionSpec(tuple):
-    """How each axis of a value is split over the mesh: None for every axis here."""
-
-    def __repr__(self) -> str:
-        return f"P({', '.join(map(repr, self))}{',' if len(self) == 1 else ''})"
-
-
-@dataclasses.dataclass(frozen=True)
-class NamedSharding:
-    """How a value is laid out: on the one device, unsplit."""
-
-    mesh: AbstractMesh
-    spec: PartitionSpec
-
-    def __repr__(self) -> str:
-        return f"NamedSharding(mesh={self.mesh!r}, spec={self.spec!r})"
+from .sharding import AbstractMesh, NamedSharding, PartitionSpec
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,7 +34,7 @@ class ShapedArray:
 
     @property
     def sharding(self) -> NamedSharding:
-        return NamedSharding(AbstractMesh(), PartitionSpec((None,) * self.ndim))
+        return NamedSharding(AbstractMesh(), PartitionSpec(*(None,) * self.ndim))
 
     def str_short(self) -> str:
         return f"{self.dtype.name}[{','.join(map(str, self.shape))}]"

@@ -44,7 +44,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | `checkpoint` / `remat`, `pure_callback`, `debug`, `make_jaxpr`, `config` | not available |
 | `tree_util.register_dataclass`, `register_static` | not available (`register_pytree_node` and the like are) |
 | `block_until_ready` | not available (calls are synchronous) |
-| devices, sharding, `pmap` | not available; `jax.typeof(x).sharding` is that of one device (a mesh without axes) |
+| devices, sharding, `pmap` | not available; `jax.typeof(x).sharding` is that of one device (a mesh without axes), and `jax.sharding` has only its classes (`Sharding`, `NamedSharding`, `PartitionSpec`, `AbstractMesh`) |
 
 `cond` and `switch` with a traced predicate compute every branch, so put no work in a branch that you rely on being
 skipped.
