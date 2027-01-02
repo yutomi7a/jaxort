@@ -40,11 +40,12 @@ plain Python was removed: there `get_backend()` raises RuntimeError.
   `export_onnx` works there)
 - `_plan.py` turns a model into steps with known shapes for jax-js (shapes and int64 indices are
   computed ahead with NumPy), and refuses what does not fit; `_jax_js.py` runs plans on jax-js, on WebAssembly or
-  WebGPU, and raises NotImplementedError with the reason for a model a plan refuses. It is the backend in Pyodide;
+  WebGPU, and raises NotImplementedError with the reason for a model a plan refuses; its JavaScript, with the jax-js
+  version of each step, is `_jax_js_helpers.js` (`node --check` in the tests). It is the backend in Pyodide;
   its files (`JAX_JS_FILES`) are downloaded once, checked against their SHA-256 and run from the checked bytes, and a
   new `JAX_JS_VERSION` needs new hashes (`tests/test_pyodide.py` compares them with node_modules). jax-js regroups
-  float sums with constants and its `isnan` fails on GPUs, so `_jax_js.py` works around both: check a new jax-js
-  release with `check_edges.py`, also on a GPU (`JAXORT_TEST_FIREFOX=1`, see "Testing changes")
+  float sums with constants and its `isnan` fails on GPUs, so `_jax_js_helpers.js` works around both: check a new
+  jax-js release with `check_edges.py`, also on a GPU (`JAXORT_TEST_FIREFOX=1`, see "Testing changes")
 - `_tree.py` pytrees (tuples, lists, dicts in sorted key order, None)
 - Public stand-ins: `numpy` (and `numpy.linalg`), `lax`, `random`, `nn`, `scipy.linalg`, `scipy.special`,
   `scipy.stats` (norm, binom, bernoulli, poisson, gamma, beta, expon, uniform, t, dirichlet, multivariate_normal), `tree`, `tree_util`, `typing`
@@ -156,7 +157,8 @@ plain Python was removed: there `get_backend()` raises RuntimeError.
   `uv build --wheel -o /tmp/whl . && node tests/web/run_pyodide.mjs /tmp/whl/jaxort-*.whl SCRIPT.py`
   (Node.js 22 needs `--experimental-wasm-jspi` before the script; Node.js 26 rejects it).
 - WebGPU: `JAXORT_TEST_FIREFOX=1 uv run --extra test pytest -q tests/test_pyodide.py -k webgpu` runs `check_edges.py` in a
-  headless Firefox with a temporary profile. CI has no GPU, so run it by hand when `_plan.py` or `_jax_js.py` change.
+  headless Firefox with a temporary profile. CI has no GPU, so run it by hand when `_plan.py`, `_jax_js.py` or
+  `_jax_js_helpers.js` change.
 - Every file a script downloads is checked against a SHA-256 written in the script before it is used
   (`tests/web/fetch_verified.mjs`); files that uv or pnpm install are checked against their lock files.
   The library does the same for jax-js in the browser (`JAX_JS_FILES` in `_jax_js.py`).

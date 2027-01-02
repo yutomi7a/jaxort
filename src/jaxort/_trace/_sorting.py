@@ -17,7 +17,7 @@ from ._types import Array, ArrayLike, DTypeLike, F32, I32, I64, _canonical_dtype
 
 def _top_k(values: Traced, k: int, largest: bool, dim: int) -> Traced:
     """int64 indices of the k largest (or smallest) values along axis `dim`, best first. Equal values keep their order:
-    ONNX's TopK puts the lower index first, and so do onnxruntime and the jax-js plans (see TopK in _jax_js.py)."""
+    ONNX's TopK puts the lower index first, and so do onnxruntime and the jax-js plans (see TopK in _jax_js_helpers.js)."""
     graph = _graph.current
     top_values, indices = graph.fresh(), graph.fresh()
     graph.nodes.append(("TopK", [values.name, graph.const([k], I64)], [top_values, indices],

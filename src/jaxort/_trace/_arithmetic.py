@@ -81,8 +81,8 @@ def _zero_divisor_result(lhs: ArrayLike, result_dtype: np.dtype, remainder: bool
 
 # A divisor that can be divided by: 1 in place of 0, where WebAssembly's integer division traps (and onnxruntime's
 # fails); JAX's result for a zero divisor is written in afterwards. INT_MIN / -1, whose quotient overflows, is left to
-# the runtime: jax-js's division negates the dividend for a divisor of -1 (see `divide` in _jax_js.py), giving the
-# wrapped INT_MIN that JAX gives. Until 2026-12-28 jaxort divided by 1 there too, for onnxruntime, whose integer Div
+# the runtime: jax-js's division negates the dividend for a divisor of -1 (see `divide` in _jax_js_helpers.js), giving
+# the wrapped INT_MIN that JAX gives. Until 2026-12-28 jaxort divided by 1 there too, for onnxruntime, whose integer Div
 # traps with SIGFPE on it for the elements it does not divide with SIMD (an input of 1 to 3 elements, for instance).
 def _safe_divisor(lhs: Array, rhs: Array, dtype: np.dtype) -> Array:
     replace = equal(rhs, 0)

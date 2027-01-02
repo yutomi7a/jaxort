@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 
 import numpy
 import pytest
@@ -188,6 +189,16 @@ def test_jax_js_files_are_those_of_the_npm_release():
     directory = WEB / "node_modules" / "@jax-js" / "jax"
     assert json.loads((directory / "package.json").read_text())["version"] == JAX_JS_VERSION
     assert {name: hashlib.sha256((directory / "dist" / name).read_bytes()).hexdigest() for name in JAX_JS_FILES} == JAX_JS_FILES
+
+
+# The JavaScript of the backend is a file of the package since 2027-01-02, no longer a string in _jax_js.py: check its
+# syntax here, where a mistake would otherwise show only when Pyodide runs it, and that the wheel carries it.
+def test_jax_js_helpers_are_valid_javascript_in_the_wheel(wheel):
+    source = ROOT / "src" / "jaxort" / "_jax_js_helpers.js"
+    checked = subprocess.run(["node", "--check", str(source)], capture_output=True, text=True, check=False)
+    assert checked.returncode == 0, checked.stderr
+    with zipfile.ZipFile(wheel) as archive:
+        assert archive.read("jaxort/_jax_js_helpers.js") == source.read_bytes()
 
 
 # The runner used to call process.exit while writes to a pipe were still queued, so only the first 64 KB of

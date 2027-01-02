@@ -52,6 +52,7 @@ jax-js program               _plan.py, _jax_js.py
 | `_onnx.py` | ONNX protobuf writer |
 | `_plan.py` | a model as steps with known shapes for jax-js (shapes and indices computed ahead with NumPy) |
 | `_jax_js.py` | the jax-js backend: downloads and checks jax-js, compiles plans and runs them |
+| `_jax_js_helpers.js` | the JavaScript that `_jax_js.py` runs in the page: jax-js versions of the plan's steps |
 | `_runtime.py` | the choice of backend, the cache of loaded models, `STATS`, checked downloads |
 | `_tree.py` | pytrees |
 | `numpy.py`, `lax.py`, `random.py`, `nn.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
