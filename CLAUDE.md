@@ -31,7 +31,7 @@ nowhere, and its execution in plain Python was removed: there `get_backend()` ra
     `_products.py`, `_indexing.py`, `_assembly.py` (stacking, splitting, grids, `select`), `_sorting.py` (`sort`, `argsort` by TopK); `_special.py` (jax.nn / jax.scipy.special), `_namespace.py` (names taken from NumPy)
 - `_ad/` reverse-mode AD over the recorded ONNX graph (grad, hessian; through scan / fixed-count fori_loop)
   - `_values.py` (value lookup, `_sum_to`), `_rules.py` (one VJP rule per ONNX op), `_loops.py` (Loop differentiation),
-    `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian), `_custom.py` (custom_vjp)
+    `_backward.py` (the backward pass), `_api.py` (grad, value_and_grad, jacrev, hessian), `_custom.py` (custom_vjp, custom_jvp)
 - `_gamma_grad.py` d(Gamma sample)/d(shape) (`lax.random_gamma_grad`): digamma, an incomplete-gamma series and a continued fraction as ONNX Loops
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer, and the reader of what it writes (`read_model`, for `_plan.py`)
@@ -73,7 +73,7 @@ nowhere, and its execution in plain Python was removed: there `get_backend()` ra
 - Second derivatives of gamma samples with respect to `a` (they raise; JAX's `grad(grad(...))` raises too, but its
   forward-mode `hessian` works)
 - while_loop differentiation (JAX lacks it too; low priority)
-- custom_jvp; devices, sharding, pmap
+- devices, sharding, pmap
 - float64 / x64 mode
 - Removing the per-call input copy (~0.5 ms per 1M elements)
 

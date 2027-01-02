@@ -47,7 +47,7 @@ jax-js program               _plan.py, _jax_js.py
 | `_ad/_loops.py` | differentiation through a `Loop` (`scan`, fixed-count `fori_loop`) |
 | `_ad/_backward.py` | the backward pass over the recorded nodes |
 | `_ad/_api.py` | `grad`, `value_and_grad`, `jacrev` (`jacobian`, `jacfwd`), `hessian` |
-| `_ad/_custom.py` | `custom_vjp`, on `_with_group_vjp`: one rule for all of a function's outputs |
+| `_ad/_custom.py` | `custom_vjp` and `custom_jvp`, on `_with_group_vjp`: one rule for all of a function's outputs |
 | `_linalg.py` | factorizations as ONNX Loops, each with its own gradient rule |
 | `_gamma_grad.py` | the derivative of a Gamma sample with respect to its shape parameter, as ONNX Loops |
 | `_onnx.py` | ONNX protobuf writer, and the reader of what it writes (`read_model`, for `_plan.py`) |

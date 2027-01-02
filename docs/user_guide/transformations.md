@@ -62,7 +62,7 @@ jac = jax.jacrev(lambda v: jnp.sin(v) * v[0])(x)    # 2x2
   output element. Forward mode (`jax.jvp`) and `jax.vjp` are not available.
 - `scan` and `fori_loop` with a fixed trip count can be differentiated; `while_loop` cannot, as in JAX.
 - `jax.stop_gradient` works.
-- `jax.custom_vjp` works as in JAX (see below); `custom_jvp` is not available.
+- `jax.custom_vjp` and `jax.custom_jvp` work as in JAX (see below).
 
 `grad` traces the function before differentiating it, so a Python `if` cannot depend on a differentiated value. In
 JAX it can, when `grad` is used without `jit`. Arguments that are not differentiated and are plain Python numbers stay
@@ -90,6 +90,24 @@ slope = jax.grad(lambda x: clip_gradient(0.5, x) ** 2)(3.0)  # 0.5 rather than 6
 
 Where its arguments are traced (inside `jit`, `grad` or `vmap`), the output is `fwd`'s even when no gradient is taken;
 JAX calls the function itself then. `symbolic_zeros` is not supported.
+
+`jax.custom_jvp` gives a function a derivative rule as a JVP: `jvp(primals, tangents)` returns the output and its
+tangent, linear in the tangents (`defjvps` takes one rule per argument). jaxort has no forward mode, so the rule serves
+`grad` and the rest of reverse mode: jaxort records it in the backward pass and differentiates its tangent output with
+respect to the tangents. A function without a gradient records nothing more than itself.
+
+```python
+@jax.custom_jvp
+def log1pexp(x):
+    return jnp.log(1.0 + jnp.exp(x))
+
+@log1pexp.defjvp
+def log1pexp_jvp(primals, tangents):
+    (x,), (x_dot,) = primals, tangents
+    return log1pexp(x), x_dot * (1.0 - 1.0 / (1.0 + jnp.exp(x)))
+
+slope = jax.grad(log1pexp)(100.0)  # 1.0; the chain rule gives nan
+```
 
 ## `jax.vmap`
 

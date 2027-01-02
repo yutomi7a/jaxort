@@ -35,7 +35,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | `hessian` of a `gamma`, `loggamma`, `beta` or `dirichlet` sample in its shape parameter | [raises](random.md#available-distributions) |
 | `jax.vjp`, `jax.jvp`, `linearize` | not available |
 | `custom_vjp` | the output is `fwd`'s wherever the arguments are traced, not only under `grad`; no `symbolic_zeros` |
-| `custom_jvp` | not available |
+| `custom_jvp` | its rule serves reverse mode only (there is no forward mode); the value is the function's, also under `value_and_grad`, where JAX gives the rule's; no `symbolic_zeros` |
 | `checkpoint` / `remat`, `pure_callback`, `debug`, `make_jaxpr`, `config` | not available |
 | `tree_util.register_dataclass`, `register_static` | not available (`register_pytree_node` and the like are) |
 | `block_until_ready` | not available (calls are synchronous) |
