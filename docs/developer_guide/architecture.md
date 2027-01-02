@@ -57,7 +57,7 @@ jax-js program               _plan.py, _jax_js.py
 | `_runtime.py` | the choice of backend, the cache of loaded models, `STATS`, checked downloads |
 | `_tree.py` | pytrees |
 | `_typeof.py` | `jax.typeof`, with the sharding of one device |
-| `numpy.py`, `lax.py`, `random.py`, `nn.py`, `flatten_util.py`, `dtypes.py`, `sharding.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
+| `numpy.py`, `lax.py`, `random.py`, `nn.py`, `flatten_util.py`, `dtypes.py`, `sharding.py`, `core.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
 
 ## Differentiation
 

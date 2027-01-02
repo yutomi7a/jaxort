@@ -1,0 +1,14 @@
+{
+ "eager array": false,
+ "eager float": false,
+ "grad argument": true,
+ "is a class": true,
+ "jit NumPy constant": false,
+ "jit Python float": false,
+ "jit Python float argument": true,
+ "jit argument": true,
+ "jit constant jnp.ones": false,
+ "jit derived": true,
+ "scan carry": true,
+ "vmap argument": true
+}

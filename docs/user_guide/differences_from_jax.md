@@ -12,6 +12,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | `hessian(f, has_aux=True)` | returns `(hessian, aux)` | differentiates `aux` too | `jacrev(jacrev(f, has_aux=True), has_aux=True)` |
 | assigning into a result, `y[0] = 1` | raises | modifies it | `y.at[0].set(1)` |
 | a Python int passed to `jit`, or `jnp.asarray(2)`, with a `uint32` value (weak types are not kept) | `uint32` | `int32` | `np.uint32(2)` |
+| `isinstance(jnp.ones(3), jax.core.Tracer)` inside `jit` (a value that depends on no argument) | `True` | `False`: computed right away, as a constant | test the arguments |
 | `isinstance(x, jax.Array)` (or `jnp.ndarray`) on a traced value | `True` | `False` | `hasattr(x, "shape")`, or test for what is not an array |
 
 ## Arrays and indexing

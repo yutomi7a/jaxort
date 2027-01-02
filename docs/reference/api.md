@@ -31,6 +31,7 @@ accepts. [API coverage](coverage.md) lists every name.
 | `jaxort.scipy.linalg`, `.special`, `.stats` | [`jax.scipy`](https://docs.jax.dev/en/latest/jax.scipy.html) | [Linear algebra and statistics](../user_guide/linalg_and_stats.md) |
 | `jaxort.tree`, `jaxort.tree_util` | [`jax.tree`](https://docs.jax.dev/en/latest/jax.tree.html), `jax.tree_util` | [Pytrees](../user_guide/transformations.md#pytrees) |
 | `jaxort.dtypes` | [`jax.dtypes`](https://docs.jax.dev/en/latest/jax.dtypes.html) (`result_type`, `canonicalize_dtype`, `issubdtype`, `float0`, `prng_key`, ...) | [Arrays](../user_guide/arrays.md) |
+| `jaxort.core` | [`jax.core`](https://docs.jax.dev/en/latest/jax.core.html): `Tracer` only, for `isinstance` checks | |
 | `jaxort.sharding` | [`jax.sharding`](https://docs.jax.dev/en/latest/jax.sharding.html): `Sharding`, `NamedSharding`, `PartitionSpec` and `AbstractMesh` of one device, for annotations and `jax.typeof` | |
 | `jaxort.flatten_util` | [`jax.flatten_util`](https://docs.jax.dev/en/latest/jax.flatten_util.html) (`ravel_pytree`) | [Pytrees](../user_guide/transformations.md#pytrees) |
 | `jaxort.typing` | [`jax.typing`](https://docs.jax.dev/en/latest/jax.typing.html) | `ArrayLike`, `DTypeLike` |
