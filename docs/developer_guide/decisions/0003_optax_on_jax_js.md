@@ -51,4 +51,6 @@ applied to pytrees of parameters inside `jit(grad(...))` as optax's documentatio
   (on `_with_vjp`), `custom_jvp` (reverse mode through the rule, which is linear in the tangents), `jax.Array` as a
   type that traced values are instances of, then the smaller gaps listed in Context.
 - A test that runs optax in Pyodide needs optax's wheel there, checked against its SHA-256 like every other download
-  of the tests.
+  of the tests. Done on 2027-01-02: `tests/web/check_optax.py` trains with `adam` on jax-js, with optax 0.2.9 and
+  absl-py 2.5.1 (which optax imports) installed by `run_pyodide.mjs` with `JAXORT_WITH_OPTAX=1`. Pyodide's Python 3.12
+  evaluates annotations at import, which CPython 3.14 defers: that is how `jax.sharding.Sharding` came up there only.

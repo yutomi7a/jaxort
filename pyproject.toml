@@ -56,9 +56,10 @@ testpaths = ["tests"]
 
 [tool.ty.analysis]
 # Optional / platform-specific imports: pyodide exists only in the browser, jax and memo only in the coverage group or
-# as jaxort in Pyodide (tests/web/), and scipy only where installed. demo_scripts/ also uses marimo and altair, which
-# are not project dependencies.
-allowed-unresolved-imports = ["pyodide.**", "jax", "jax.**", "memo", "memo.**", "scipy.**", "marimo.**", "altair.**"]
+# as jaxort in Pyodide (tests/web/), optax only in Pyodide (tests/web/check_optax.py), and scipy only where installed.
+# demo_scripts/ also uses marimo and altair, which are not project dependencies.
+allowed-unresolved-imports = ["pyodide.**", "jax", "jax.**", "memo", "memo.**", "optax", "optax.**", "scipy.**",
+                              "marimo.**", "altair.**"]
 
 [tool.ty.environment]
 # demo_scripts/compare_jax.py imports compare_cases.py from its own directory, as Python does when it runs.

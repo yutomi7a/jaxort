@@ -163,6 +163,8 @@ nowhere, and its execution in plain Python was removed: there `get_backend()` ra
   `_jax_js_helpers.js` change.
 - Every file a script downloads is checked against a SHA-256 written in the script before it is used
   (`tests/web/fetch_verified.mjs`); files that uv or pnpm install are checked against their lock files.
+  `run_pyodide.mjs` installs memo-lang's wheel so, and with `JAXORT_WITH_OPTAX=1` optax's and absl-py's
+  (`check_optax.py`); a new release of either needs its URL and SHA-256 from PyPI, checked against a download.
   The library does the same for jax-js in the browser (`JAX_JS_FILES` in `_jax_js.py`).
 - New tests need not compare against real JAX (ADR 0002, 2026-12-28); what they check follows from what memo needs.
   Where development compares with something, original JAX is the reference, never onnxruntime (2027-01-01).

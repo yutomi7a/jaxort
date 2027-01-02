@@ -116,6 +116,22 @@ def test_pyodide_matches_snapshot(wheel, script):
     _check_snapshot(script, _last_json(web.stdout))
 
 
+# optax 0.2.9 on jax-js (ADR 0003): adam fits a least-squares problem in 30 steps, one jitted call each and as one scan.
+# JAXORT_WITH_OPTAX makes the runner install optax's wheel and absl-py's, each checked against its SHA-256. Real JAX
+# with optax agreed within 11 float32 ulps (a relative 1.2e-6) after the 30 steps on 2027-01-02.
+def test_optax_adam_trains_on_jax_js(wheel):
+    web = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(WEB / "check_optax.py")],
+                         capture_output=True, text=True, timeout=600, check=False,
+                         env={**os.environ, "JAXORT_WITH_OPTAX": "1"})
+    assert web.returncode == 0, web.stderr[-3000:]
+    assert "backend: jax-js" in web.stderr
+    got = _last_json(web.stdout)
+    assert got["losses"] == got["scan losses"] and got["params"] == got["scan params"]
+    assert got["count"] == got["scan count"] == 30
+    assert got["losses"][-1] < got["losses"][0] / 3
+    _check_snapshot("check_optax.py", got)
+
+
 def _assert_same_edges(got, expected, subnormals):
     """Compare check_edges.py's results: nan, inf and every value, but not the sign of 0, which jax-js does not keep."""
     assert got.keys() == expected.keys()
