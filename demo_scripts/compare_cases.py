@@ -54,8 +54,9 @@ def _linear_solve(library: Any) -> Callable[..., Any]:
 
 
 # One loop that calls grad in every iteration. jax-js copied the expressions that p and q share, so that compiling
-# this loop unrolled ran out of memory at 8 steps, until jaxort stored values to prevent it (2027-01-01).
-def _leapfrog(library: Any) -> Callable[..., Any]:
+# this loop unrolled ran out of memory at 8 steps, until jaxort stored values to prevent it (2027-01-01); section 4
+# times it at more steps.
+def _leapfrog(library: Any, steps: int = 5) -> Callable[..., Any]:
     jnp = library.numpy
 
     def simulate(position: Any, momentum: Any) -> Any:
@@ -67,7 +68,7 @@ def _leapfrog(library: Any) -> Callable[..., Any]:
             q = q + 0.1 * p
             return q, p + 0.05 * force(q)
 
-        return library.lax.fori_loop(0, 5, step, (position, momentum))[0]
+        return library.lax.fori_loop(0, steps, step, (position, momentum))[0]
 
     return simulate
 
@@ -240,6 +241,10 @@ def _recurrence_workload(library: Any, size: int) -> tuple[Callable[..., Any], t
     return scan, (_vector(size),)
 
 
+def _leapfrog_workload(library: Any, size: int) -> tuple[Callable[..., Any], tuple[np.ndarray, ...]]:
+    return _leapfrog(library, size), (_vector(10), -_vector(10))
+
+
 # name -> (label of the size, sizes, builder)
 WORKLOADS: dict[str, tuple[str, tuple[int, ...], Callable[[Any, int], Any]]] = {
     "elementwise math": ("elements", (100, 10_000, 1_000_000), _elementwise_workload),
@@ -248,6 +253,8 @@ WORKLOADS: dict[str, tuple[str, tuple[int, ...], Callable[[Any, int], Any]]] = {
     "matrix product": ("rows", (10, 100, 1_000), _matmul_workload),
     "cholesky": ("rows", (10, 50, 200), _cholesky_workload),
     "scan": ("steps", (10, 100, 1_000), _recurrence_workload),
+    # 400 steps of 72 operations are more than jaxort unrolls.
+    "leapfrog (fori_loop, grad)": ("steps", (10, 50, 200), _leapfrog_workload),
 }
 
 
