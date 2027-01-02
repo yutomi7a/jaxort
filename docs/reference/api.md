@@ -87,4 +87,4 @@ The object that loads and runs models: jax-js in Pyodide. Plain Python has none:
 
 ### `STATS`
 
-Counters of traces, nodes, bytes, sessions (programs compiled by jax-js) and runs. See [Counters](../user_guide/onnx_and_runtime.md#counters).
+Counters of traces, nodes, bytes, programs (compiled by jax-js) and runs. See [Counters](../user_guide/onnx_and_runtime.md#counters).

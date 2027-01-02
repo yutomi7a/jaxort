@@ -40,8 +40,8 @@ Keep jitted functions and call them again, instead of calling `jax.jit` inside a
 
 ## Counters
 
-`jaxort.STATS` counts, since import: `traces` (models built), `nodes` and `bytes` (their total size), `sessions`
-(programs compiled by jax-js) and `runs`.
+`jaxort.STATS` counts, since import: `traces` (models built), `nodes` and `bytes` (their total size), `programs`
+(compiled by jax-js; a model is compiled again for new input shapes) and `runs`.
 
 <!-- jaxort only -->
 ```python

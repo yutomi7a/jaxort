@@ -298,7 +298,8 @@ long_loop = error(jaxort.jit(lambda value: jaxort.lax.fori_loop(0, 30_000, lambd
                   np.float32(1.5))
 again = jaxort.jit(lambda value: value - 1.0)(np.float32(2.0)).tolist()
 print(json.dumps({"name": backend.name, "ready_before": ready_before, "ready": backend.ready, "value": value,
-                  "refused": refused, "long_loop": long_loop, "again": again, "runs": dict(backend.runs)}))
+                  "refused": refused, "long_loop": long_loop, "again": again, "runs": dict(backend.runs),
+                  "stats": dict(jaxort.STATS)}))
 """
 
 
@@ -316,6 +317,9 @@ def test_web_default_backend_is_jax_js(wheel, tmp_path):
     assert report["long_loop"].startswith("jaxort cannot run this computation on jax-js: a Loop too long to unroll (30000 "
                                           "iterations of ")
     assert report["runs"] == {"wasm": 2}
+    # a refused model compiles no program; "programs" was called "sessions" before
+    assert report["stats"].keys() == {"traces", "nodes", "bytes", "programs", "runs"}
+    assert report["stats"]["programs"] == 2
     served = [line.removeprefix("served: ") for line in result.stderr.splitlines() if line.startswith("served: ")]
     assert sorted(served) == sorted(JAX_JS_FILES)
 

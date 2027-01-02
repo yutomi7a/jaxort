@@ -169,7 +169,7 @@ class JaxJsBackend:
             if device == "wasm":  # WebGPU has no float64, which `factor_sums` needs
                 plan = _plan.factor_sums(plan)
             program = _Program(plan, device, self.helpers)
-            _runtime.STATS["sessions"] += 1
+            _runtime.STATS["programs"] += 1
         except _plan.Unsupported as reason:
             raise NotImplementedError(f"jaxort cannot run this computation on jax-js: {reason}") from None
         self.programs[cache_key] = program

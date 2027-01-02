@@ -34,7 +34,7 @@ plain Python was removed: there `get_backend()` raises RuntimeError.
 - `_gamma_grad.py` d(Gamma sample)/d(shape) (`lax.random_gamma_grad`): digamma, an incomplete-gamma series and a continued fraction as ONNX Loops
 - `_linalg.py` `jnp.linalg`: Cholesky, triangular solves and LU as ONNX Loops, each with its own VJP rule (`_with_vjp`)
 - `_onnx.py` ONNX protobuf writer, and the reader of what it writes (`read_model`, for `_plan.py`)
-- `_runtime.py` the choice of backend, the cache of loaded models, `STATS` counters (traces/nodes/bytes/sessions/runs),
+- `_runtime.py` the choice of backend, the cache of loaded models, `STATS` counters (traces/nodes/bytes/programs/runs),
   and the download of checked files (`download_checked`) that `_jax_js.py` uses; outside Pyodide there is no backend
   (RuntimeError at a model's first run, unless `set_backend` installs one; a model is loaded at its first run, so
   `export_onnx` works there)

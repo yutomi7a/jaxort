@@ -16,9 +16,8 @@ import numpy as np
 
 from . import _onnx
 
-# Counters since import: models built, their total nodes and bytes, programs compiled by jax-js ("sessions"), and
-# runs.
-STATS = {"traces": 0, "nodes": 0, "bytes": 0, "sessions": 0, "runs": 0}
+# Counters since import: models built, their total nodes and bytes, programs compiled by jax-js, and runs.
+STATS = {"traces": 0, "nodes": 0, "bytes": 0, "programs": 0, "runs": 0}
 
 
 def check_sha256(url: str, data: bytes, expected: str, release: str) -> None:

@@ -168,9 +168,9 @@ f = jaxort.jit(lambda a: jaxort.numpy.exp(a) * 2)
 open("f.onnx", "wb").write(f.export_onnx(np.float32(1.0)))
 ```
 
-`jaxort.STATS` counts traces, recorded nodes, model bytes, sessions created and runs. `jaxort.get_backend()` returns
-the backend in use, and `jaxort.set_backend()` replaces it with any object that has `load(bytes) -> key` and
-`run(key, feeds) -> list`.
+`jaxort.STATS` counts traces, recorded nodes, model bytes, programs compiled by jax-js and runs.
+`jaxort.get_backend()` returns the backend in use, and `jaxort.set_backend()` replaces it with any object that has
+`load(bytes) -> key` and `run(key, feeds) -> list`.
 
 ## Limitations
 
