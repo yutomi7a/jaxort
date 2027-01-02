@@ -56,7 +56,7 @@ jax-js program               _plan.py, _jax_js.py
 | `_jax_js_helpers.js` | the JavaScript that `_jax_js.py` runs in the page: jax-js versions of the plan's steps |
 | `_runtime.py` | the choice of backend, the cache of loaded models, `STATS`, checked downloads |
 | `_tree.py` | pytrees |
-| `numpy.py`, `lax.py`, `random.py`, `nn.py`, `flatten_util.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
+| `numpy.py`, `lax.py`, `random.py`, `nn.py`, `flatten_util.py`, `dtypes.py`, `scipy/`, `tree.py`, `tree_util.py`, `typing.py` | the public stand-ins |
 
 ## Differentiation
 

@@ -184,6 +184,7 @@ from ._trace import (  # noqa: F401
     remainder,
     repeat,
     reshape,
+    result_type,
     right_shift,
     rint,
     roll,

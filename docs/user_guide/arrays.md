@@ -67,7 +67,11 @@ jaxort behaves like JAX with its default [64-bit mode off](https://docs.jax.dev/
   functions work on jaxort arrays.
 - There is no x64 mode.
 - Mixed operations follow JAX's [type promotion](https://docs.jax.dev/en/latest/101/type_promotion.html) for these
-  types (for example `int32 / int32` is `float32`, `uint32 + 1` stays `uint32`).
+  types (for example `int32 / int32` is `float32`, `uint32 + 1` stays `uint32`). `jnp.result_type` and
+  `jax.dtypes.result_type` give the dtype that operands promote to, also for traced values, and
+  `jax.dtypes.canonicalize_dtype` the dtype that jaxort gives an array of a dtype (`float64` to `float32`).
+- There is no `bfloat16` and no typed random key: keys are `uint32` arrays, as `jax.random.PRNGKey` makes them in JAX,
+  so `jnp.issubdtype(key.dtype, jax.dtypes.prng_key)` is False.
 
 ## Indexing
 

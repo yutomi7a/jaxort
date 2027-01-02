@@ -1,0 +1,689 @@
+{
+ "TypePromotionError": true,
+ "alone": {
+  "1": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "1.0": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "True": [
+   "bool",
+   false,
+   "bool"
+  ],
+  "bool array": [
+   "bool",
+   false,
+   "bool"
+  ],
+  "dtype float32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "int32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int64 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "string uint32": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "type bool": [
+   "bool",
+   false,
+   "bool"
+  ],
+  "type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "type int": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ]
+ },
+ "canonicalize_dtype": [
+  "float32",
+  "float32",
+  "int32",
+  "int32",
+  "uint32",
+  "uint32",
+  "bool",
+  "float32",
+  "int32",
+  "bool",
+  "float32"
+ ],
+ "errors": [
+  "ValueError",
+  "TypeError"
+ ],
+ "finfo": [
+  1.1920928955078125e-07,
+  3.4028234663852886e+38,
+  -2147483648,
+  4294967295
+ ],
+ "float0": [
+  "[('float0', 'V')]",
+  0
+ ],
+ "issubdtype": [
+  true,
+  false,
+  true,
+  true,
+  false,
+  false,
+  false,
+  false,
+  true,
+  true
+ ],
+ "itemsize_bits": [
+  32,
+  32,
+  8,
+  32
+ ],
+ "jnp.issubdtype prng_key": false,
+ "pairs": {
+  "1 + 1.0": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1 + True": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "1 + bool array": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "1 + dtype float32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "1 + float32 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "1 + float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "1 + int32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "1 + int64 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "1 + string uint32": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "1 + type bool": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "1 + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1 + type int": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "1 + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "1 + uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "1.0 + True": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + bool array": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + dtype float32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "1.0 + float32 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "1.0 + float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "1.0 + int32 scalar": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + int64 scalar": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + string uint32": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + type bool": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + type int": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + type int32": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "1.0 + uint32 scalar": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "True + bool array": [
+   "bool",
+   false,
+   "bool"
+  ],
+  "True + dtype float32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "True + float32 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "True + float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "True + int32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "True + int64 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "True + string uint32": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "True + type bool": [
+   "bool",
+   false,
+   "bool"
+  ],
+  "True + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "True + type int": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "True + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "True + uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "bool array + dtype float32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "bool array + float32 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "bool array + float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "bool array + int32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "bool array + int64 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "bool array + string uint32": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "bool array + type bool": [
+   "bool",
+   false,
+   "bool"
+  ],
+  "bool array + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "bool array + type int": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "bool array + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "bool array + uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "dtype float32 + float32 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + int32 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + int64 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + string uint32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + type bool": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + type float": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + type int": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + type int32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "dtype float32 + uint32 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + float64 array": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + int32 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + int64 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + string uint32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + type bool": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + type float": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + type int": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + type int32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float32 array + uint32 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + int32 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + int64 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + string uint32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + type bool": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + type float": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + type int": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + type int32": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "float64 array + uint32 scalar": [
+   "float32",
+   false,
+   "float32"
+  ],
+  "int32 scalar + int64 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int32 scalar + string uint32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int32 scalar + type bool": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int32 scalar + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "int32 scalar + type int": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int32 scalar + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int32 scalar + uint32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int64 scalar + string uint32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int64 scalar + type bool": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int64 scalar + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "int64 scalar + type int": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int64 scalar + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "int64 scalar + uint32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "string uint32 + type bool": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "string uint32 + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "string uint32 + type int": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "string uint32 + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "string uint32 + uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "type bool + type float": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "type bool + type int": [
+   "int32",
+   true,
+   "int32"
+  ],
+  "type bool + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "type bool + uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "type float + type int": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "type float + type int32": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "type float + uint32 scalar": [
+   "float32",
+   true,
+   "float32"
+  ],
+  "type int + type int32": [
+   "int32",
+   false,
+   "int32"
+  ],
+  "type int + uint32 scalar": [
+   "uint32",
+   false,
+   "uint32"
+  ],
+  "type int32 + uint32 scalar": [
+   "int32",
+   false,
+   "int32"
+  ]
+ },
+ "scalar_type_of": [
+  "float",
+  "int",
+  "bool",
+  "float",
+  "int",
+  "bool"
+ ],
+ "three": [
+  "float32",
+  false,
+  "float32"
+ ],
+ "traced": [
+  [
+   "float32",
+   "float32",
+   "float32",
+   "float32",
+   "float32"
+  ],
+  [
+   "int32",
+   "float32",
+   "int32",
+   "float32",
+   "int32"
+  ],
+  [
+   "bool",
+   "float32",
+   "int32",
+   "float32",
+   "int32"
+  ]
+ ]
+}

@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .. import _trace as core
+from .. import dtypes
 from .._trace import ArrayLike, Traced
 from .._tree import tree_flatten, tree_map
 from ._backward import _backward_seeds
@@ -161,10 +162,6 @@ class custom_jvp:  # JAX's name
         return output_treedef.unflatten(output_leaves)
 
 
-# JAX's tangent type of an integer or bool value.
-_FLOAT0 = np.dtype([("float0", np.void, 0)])
-
-
 def _fresh_tangent(primal: Traced) -> Traced:
     return core._batch_const(np.zeros(primal.shape, primal.dtype), primal)  # a value of its own, with the batch axis
 
@@ -172,7 +169,7 @@ def _fresh_tangent(primal: Traced) -> Traced:
 def _zero_tangent(leaf: Any) -> Any:
     """The tangent of an argument that is not differentiated: zeros, as JAX gives them (float0 for integers)."""
     dtype = leaf.dtype if isinstance(leaf, Traced) else np.asarray(leaf).dtype
-    return core.zeros_like(leaf) if dtype.kind == "f" else np.zeros(core.shape(leaf), _FLOAT0)
+    return core.zeros_like(leaf) if dtype.kind == "f" else np.zeros(core.shape(leaf), dtypes.float0)
 
 
 def _differentiable(leaf: Any) -> bool:

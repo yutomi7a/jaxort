@@ -24,6 +24,8 @@ These run without an error but do not do what JAX does. Check for them first.
 | traced index with a slice, `x[:, i]` | not supported |
 | `jnp.dot` on traced values | 1-D and 2-D only (use `@` for stacks of matrices) |
 | 64-bit types | none; no x64 mode |
+| 8- and 16-bit types, `bfloat16` | the 8- and 16-bit types become `int32` or `float32` (also in `jax.dtypes.canonicalize_dtype`); no `bfloat16` |
+| typed random keys (`jax.random.key`, `jax.dtypes.prng_key`) | keys are `uint32` arrays, as `PRNGKey` makes them |
 
 ## Transformations
 

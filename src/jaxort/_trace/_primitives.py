@@ -68,6 +68,33 @@ def _promote(lhs: ArrayLike, rhs: ArrayLike) -> np.dtype:
     return builtins.max(lhs_dtype, rhs_dtype, key=lambda candidate: _DTYPE_RANK[candidate])
 
 
+def result_type(*args: Any, return_weak_type_flag: bool = False) -> Any:
+    """`jnp.result_type` and `jax.dtypes.result_type`: the dtype that `args` (values, dtypes, or the Python types
+    float, int and bool) promote to, as the operators promote them. A dtype, or a dtype and whether it is weak: as in
+    JAX, it is where every strong argument is of a lower kind (bool < int < float), and a Python bool is not weak."""
+    if not args:
+        raise ValueError("at least one array or dtype is required")
+    operands = [_operand(arg) for arg in args]
+    representative = operands[0]  # the promotion so far
+    for operand in operands[1:]:
+        representative = np.zeros((), _promote(representative, operand))
+    dtype = _dtype_of(representative)
+    if not return_weak_type_flag:
+        return dtype
+    strong = [_KIND_RANK[_dtype_of(operand).kind] for operand in operands
+              if not _is_weak(operand) or isinstance(operand, bool)]
+    return dtype, dtype.kind != "b" and (not strong or _KIND_RANK[dtype.kind] > builtins.max(strong))
+
+
+def _operand(arg: Any) -> Any:
+    """An argument of result_type as a value: a weak scalar for the Python types, a strong 0-d array for a dtype."""
+    if builtins.any(arg is python_type for python_type in (bool, int, float)):  # by identity: arg may be an array
+        return arg()  # False, 0 or 0.0
+    if isinstance(arg, (Traced, np.ndarray, np.generic, bool, int, float)):
+        return arg
+    return np.zeros((), np.dtype(arg))  # np.float32, "uint32", np.dtype(...)
+
+
 # Name of an operand of an elementwise op: traced values are cast and padded to the output rank so that
 # ONNX broadcasting lines up behind the batch axis; constants are stored in the model and broadcast from the right.
 def _as_input(operand: ArrayLike, dtype: np.dtype, rank: int) -> str:

@@ -202,6 +202,7 @@ from ._primitives import (  # noqa: F401
     _with_vjp,
     isscalar,
     ndim,
+    result_type,
     shape,
 )
 from ._products import (  # noqa: F401
