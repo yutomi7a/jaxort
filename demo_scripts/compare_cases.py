@@ -8,6 +8,7 @@ the jobs with JAX itself, and in Pyodide with jaxort, where this module is impor
 from __future__ import annotations
 
 import base64
+import collections
 import statistics
 import time
 from collections.abc import Callable
@@ -299,12 +300,64 @@ def _is_array_when_traced(library: Any) -> Any:
     return seen[0]
 
 
+def _seen_inside_jit(library: Any, function: Callable[[], Any]) -> Any:
+    """What `function` gives while jit traces."""
+    seen: list[Any] = []
+    library.jit(lambda x: (seen.append(function()), x)[1])(SNIPPET_INPUT)
+    return seen[0]
+
+
+class _ListSubclass(list):
+    pass
+
+
+def _custom_jvp_value(library: Any) -> Any:
+    double = library.custom_jvp(lambda x: x * 2)
+    double.defjvp(lambda primals, tangents: (primals[0] * 5, tangents[0] * 3))  # a rule whose output is not f's
+    return library.value_and_grad(double)(np.float32(1.0))[0]
+
+
+def _custom_vjp_value(library: Any) -> Any:
+    double = library.custom_vjp(lambda x: x * 2)
+    double.defvjp(lambda x: (x * 5, None), lambda residuals, g: (g * 3,))  # a fwd whose output is not f's
+    return library.jit(double)(np.float32(1.0))
+
+
 SNIPPETS: dict[str, Callable[[Any], Any]] = {
     "jit(lambda x: x[x > 0])(x)": lambda library: library.jit(lambda x: x[x > 0])(SNIPPET_INPUT),
     "y = jit(f)(x); y[0] = 100": _assign,
     "jit(lambda x: x * 2)(1e-40)": lambda library: library.jit(lambda x: x * 2)(np.float32(1e-40)),
     "isinstance(x, jax.Array) inside jit": _is_array_when_traced,
     "jax.vjp(jnp.sin, x)[0]": lambda library: library.vjp(library.numpy.sin, SNIPPET_INPUT)[0],
+    # Silent differences: no error, another result.
+    # jaxort keeps no weak types for traced values: a Python int passed to jit is a strong int32.
+    "jit(lambda i, u: i + u)(2, np.uint32(3)).dtype": lambda library: str(
+        library.jit(lambda i, u: i + u)(2, np.uint32(3)).dtype),
+    # jaxort computes what depends on no argument right away, as a constant.
+    "isinstance(jnp.ones(3), jax.core.Tracer) inside jit": lambda library: _seen_inside_jit(
+        library, lambda: isinstance(library.numpy.ones(3), library.core.Tracer)),
+    "jnp.asarray(np.int8([1])).dtype": lambda library: str(library.numpy.asarray(np.array([1], np.int8)).dtype),
+    # JAX registers OrderedDict (insertion order) and treats other subclasses of list and dict as leaves.
+    "jax.tree.leaves(OrderedDict(b=1.0, a=2.0))": lambda library: library.tree.leaves(
+        collections.OrderedDict([("b", 1.0), ("a", 2.0)])),
+    "len(jax.tree.leaves(ListSubclass([1.0, 2.0])))": lambda library: len(
+        library.tree.leaves(_ListSubclass([1.0, 2.0]))),
+    "jax.random.key(0).dtype": lambda library: str(library.random.key(0).dtype),  # jaxort has no typed keys
+    # A rule whose output is not the function's: JAX and jaxort take it at different times.
+    "value_and_grad(f)(1.0)[0], f a custom_jvp of 2x whose rule gives 5x": _custom_jvp_value,
+    "jit(f)(1.0), f a custom_vjp of 2x whose fwd gives 5x": _custom_vjp_value,
+    # A traced lax.cond computes both branches, and the untaken one's infinite derivative becomes NaN.
+    "grad(lambda v: lax.cond(v > 0, lambda w: w, lambda w: jnp.sqrt(-w), v))(1.0)": lambda library: library.grad(
+        lambda v: library.lax.cond(v > 0, lambda w: w, lambda w: library.numpy.sqrt(-w), v))(np.float32(1.0)),
+    # jax-js does not keep the sign of some zeros.
+    "jit(lambda v: jnp.concatenate([v, v]))(np.float32([-0.0]))": lambda library: library.jit(
+        lambda v: library.numpy.concatenate([v, v]))(np.array([-0.0], np.float32)),
+    # Missing in jaxort: errors.
+    "jnp.dot(x, x, precision='F32_F32_F32')": lambda library: library.numpy.dot(
+        SNIPPET_INPUT, SNIPPET_INPUT, precision="F32_F32_F32"),
+    "jnp.ones(2, jnp.bfloat16)": lambda library: library.numpy.ones(2, library.numpy.bfloat16),
+    "jit(lambda a: jnp.dot(a, a))(np.ones((2, 2, 2))).shape": lambda library: library.jit(
+        lambda a: library.numpy.dot(a, a))(np.ones((2, 2, 2), np.float32)).shape,
 }
 
 
