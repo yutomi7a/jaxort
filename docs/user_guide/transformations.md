@@ -119,4 +119,26 @@ each leaf, and `jax.tree_util.keystr` writes a path as `['b']`. A tuple or list 
 and a named tuple `GetAttrKey`. `tree_flatten_with_path`, `tree_map_with_path` (and `jax.tree.flatten_with_path`,
 `leaves_with_path`, `map_with_path`) work the same way.
 
-Custom classes cannot be registered as pytree nodes; they are treated as leaves.
+A class becomes a pytree node when it is registered, as in JAX: with `jax.tree_util.register_pytree_node(Class,
+flatten, unflatten)`, where `flatten(node)` gives the children and aux data and `unflatten(aux_data, children)` builds
+the node, or with the `register_pytree_node_class` decorator (`tree_flatten` and the class method `tree_unflatten`).
+`register_pytree_with_keys` and `register_pytree_with_keys_class` give the children's keys too; otherwise a child's
+key is its index (`FlattenedIndexKey`). An unregistered class, including a subclass of a registered one, is a leaf.
+
+```python
+@jax.tree_util.register_pytree_node_class
+class Box:
+    def __init__(self, value, name):
+        self.value, self.name = value, name
+
+    def tree_flatten(self):
+        return (self.value,), self.name  # children, aux data
+
+    @classmethod
+    def tree_unflatten(cls, name, children):
+        return cls(*children, name)
+
+doubled = jax.jit(lambda box: Box(2 * box.value, box.name))(Box(jnp.ones(3), "weights"))
+```
+
+jit traces again for aux data that differs (compared with `==`), as JAX does.

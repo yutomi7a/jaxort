@@ -223,6 +223,148 @@ def test_pytree_key_paths_are_those_of_jax():
         tree_util.tree_map_with_path(lambda path, leaf, other: leaf, [1.0], (1.0,))
 
 
+def test_pytree_nodes_can_be_registered_as_in_jax():
+    # optax registers a class with register_pytree_node_class at import (ADR 0003). What is asserted here is what JAX
+    # 0.12.2 gave for the same calls on 2027-01-02, except that jaxort writes a structure without "PyTreeDef(...)".
+    import collections
+
+    import jaxort
+
+    tree_util = jaxort.tree_util
+
+    class Point:
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+    unflattened = []
+
+    def unflatten(aux, children):
+        unflattened.append((aux, children))
+        return Point(*children)
+
+    tree_util.register_pytree_node(Point, lambda point: ((point.x, point.y), "tag"), unflatten)
+    leaves, treedef = tree_util.tree_flatten(Point(1.0, [2.0, None]))
+    assert leaves == [1.0, 2.0] and repr(treedef) == "CustomNode(Point[tag], [*, [*, None]])"
+    point = tree_util.tree_unflatten(treedef, [5.0, 6.0])
+    assert (point.x, point.y, unflattened) == (5.0, [6.0, None], [("tag", (5.0, [6.0, None]))])  # children: a tuple
+    assert [tree_util.keystr(path) for path, _ in tree_util.tree_leaves_with_path({"p": Point(1.0, 2.0)})] == [
+        "['p'][<flat index 0>]", "['p'][<flat index 1>]"]
+    for nodetype in (Point, tuple, dict, type(None)):
+        with pytest.raises(ValueError, match=f"Duplicate custom PyTreeDef type registration for {nodetype}"):
+            tree_util.register_pytree_node(nodetype, lambda node: ((), None), lambda aux, children: None)
+
+    class Subclass(Point):
+        pass
+
+    subclass = Subclass(1.0, 2.0)
+    assert tree_util.tree_leaves(subclass) == [subclass]  # a subclass of a registered class is a leaf
+
+    @tree_util.register_pytree_node_class
+    class Box:
+        def __init__(self, value, name):
+            self.value, self.name = value, name
+
+        def tree_flatten(self):
+            return (self.value,), self.name
+
+        @classmethod
+        def tree_unflatten(cls, aux, children):
+            return cls(*children, aux)
+
+    assert Box.__name__ == "Box" and repr(tree_util.tree_structure(Box(1.0, "n"))) == "CustomNode(Box[n], [*])"
+    assert tree_util.tree_structure(Box(1.0, "n")) == tree_util.tree_structure(Box(2.0, "n"))
+    assert tree_util.tree_structure(Box(1.0, "n")) != tree_util.tree_structure(Box(1.0, "m"))
+    assert tree_util.tree_map(lambda leaf: leaf * 2, Box([1.0, 2.0], "n")).value == [2.0, 4.0]
+
+    class Keyed:
+        def __init__(self, a, b):
+            self.a, self.b = a, b
+
+    tree_util.register_pytree_with_keys(
+        Keyed, lambda node: (((tree_util.GetAttrKey("a"), node.a), (tree_util.DictKey("bee"), node.b)), None),
+        lambda aux, children: Keyed(*children))
+    assert tree_util.tree_leaves(Keyed(1.0, (2.0, 3.0))) == [1.0, 2.0, 3.0]
+    assert [tree_util.keystr(path) for path, _ in tree_util.tree_leaves_with_path(Keyed(1.0, (2.0, 3.0)))] == [
+        ".a", "['bee'][0]", "['bee'][1]"]
+
+    @tree_util.register_pytree_with_keys_class
+    class KeyedClass:
+        def __init__(self, a):
+            self.a = a
+
+        def tree_flatten_with_keys(self):
+            return ((tree_util.GetAttrKey("a"), self.a),), None
+
+        @classmethod
+        def tree_unflatten(cls, aux, children):
+            return cls(*children)
+
+    assert [tree_util.keystr(path) for path, _ in tree_util.tree_leaves_with_path([KeyedClass(1.0)])] == ["[0].a"]
+    leaves, treedef = tree_util.tree_flatten(KeyedClass(4.0))  # flattened by tree_flatten_with_keys, without keys
+    assert leaves == [4.0] and tree_util.tree_unflatten(treedef, leaves).a == 4.0
+    # a registered namedtuple is flattened by its own functions, not by its fields
+    Pair = collections.namedtuple("Pair", "a b")
+    tree_util.register_pytree_node(Pair, lambda pair: ((pair.b,), None), lambda aux, children: Pair(0.0, *children))
+    assert tree_util.tree_leaves_with_path(Pair(1.0, 2.0)) == [((tree_util.FlattenedIndexKey(0),), 2.0)]
+
+    # aux data that cannot be hashed still gives a structure that can (jit keys its traces by structure)
+    class Unhashable:
+        pass
+
+    tree_util.register_pytree_node(Unhashable, lambda node: ((1.0,), [1]), lambda aux, children: Unhashable())
+    assert hash(tree_util.tree_structure([Unhashable()])) == hash(tree_util.tree_structure([Unhashable()]))
+    assert tree_util.tree_leaves(Point(None, 1.0)) == [1.0]
+
+
+REGISTERED_SCRIPT = """
+import json
+import numpy as np
+import jaxort as jax
+import jaxort.numpy as jnp
+
+@jax.tree_util.register_pytree_node_class
+class Box:
+    def __init__(self, value, name):
+        self.value, self.name = value, name
+    def tree_flatten(self):
+        return (self.value,), self.name
+    @classmethod
+    def tree_unflatten(cls, name, children):
+        return cls(*children, name)
+
+class Point:
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+jax.tree_util.register_pytree_node(Point, lambda point: ((point.x, point.y), None), lambda aux, xy: Point(*xy))
+
+double = jax.jit(lambda box: Box(box.value * 2, box.name + "!"))
+traces = jax.STATS["traces"]
+doubled = double(Box(np.float32(3.0), "n"))
+double(Box(np.float32(4.0), "n"))
+double(Box(np.float32(4.0), "m"))  # other aux data: another structure, traced again
+traces = jax.STATS["traces"] - traces
+gradient = jax.grad(lambda point: point.x * point.y)(Point(np.float32(2.0), np.float32(5.0)))
+mapped = jax.vmap(lambda box: box.value.sum())(Box(np.arange(6, dtype=np.float32).reshape(2, 3), "v"))
+final, _ = jax.lax.scan(lambda point, x: (Point(point.y, point.x + x), None), Point(np.float32(0.0), np.float32(1.0)),
+                        np.arange(1, 4, dtype=np.float32))
+print(json.dumps({"doubled": [doubled.value.tolist(), doubled.name], "traces": traces,
+                  "gradient": [type(gradient).__name__, gradient.x.tolist(), gradient.y.tolist()],
+                  "mapped": mapped.tolist(), "scan": [final.x.tolist(), final.y.tolist()]}))
+"""
+
+
+def test_jax_js_runs_registered_pytree_nodes(wheel, tmp_path):
+    # Registered classes as arguments and results of jit, grad, vmap and a scan carry, run on jax-js. JAX 0.12.2 gave
+    # the same values on 2027-01-02.
+    script = tmp_path / "registered.py"
+    script.write_text(REGISTERED_SCRIPT)
+    result = subprocess.run(["node", *_jspi_flags(), str(WEB / "run_pyodide.mjs"), str(wheel), str(script)],
+                            capture_output=True, text=True, timeout=600, check=False)
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert _last_json(result.stdout) == {"doubled": [6.0, "n!"], "traces": 2, "gradient": ["Point", 5.0, 2.0],
+                                         "mapped": [3.0, 12.0], "scan": [3.0, 4.0]}
+
+
 def test_plan_stores_no_value_of_a_chain():
     # A scan whose steps form one chain copies nothing in jax-js, and jax-js stores the inputs of the Concat of its
     # ys itself. Storing its 1,000 states as well made a run take 154 ms instead of 13 ms.

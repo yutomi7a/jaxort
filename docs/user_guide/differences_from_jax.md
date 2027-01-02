@@ -36,7 +36,7 @@ These run without an error but do not do what JAX does. Check for them first.
 | `jax.vjp`, `jax.jvp`, `linearize` | not available |
 | `custom_vjp`, `custom_jvp` | not available |
 | `checkpoint` / `remat`, `pure_callback`, `debug`, `make_jaxpr`, `config` | not available |
-| custom pytree node registration | not available |
+| `tree_util.register_dataclass`, `register_static` | not available (`register_pytree_node` and the like are) |
 | `block_until_ready` | not available (calls are synchronous) |
 | devices, sharding, `pmap` | not available |
 
