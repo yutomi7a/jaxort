@@ -219,11 +219,26 @@ def _with_vjp(value: Array, primals: Sequence[Traced], vjp: Callable[[Traced], S
     vjp(cotangent) returns the cotangent of each of `primals`. The rule is written with jaxort ops, so its
     result can be differentiated again (hessian).
     """
-    value = cast(Traced, value)  # computed from traced primals
-    output = Traced(_graph.current.op("Identity", [value.name]), value.shape, value.dtype)
-    # y = value; in reverse mode x_bar_i = vjp(y_bar)[i] instead of the chain rule through value
-    _graph.current.custom_vjps[output.name] = ([primal.name for primal in primals], vjp)
-    return output
+    (output,) = _with_group_vjp([cast(Traced, value)], primals, lambda cotangents: vjp(cast(Traced, cotangents[0])))
+    return output  # computed from traced primals; the rule gets its cotangent only when it has one
+
+
+def _with_group_vjp(values: Sequence[Traced], primals: Sequence[Traced],
+                    vjp: Callable[[list[Traced | None]], Sequence[ArrayLike | None]]) -> list[Traced]:
+    """`values` whose gradients are given together by one rule (`custom_vjp`), which need not be linear in each.
+
+    vjp(cotangents) gets the cotangent of each of `values` (None for one that has none) and returns the cotangent of
+    each of `primals`.
+    """
+    outputs = [Traced(_graph.current.op("Identity", [value.name]), value.shape, value.dtype) for value in values]
+    names, primal_names = [output.name for output in outputs], [primal.name for primal in primals]
+    # y_j = value_j; in reverse mode x_bar_i = vjp([y_bar_j ...])[i] instead of the chain rule through the values. The
+    # backward pass meets the last output first, once every consumer of the outputs has given its cotangent, and
+    # applies the rule there; the other outputs give nothing to the primals (their cotangents went to the rule).
+    for name in names[:-1]:
+        _graph.current.custom_vjps[name] = (primal_names, lambda cotangents: [], [name])
+    _graph.current.custom_vjps[names[-1]] = (primal_names, vjp, names)
+    return outputs
 
 
 # Shape queries work on traced values too, because shapes are static.

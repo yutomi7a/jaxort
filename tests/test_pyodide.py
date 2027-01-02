@@ -96,8 +96,10 @@ def _check_snapshot(script, got):
 # check_rsa.py: a real memo model. check_extras.py: jax.random, jax.lax, jax.grad (uint32, Loop, ScatterElements)
 # check_array_ops.py: jnp operator functions and array operations
 # check_linalg.py: linear algebra (Loops with MatMul) and the scipy.stats distributions, with gradients
+# check_custom_vjp.py: jax.custom_vjp (it runs on real JAX too, which agreed except for the sign of a few zeros)
 # Everything runs on jax-js: a model it cannot run raises (there is no fallback to onnxruntime-web).
-@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py"])
+@pytest.mark.parametrize("script", ["check_rsa.py", "check_extras.py", "check_array_ops.py", "check_linalg.py",
+                                    "check_custom_vjp.py"])
 def test_pyodide_matches_snapshot(wheel, script):
     # Run the script in Pyodide; stderr names the backend, which shows what ran.
     web = subprocess.run(  # noqa: PLW1510  (returncode is asserted below)

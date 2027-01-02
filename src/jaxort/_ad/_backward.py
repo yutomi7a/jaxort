@@ -69,7 +69,8 @@ def _backward_seeds(start: int, seeds: Sequence[tuple[ArrayLike, Traced | None]]
     try:
         # Backward pass: apply each node's rule once all of its consumers have contributed.
         for op, inputs, outputs, attrs in reversed(nodes):
-            output_grads = [cotangents.get(name_out) for name_out in outputs]
+            custom = graph.custom_vjps.get(outputs[0]) if outputs else None  # see core._with_group_vjp
+            output_grads = [cotangents.get(name_out) for name_out in (custom[2] if custom else outputs)]
             if all(output_grad is None for output_grad in output_grads):
                 continue
             if op == "Transpose" and outputs[0] in graph.stacked:
@@ -80,9 +81,9 @@ def _backward_seeds(start: int, seeds: Sequence[tuple[ArrayLike, Traced | None]]
                 input_grads, closure_grads = _loop_vjp(inputs, outputs, attrs, output_grads, active)
                 for name, input_grad in closure_grads.items():
                     add(name, input_grad)
-            elif outputs[0] in graph.custom_vjps:  # see core._with_vjp
-                inputs, vjp = graph.custom_vjps[outputs[0]]
-                input_grads = vjp(output_grads[0])
+            elif custom is not None:
+                inputs, vjp, _ = custom
+                input_grads = vjp(output_grads)
             else:
                 rule = _RULES.get(op)
                 if rule is None:

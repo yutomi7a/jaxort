@@ -46,7 +46,9 @@ class Graph:
             self.loops: dict[str, LoopInfo] = {}  # keyed by the name of the Loop's first output
             # name of per-iteration Loop outputs reordered to (B, iterations, ...) -> name of the Loop output
             self.stacked = {}
-            self.custom_vjps = {}  # output of _with_vjp -> (names of the values it differentiates to, vjp rule)
+            # output of _with_group_vjp -> (names of the values it differentiates to, vjp rule, outputs whose
+            # cotangents the rule gets)
+            self.custom_vjps = {}
         else:
             self.root, self.initializers = parent.root, parent.initializers
             self.value_specs, self.constants, self.no_grad = parent.value_specs, parent.constants, parent.no_grad

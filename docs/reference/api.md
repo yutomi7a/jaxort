@@ -15,6 +15,7 @@ accepts. [API coverage](coverage.md) lists every name.
 | [`hessian(fun, argnums=0)`](https://docs.jax.dev/en/latest/_autosummary/jax.hessian.html) | `has_aux` is ignored: every output is differentiated. |
 | [`eval_shape(f, *args)`](https://docs.jax.dev/en/latest/_autosummary/jax.eval_shape.html) | Describe inputs with `ShapeDtypeStruct(shape, dtype)`. |
 | [`stop_gradient(x)`](https://docs.jax.dev/en/latest/_autosummary/jax.lax.stop_gradient.html) | Also as `lax.stop_gradient`. |
+| [`custom_vjp(fun, nondiff_argnums=())`](https://docs.jax.dev/en/latest/_autosummary/jax.custom_vjp.html) | With `defvjp(fwd, bwd)`. `symbolic_zeros` is not supported. |
 
 ## Modules
 

@@ -198,6 +198,7 @@ from ._primitives import (  # noqa: F401
     _first_traced,
     _reshape_empty,
     _stop_gradient,
+    _with_group_vjp,
     _with_vjp,
     isscalar,
     ndim,

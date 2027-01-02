@@ -186,7 +186,7 @@ open("f.onnx", "wb").write(f.export_onnx(np.float32(1.0)))
 - Second derivatives of `gamma`, `loggamma`, `beta` and `dirichlet` samples with respect to their shape parameters raise
   `NotImplementedError`.
 - The gradient of `det` at an exactly singular matrix is NaN (JAX's cofactor rule keeps it finite).
-- No `custom_vjp` / `custom_jvp`, float64 (x64 mode), devices, sharding or `pmap`. `cond` / `switch` with a traced
+- No `custom_jvp`, float64 (x64 mode), devices, sharding or `pmap`. `cond` / `switch` with a traced
   predicate evaluate every branch rather than using an ONNX `If`.
 - On jax-js, a loop with a known number of iterations is unrolled, and one whose iterations come to more than 20,000
   operations in all (`fori_loop(0, 30_000, ...)`) raises `NotImplementedError`.

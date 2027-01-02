@@ -10,9 +10,11 @@ The modules, each building on the ones above it (only `_loops` calls back into `
   _loops     Differentiation through an ONNX Loop (lax.scan and fixed-count fori_loop).
   _backward  The backward pass: walk the recorded nodes in reverse and apply each one's rule.
   _api       `jax.grad` and friends: value_and_grad, grad, jacrev (jacobian, jacfwd) and hessian.
+  _custom    `jax.custom_vjp`: the gradient of a function given by its own rules (core._with_group_vjp).
 This file re-exports the public functions and `_sum_to`, which the jnp functions with their own VJP rules use.
 """
 from ._api import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
+from ._custom import custom_vjp
 from ._values import _sum_to
 
-__all__ = ["grad", "hessian", "jacfwd", "jacobian", "jacrev", "value_and_grad", "_sum_to"]
+__all__ = ["_sum_to", "custom_vjp", "grad", "hessian", "jacfwd", "jacobian", "jacrev", "value_and_grad"]

@@ -62,7 +62,7 @@ jac = jax.jacrev(lambda v: jnp.sin(v) * v[0])(x)    # 2x2
   output element. Forward mode (`jax.jvp`) and `jax.vjp` are not available.
 - `scan` and `fori_loop` with a fixed trip count can be differentiated; `while_loop` cannot, as in JAX.
 - `jax.stop_gradient` works.
-- `custom_vjp` and `custom_jvp` are not available.
+- `jax.custom_vjp` works as in JAX (see below); `custom_jvp` is not available.
 
 `grad` traces the function before differentiating it, so a Python `if` cannot depend on a differentiated value. In
 JAX it can, when `grad` is used without `jit`. Arguments that are not differentiated and are plain Python numbers stay
@@ -74,6 +74,22 @@ def tower(x, depth):
 
 slope = jax.grad(tower)(1.0, 3)
 ```
+
+`jax.custom_vjp` gives a function a gradient rule of its own, as in JAX: `fwd` returns the output and the residuals
+that `bwd` needs, and `bwd` returns one cotangent per argument (None for a zero), with the arguments in
+`nondiff_argnums` first. Outputs and arguments may be pytrees, and the result can be differentiated again.
+
+```python
+@functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
+def clip_gradient(bound, x):
+    return x
+
+clip_gradient.defvjp(lambda bound, x: (x, None), lambda bound, residuals, g: (jnp.clip(g, -bound, bound),))
+slope = jax.grad(lambda x: clip_gradient(0.5, x) ** 2)(3.0)  # 0.5 rather than 6
+```
+
+Where its arguments are traced (inside `jit`, `grad` or `vmap`), the output is `fwd`'s even when no gradient is taken;
+JAX calls the function itself then. `symbolic_zeros` is not supported.
 
 ## `jax.vmap`
 

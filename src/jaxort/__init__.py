@@ -14,7 +14,7 @@ from importlib import metadata as _metadata
 from types import ModuleType
 
 from . import _jax_js, _runtime, lax, nn, numpy, random, scipy, tree, tree_util, typing
-from ._ad import grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
+from ._ad import custom_vjp, grad, hessian, jacfwd, jacobian, jacrev, value_and_grad
 from ._runtime import STATS, get_backend, set_backend  # noqa: F401
 from ._trace import ShapeDtypeStruct, eval_shape, jit, vmap
 from .lax import stop_gradient
@@ -29,6 +29,7 @@ __all__ = [
     "STATS",
     "Array",
     "ShapeDtypeStruct",
+    "custom_vjp",
     "eval_shape",
     "grad",
     "hessian",
