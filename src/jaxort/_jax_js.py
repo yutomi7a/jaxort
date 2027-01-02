@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from . import _plan, _runtime
+from . import _onnx, _plan, _runtime
 
 # jax-js release that the browser downloads from the CDN, and the SHA-256 of the files of it that jaxort loads.
 JAX_JS_VERSION = "0.1.30"
@@ -164,7 +164,7 @@ class JaxJsBackend:
 
             run_sync(self.init())
         try:
-            plan = _plan.make_plan(_plan.read_model(data), {name: array.shape for name, array in feeds.items()})
+            plan = _plan.make_plan(_onnx.read_model(data), {name: array.shape for name, array in feeds.items()})
             device = self._choose_device(plan)
             if device == "wasm":  # WebGPU has no float64, which `factor_sums` needs
                 plan = _plan.factor_sums(plan)

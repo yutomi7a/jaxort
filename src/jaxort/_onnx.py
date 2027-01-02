@@ -1,12 +1,14 @@
-"""A small hand-written writer that serializes ONNX models to protobuf bytes.
+"""A small hand-written writer that serializes ONNX models to protobuf bytes, and a reader of what it writes.
 
 Pyodide has no `onnx` package, so only the parts jaxort needs (nodes, constants, input/output types and shapes)
 are written directly following the protobuf encoding rules. Field numbers follow onnx/onnx.proto (IR version 9).
+`read_model` reads these fields back for `_plan.py`, which turns a model into steps for jax-js.
 """
 from __future__ import annotations
 
+import dataclasses
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -165,3 +167,132 @@ def model(nodes: Sequence[Node], initializers: Sequence[tuple[str, np.ndarray]],
         + _bytes(7, graph_bytes)
         + _bytes(8, opset)
     )
+
+
+# ---------------------------------------------------------------- reading (for _plan.py)
+
+
+@dataclasses.dataclass(frozen=True)
+class Model:
+    """The parts of a ModelProto that jaxort writes."""
+
+    nodes: list[Node]
+    constants: dict[str, np.ndarray]
+    inputs: list[tuple[str, np.dtype]]
+    outputs: list[tuple[str, np.dtype]]
+    # the declared dims of the inputs and outputs: sizes, or "B" for the batch axis
+    dims: dict[str, list[int | str]] = dataclasses.field(default_factory=dict)
+
+
+def _read_varint(data: bytes, position: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = data[position]
+        position += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, position
+
+
+def _fields(data: bytes) -> Iterator[tuple[int, Any]]:
+    """(field number, value) of each field of a message: an int, or bytes for strings, sub-messages and floats."""
+    position = 0
+    while position < len(data):
+        tag, position = _read_varint(data, position)
+        wire_type = tag & 7
+        if wire_type == 0:
+            value, position = _read_varint(data, position)
+            yield tag >> 3, value - (1 << 64) if value >> 63 else value
+            continue
+        if wire_type == 2:
+            size, position = _read_varint(data, position)
+        elif wire_type == 5:
+            size = 4
+        else:
+            raise ValueError(f"unexpected protobuf wire type {wire_type}")
+        yield tag >> 3, data[position:position + size]
+        position += size
+
+
+def _read_tensor(data: bytes) -> tuple[str, np.ndarray]:
+    dims, dtype, name, raw = [], np.dtype("float32"), "", b""
+    for field, value in _fields(data):
+        if field == 1:
+            dims.append(value)
+        elif field == 2:
+            dtype = ONNX_TO_DTYPE[value]
+        elif field == 8:
+            name = value.decode()
+        elif field == 9:
+            raw = value
+    return name, np.frombuffer(raw, dtype.newbyteorder("<")).astype(dtype, copy=False).reshape(dims)
+
+
+def _read_attribute(data: bytes) -> tuple[str, Any]:
+    name, value, ints, floats = "", None, [], []
+    for field, content in _fields(data):
+        if field == 1:
+            name = content.decode()
+        elif field == 2:
+            value = float(np.frombuffer(content, "<f4")[0])
+        elif field == 3:
+            value = content
+        elif field == 4:
+            value = content.decode()
+        elif field == 6:  # the body of a Loop
+            value = _read_graph(content)
+        elif field == 7:
+            floats.append(float(np.frombuffer(content, "<f4")[0]))
+        elif field == 8:
+            ints.append(content)
+    return name, value if value is not None else floats or ints
+
+
+def _read_value_info(data: bytes) -> tuple[str, np.dtype]:
+    fields = dict(_fields(data))
+    tensor_type = dict(_fields(dict(_fields(fields[2]))[1]))
+    return fields[1].decode(), ONNX_TO_DTYPE[tensor_type[1]]
+
+
+def _read_dims(data: bytes) -> list[int | str]:
+    """The dims of a ValueInfoProto: a size (dim_value), or a symbolic name (dim_param) such as "B"."""
+    tensor_type = dict(_fields(dict(_fields(dict(_fields(data))[2]))[1]))
+    shape = tensor_type.get(2, b"")
+    dims: list[int | str] = []
+    for field, dimension in _fields(shape):
+        if field == 1:
+            kind, value = next(_fields(dimension), (1, 0))
+            dims.append(bytes(value).decode() if kind == 2 else int(value))
+    return dims
+
+
+def read_model(data: bytes) -> Model:
+    """Read a model written by `model` (not any ONNX model: only the fields that it writes)."""
+    return _read_graph(next(value for field, value in _fields(data) if field == 7))
+
+
+def _read_graph(graph: bytes) -> Model:
+    """A GraphProto: the model's, or the body of a Loop (which reads the values of the graphs around it by name)."""
+    model = Model([], {}, [], [])
+    for field, value in _fields(graph):
+        if field == 1:
+            inputs, outputs, op_type, attributes = [], [], "", {}
+            for node_field, content in _fields(value):
+                if node_field == 1:
+                    inputs.append(content.decode())
+                elif node_field == 2:
+                    outputs.append(content.decode())
+                elif node_field == 4:
+                    op_type = content.decode()
+                elif node_field == 5:
+                    name, attribute = _read_attribute(content)
+                    attributes[name] = attribute
+            model.nodes.append((op_type, inputs, outputs, attributes))
+        elif field == 5:
+            name, array = _read_tensor(value)
+            model.constants[name] = array
+        elif field in (11, 12):
+            (model.inputs if field == 11 else model.outputs).append(_read_value_info(value))
+            model.dims[_read_value_info(value)[0]] = _read_dims(value)
+    return model

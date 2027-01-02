@@ -24,10 +24,10 @@ jax-js program               _plan.py, _jax_js.py
 3. Every recorded value has a leading batch axis `B`. A single call uses `B=1`; `vmap` folds the mapped axis into `B`
    and runs once.
 4. The graph is serialized by a hand-written protobuf writer (IR 9, opset 18), because Pyodide has no `onnx` package.
-5. In Pyodide the model runs on jax-js through Pyodide's `run_sync`: `_plan.py` turns it into a plan for the shapes
-   of its inputs, and `_jax_js.py` has jax-js compile the plan into one function (WebAssembly or WebGPU). A model that
-   a plan cannot express raises `NotImplementedError`. Compiled plans are cached by the model's bytes and input
-   shapes.
+5. In Pyodide the model runs on jax-js through Pyodide's `run_sync`: `_onnx.py` reads the bytes back, `_plan.py`
+   turns the model into a plan for the shapes of its inputs, and `_jax_js.py` has jax-js compile the plan into one
+   function (WebAssembly or WebGPU). A model that a plan cannot express raises `NotImplementedError`. Compiled plans
+   are cached by the model's bytes and input shapes.
 
 ## Module map
 
@@ -49,7 +49,7 @@ jax-js program               _plan.py, _jax_js.py
 | `_ad/_api.py` | `grad`, `value_and_grad`, `jacrev` (`jacobian`, `jacfwd`), `hessian` |
 | `_linalg.py` | factorizations as ONNX Loops, each with its own gradient rule |
 | `_gamma_grad.py` | the derivative of a Gamma sample with respect to its shape parameter, as ONNX Loops |
-| `_onnx.py` | ONNX protobuf writer |
+| `_onnx.py` | ONNX protobuf writer, and the reader of what it writes (`read_model`, for `_plan.py`) |
 | `_plan.py` | a model as steps with known shapes for jax-js (shapes and indices computed ahead with NumPy) |
 | `_jax_js.py` | the jax-js backend: downloads and checks jax-js, compiles plans and runs them |
 | `_jax_js_helpers.js` | the JavaScript that `_jax_js.py` runs in the page: jax-js versions of the plan's steps |

@@ -157,18 +157,44 @@ def test_jax_js_compiles_values_that_update_each_other(wheel):
     assert float(seconds) < 5
 
 
+def test_onnx_reads_back_what_it_writes():
+    # The reader was part of _plan.py until 2027-01-02; it is next to the writer now. Negative integers are 10 bytes.
+    from jaxort import _onnx
+
+    body = _onnx.SubGraph([("Neg", ["x"], ["y"], {})], [("x", _onnx.FLOAT, [])], [("y", _onnx.FLOAT, [])])
+    attributes = {"axis": -1, "alpha": 0.5, "mode": "linear", "perm": [1, -2, 0], "scales": [0.25, -3.0], "body": body}
+    constants = {"table": numpy.array([[-(2**40), 0, 7]], numpy.int64), "scalar": numpy.array(-0.0, numpy.float32),
+                 "mask": numpy.array([True, False])}
+    data = _onnx.model([("Op", ["a", ""], ["b", "c"], attributes)], list(constants.items()),
+                       [("a", _onnx.INT32, ["B", 3])], [("b", _onnx.BOOL, ["B"]), ("c", _onnx.UINT32, [2, 0])])
+    model = _onnx.read_model(data)
+    ((op_type, inputs, outputs, read),) = model.nodes
+    assert (op_type, inputs, outputs) == ("Op", ["a", ""], ["b", "c"])
+    assert {name: value for name, value in read.items() if name != "body"} == {
+        "axis": -1, "alpha": 0.5, "mode": "linear", "perm": [1, -2, 0], "scales": [0.25, -3.0]}
+    assert read["body"] == _onnx.Model([("Neg", ["x"], ["y"], {})], {}, [("x", numpy.dtype("float32"))],
+                                       [("y", numpy.dtype("float32"))], {"x": [], "y": []})
+    assert model.constants.keys() == constants.keys()
+    for name, array in constants.items():
+        assert model.constants[name].dtype == array.dtype and model.constants[name].shape == numpy.shape(array)
+        assert model.constants[name].tobytes() == numpy.asarray(array).tobytes(), name
+    assert model.inputs == [("a", numpy.dtype("int32"))]
+    assert model.outputs == [("b", numpy.dtype("bool")), ("c", numpy.dtype("uint32"))]
+    assert model.dims == {"a": ["B", 3], "b": ["B"], "c": [2, 0]}
+
+
 def test_plan_stores_no_value_of_a_chain():
     # A scan whose steps form one chain copies nothing in jax-js, and jax-js stores the inputs of the Concat of its
     # ys itself. Storing its 1,000 states as well made a run take 154 ms instead of 13 ms.
     import jaxort
     import jaxort.numpy as jnp
-    from jaxort import _plan
+    from jaxort import _onnx, _plan
 
     def scan(noise):
         return jaxort.lax.scan(lambda state, value: (0.9 * state + jnp.tanh(value),) * 2, noise[0], noise)[1]
 
     noise = numpy.zeros(1000, numpy.float32)
-    plan = _plan.factor_sums(_plan.make_plan(_plan.read_model(jaxort.jit(scan).export_onnx(noise)), {"x0": (1, 1000)}))
+    plan = _plan.factor_sums(_plan.make_plan(_onnx.read_model(jaxort.jit(scan).export_onnx(noise)), {"x0": (1, 1000)}))
     assert len(plan.steps) > 8000
     assert _plan.stored_values(plan.steps) == []
 
