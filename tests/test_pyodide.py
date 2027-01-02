@@ -183,6 +183,46 @@ def test_onnx_reads_back_what_it_writes():
     assert model.dims == {"a": ["B", 3], "b": ["B"], "c": [2, 0]}
 
 
+def test_pytree_key_paths_are_those_of_jax():
+    # optax needs jax.tree_util's key paths (ADR 0003): its key types to import, tree_leaves_with_path to find the
+    # fields of optimizer states, tree_map_with_path to check dtypes. What is asserted here is what JAX 0.12.2 gave for
+    # the same calls on 2027-01-02.
+    import collections
+
+    import jaxort
+
+    tree_util = jaxort.tree_util
+    State = collections.namedtuple("State", ["mu", "nu"])
+    tree = {"params": [1.0, (2.0, None)], "state": State(mu=3.0, nu={"b": 4.0, "a": 5.0}), "empty": [], "x": 6.0}
+    paths = tree_util.tree_leaves_with_path(tree)
+    assert [[repr(key) for key in path] for path, _ in paths] == [
+        ["DictKey(key='params')", "SequenceKey(idx=0)"],
+        ["DictKey(key='params')", "SequenceKey(idx=1)", "SequenceKey(idx=0)"],
+        ["DictKey(key='state')", "GetAttrKey(name='mu')"],
+        ["DictKey(key='state')", "GetAttrKey(name='nu')", "DictKey(key='a')"],
+        ["DictKey(key='state')", "GetAttrKey(name='nu')", "DictKey(key='b')"],
+        ["DictKey(key='x')"]]
+    assert [leaf for _, leaf in paths] == [1.0, 2.0, 3.0, 5.0, 4.0, 6.0]
+    assert tree_util.tree_flatten_with_path(tree) == (paths, tree_util.tree_structure(tree))
+    assert [tree_util.keystr(path) for path, _ in paths] == [
+        "['params'][0]", "['params'][1][0]", "['state'].mu", "['state'].nu['a']", "['state'].nu['b']", "['x']"]
+    assert [tree_util.keystr(path, simple=True, separator="/") for path, _ in paths] == [
+        "params/0", "params/1/0", "state/mu", "state/nu/a", "state/nu/b", "x"]
+    mapped = tree_util.tree_map_with_path(lambda path, leaf, other: (tree_util.keystr(path), leaf + other), tree, tree)
+    assert mapped["state"].nu == {"a": ("['state'].nu['a']", 10.0), "b": ("['state'].nu['b']", 8.0)}
+    assert jaxort.tree.map_with_path(lambda path, leaf: len(path), [1.0, {"a": 2.0}]) == [1, {"a": 2}]
+    stopped = jaxort.tree.leaves_with_path(tree, is_leaf=lambda node: isinstance(node, State))
+    assert [tree_util.keystr(path) for path, _ in stopped] == ["['params'][0]", "['params'][1][0]", "['state']", "['x']"]
+    assert stopped[2][1] is tree["state"]
+    assert jaxort.tree.flatten_with_path(1.0)[0] == [((), 1.0)] and tree_util.tree_leaves_with_path(None) == []
+    assert (str(tree_util.FlattenedIndexKey(2)), repr(tree_util.FlattenedIndexKey(2))) == (
+        "[<flat index 2>]", "FlattenedIndexKey(key=2)")
+    assert tree_util.DictKey("a") == tree_util.DictKey("a") and len({tree_util.SequenceKey(0), tree_util.SequenceKey(0)}) == 1
+    # a structure that differs is an error, as in tree_map
+    with pytest.raises(ValueError, match="pytree structures differ"):
+        tree_util.tree_map_with_path(lambda path, leaf, other: leaf, [1.0], (1.0,))
+
+
 def test_plan_stores_no_value_of_a_chain():
     # A scan whose steps form one chain copies nothing in jax-js, and jax-js stores the inputs of the Concat of its
     # ys itself. Storing its 1,000 states as well made a run take 154 ms instead of 13 ms.

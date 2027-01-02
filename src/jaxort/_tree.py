@@ -1,12 +1,14 @@
 """Flatten pytrees (nested tuples, lists, dicts and None) into leaves and structure, and rebuild them.
 
 Used as the stand-in for `jax.tree_util` / `jax.tree`, and for passing arguments and return values of jit, vmap, grad and lax.
-Dicts are traversed in sorted key order (same as JAX).
+Dicts are traversed in sorted key order (same as JAX). A leaf's key path (`tree_flatten_with_path`) is read from the
+structure.
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from typing import Any
 
 
@@ -143,3 +145,108 @@ def tree_all(tree: Any) -> bool:
 
 def tree_reduce(f: Callable[[Any, Any], Any], tree: Any, *initializer: Any) -> Any:
     return functools.reduce(f, tree_leaves(tree), *initializer)
+
+
+# ---------------------------------------------------------------- key paths
+# A leaf's path is the tuple of keys that lead to it from the root, one per container, as in jax.tree_util: the index
+# in a tuple or list, the key in a dict, the field name in a namedtuple. `str` of a path's keys, joined, is how JAX
+# writes it (`keystr`): ['params'][0].mu
+
+
+@dataclasses.dataclass(frozen=True)
+class SequenceKey:
+    """The index of an element of a tuple or list."""
+
+    idx: int
+
+    def __str__(self) -> str:
+        return f"[{self.idx!r}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class DictKey:
+    """The key of a value in a dict."""
+
+    key: Hashable
+
+    def __str__(self) -> str:
+        return f"[{self.key!r}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class GetAttrKey:
+    """The name of a field of a namedtuple."""
+
+    name: str
+
+    def __str__(self) -> str:
+        return f".{self.name}"
+
+
+@dataclasses.dataclass(frozen=True)
+class FlattenedIndexKey:
+    """The index of a child among the children of a node that gives no keys (JAX's registered nodes without keys)."""
+
+    key: int
+
+    def __str__(self) -> str:
+        return f"[<flat index {self.key}>]"
+
+
+type KeyEntry = SequenceKey | DictKey | GetAttrKey | FlattenedIndexKey | Any
+type KeyPath = tuple[KeyEntry, ...]
+
+
+def _child_keys(treedef: PyTreeDef) -> list[KeyEntry]:
+    if treedef.kind == "dict":
+        return [DictKey(key) for key in treedef.aux]
+    if treedef.kind == "namedtuple":
+        return [GetAttrKey(name) for name in treedef.aux._fields]
+    return [SequenceKey(index) for index in range(len(treedef.children))]
+
+
+# The structure says which keys lead to each leaf, so the paths are read from it after flattening, and flattening
+# (which every call of a jitted function does) stays as it is.
+def _paths(treedef: PyTreeDef, prefix: KeyPath, paths: list[KeyPath]) -> None:
+    if treedef.kind == "leaf":
+        paths.append(prefix)
+        return
+    for key, child in zip(_child_keys(treedef), treedef.children):
+        _paths(child, (*prefix, key), paths)
+
+
+def tree_flatten_with_path(tree: Any, is_leaf: Callable[[Any], bool] | None = None,
+                           ) -> tuple[list[tuple[KeyPath, Any]], PyTreeDef]:
+    leaves, treedef = tree_flatten(tree, is_leaf)
+    paths: list[KeyPath] = []
+    _paths(treedef, (), paths)
+    return list(zip(paths, leaves)), treedef
+
+
+def tree_leaves_with_path(tree: Any, is_leaf: Callable[[Any], bool] | None = None) -> list[tuple[KeyPath, Any]]:
+    return tree_flatten_with_path(tree, is_leaf)[0]
+
+
+# Apply f(path, leaf, *leaves of the other trees) leaf by leaf; extra trees must have the same structure as the first.
+def tree_map_with_path(f: Callable[..., Any], tree: Any, *rest: Any,
+                       is_leaf: Callable[[Any], bool] | None = None) -> Any:
+    paths_and_leaves, treedef = tree_flatten_with_path(tree, is_leaf)
+    others = [_flatten_like(treedef, other) for other in rest]
+    return treedef.unflatten([f(path, leaf, *args) for (path, leaf), *args in zip(paths_and_leaves, *others)])
+
+
+def keystr(keys: KeyPath, *, simple: bool = False, separator: str = "") -> str:
+    """A path as text: ['a'][0].b, or with simple=True only the keys (a, 0, b), joined by `separator`."""
+    if not simple:
+        return separator.join(map(str, keys))
+    return separator.join(str(_simple_key(key)) for key in keys)
+
+
+def _simple_key(key: KeyEntry) -> Any:
+    if isinstance(key, SequenceKey):
+        return key.idx
+    if isinstance(key, (DictKey, FlattenedIndexKey)):
+        return key.key
+    if isinstance(key, GetAttrKey):
+        return key.name
+    return key

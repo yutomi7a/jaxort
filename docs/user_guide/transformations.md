@@ -114,4 +114,9 @@ doubled = jax.tree.map(lambda leaf: 2 * leaf, params)
 leaves, structure = jax.tree.flatten(doubled)
 ```
 
+Key paths are those of JAX: `jax.tree_util.tree_leaves_with_path(params)` gives `((DictKey(key='b'),), ...)` for
+each leaf, and `jax.tree_util.keystr` writes a path as `['b']`. A tuple or list gives `SequenceKey`, a dict `DictKey`
+and a named tuple `GetAttrKey`. `tree_flatten_with_path`, `tree_map_with_path` (and `jax.tree.flatten_with_path`,
+`leaves_with_path`, `map_with_path`) work the same way.
+
 Custom classes cannot be registered as pytree nodes; they are treated as leaves.

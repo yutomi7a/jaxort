@@ -19,8 +19,8 @@ Only functions are counted, not classes, dtypes or constants.
 | `jax.numpy.linalg` | 6 | 31 |
 | `jax.scipy.linalg` | 7 | 40 |
 | `jax.scipy.special` | 9 | 60 |
-| `jax.tree` | 7 | 14 |
-| `jax.tree_util` | 7 | 28 |
+| `jax.tree` | 10 | 14 |
+| `jax.tree_util` | 11 | 28 |
 | `jax.scipy.stats` | 33 | 112 |
 
 ## jax.numpy
@@ -119,23 +119,23 @@ These are NumPy's own functions. They raise `NotImplementedError` when an argume
 
 ## jax.tree
 
-[`all`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.all.html), [`flatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.flatten.html), [`leaves`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.leaves.html), [`map`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.map.html), [`reduce`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.reduce.html), [`structure`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.structure.html), [`unflatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.unflatten.html)
+[`all`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.all.html), [`flatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.flatten.html), [`flatten_with_path`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.flatten_with_path.html), [`leaves`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.leaves.html), [`leaves_with_path`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.leaves_with_path.html), [`map`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.map.html), [`map_with_path`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.map_with_path.html), [`reduce`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.reduce.html), [`structure`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.structure.html), [`unflatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree.unflatten.html)
 
 <details markdown="1">
-<summary>Not implemented (7)</summary>
+<summary>Not implemented (4)</summary>
 
-`broadcast`, `flatten_with_path`, `leaves_with_path`, `map_with_path`, `reduce_associative`, `static`, `transpose`
+`broadcast`, `reduce_associative`, `static`, `transpose`
 
 </details>
 
 ## jax.tree_util
 
-[`tree_all`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_all.html), [`tree_flatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_flatten.html), [`tree_leaves`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_leaves.html), [`tree_map`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_map.html), [`tree_reduce`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_reduce.html), [`tree_structure`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_structure.html), [`tree_unflatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_unflatten.html)
+[`keystr`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.keystr.html), [`tree_all`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_all.html), [`tree_flatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_flatten.html), [`tree_flatten_with_path`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_flatten_with_path.html), [`tree_leaves`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_leaves.html), [`tree_leaves_with_path`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_leaves_with_path.html), [`tree_map`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_map.html), [`tree_map_with_path`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_map_with_path.html), [`tree_reduce`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_reduce.html), [`tree_structure`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_structure.html), [`tree_unflatten`](https://docs.jax.dev/en/latest/_autosummary/jax.tree_util.tree_unflatten.html)
 
 <details markdown="1">
-<summary>Not implemented (21)</summary>
+<summary>Not implemented (17)</summary>
 
-`KeyPath`, `all_leaves`, `flatten_one_level`, `flatten_one_level_with_keys`, `is_tree_node`, `keystr`, `register_dataclass`, `register_pytree_node`, `register_pytree_node_class`, `register_pytree_with_keys`, `register_pytree_with_keys_class`, `register_static`, `tree_broadcast`, `tree_flatten_with_path`, `tree_leaves_with_path`, `tree_map_with_path`, `tree_reduce_associative`, `tree_transpose`, `treedef_children`, `treedef_is_leaf`, `treedef_tuple`
+`KeyPath`, `all_leaves`, `flatten_one_level`, `flatten_one_level_with_keys`, `is_tree_node`, `register_dataclass`, `register_pytree_node`, `register_pytree_node_class`, `register_pytree_with_keys`, `register_pytree_with_keys_class`, `register_static`, `tree_broadcast`, `tree_reduce_associative`, `tree_transpose`, `treedef_children`, `treedef_is_leaf`, `treedef_tuple`
 
 </details>
 
