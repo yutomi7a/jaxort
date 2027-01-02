@@ -170,7 +170,7 @@ def test_plan_stores_no_value_of_a_chain():
     noise = numpy.zeros(1000, numpy.float32)
     plan = _plan.factor_sums(_plan.make_plan(_plan.read_model(jaxort.jit(scan).export_onnx(noise)), {"x0": (1, 1000)}))
     assert len(plan.steps) > 8000
-    assert plan.stored == []
+    assert _plan.stored_values(plan.steps) == []
 
 
 # WebGPU needs a real browser and a GPU, which CI does not have. On a GPU, jax-js's isnan was False for nan, and the 0 / 0

@@ -179,7 +179,6 @@ class Plan:
     constants: dict[str, np.ndarray]  # those that the steps or the outputs use
     outputs: list[tuple[str, np.dtype]]
     largest: int  # number of elements of the largest value that a step computes
-    stored: list[str]  # values to compute once and keep (see `_stored_values`)
 
 
 _COMPARISONS = ("Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual")
@@ -704,8 +703,12 @@ def _stored_against_copies(steps: Sequence[Step], stored: Set[str]) -> list[str]
     return list(chosen)
 
 
-def _stored_values(steps: Sequence[Step]) -> list[str]:
-    """The computed values that a runtime which fuses steps (jax-js) must compute once and keep in memory."""
+def stored_values(steps: Sequence[Step]) -> list[str]:
+    """The computed values that a runtime which fuses steps (jax-js) must compute once and keep in memory.
+
+    They depend on all the steps, so they are found for the steps that run, after every change to the plan
+    (`factor_sums`), and are not part of a `Plan`.
+    """
     broadcast = _stored_before_broadcast(steps)
     return list(dict.fromkeys([*broadcast, *_stored_against_copies(steps, set(broadcast))]))
 
@@ -766,7 +769,7 @@ def factor_sums(plan: Plan) -> Plan:
         guarded = add("Where", [use_special, special, result], prefix + "guarded", F64)
         steps.append(Step("Reshape", [guarded], step.output, {}, step.shape, F64))
     steps, _ = _needed_steps(steps, plan.outputs)
-    return dataclasses.replace(plan, steps=steps, stored=_stored_values(steps))
+    return dataclasses.replace(plan, steps=steps)
 
 
 def _table_and_factor(step: Step, by_output: Mapping[str, Step],
@@ -802,4 +805,4 @@ def make_plan(model: Model, input_shapes: Mapping[str, tuple[int, ...]]) -> Plan
         raise Unsupported("an empty array")
     _check_wide(steps, planner.known, planner.constants)
     return Plan(steps, {name: array for name, array in planner.constants.items() if name in needed}, model.outputs,
-                max((math.prod(step.shape) for step in steps), default=0), _stored_values(steps))
+                max((math.prod(step.shape) for step in steps), default=0))

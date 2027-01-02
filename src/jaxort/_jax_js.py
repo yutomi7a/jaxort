@@ -94,7 +94,7 @@ class _Program:
         steps = json.dumps([[step.op, step.inputs, step.output, step.attributes, step.shape, step.dtype.name]
                        for step in plan.steps])
         constants = [_js_array(name, array) for name, array in plan.constants.items() if name in used]
-        stored = [name for name in plan.stored if name not in self.shapes]
+        stored = [name for name in _plan.stored_values(plan.steps) if name not in self.shapes]
         self.key = helpers.compile(steps, to_js(constants), to_js(computed), to_js(stored), device)
         weakref.finalize(self, helpers.release, self.key)
 
