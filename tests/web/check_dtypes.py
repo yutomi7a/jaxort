@@ -1,4 +1,5 @@
-"""jax.dtypes and jnp.result_type (optax uses them, ADR 0003), compared with tests/web/expected/.
+"""jax.dtypes, jnp.result_type, jnp.iscomplexobj and isrealobj (optax uses them, ADR 0003), compared with
+tests/web/expected/.
 
 It runs unchanged on real JAX, which gave the same results on 2027-01-02. It keeps to the dtypes that jaxort has
 (float32, int32, uint32, bool, with float64, int64 and uint64 as their 64-bit forms): jaxort turns the others (int8,
@@ -48,6 +49,7 @@ seen = []  # the dtypes found while jit traces
 
 def record(floats, integers, flags):
     seen.extend([traced(floats), traced(integers), traced(flags)])
+    seen.append([[jnp.iscomplexobj(value), jnp.isrealobj(value)] for value in (floats, integers, flags, floats * 2)])
     return floats
 
 
@@ -75,5 +77,8 @@ results = {
     "itemsize_bits": [dtypes.itemsize_bits(dtype) for dtype in ("float32", "int32", "bool", "uint32")],
     "TypePromotionError": issubclass(dtypes.TypePromotionError, ValueError),
     "errors": [error(dtypes.result_type), error(dtypes.canonicalize_dtype, "bogus")],
+    "complex objects": [[bool(jnp.iscomplexobj(value)), bool(jnp.isrealobj(value))] for value in
+                        (1.0, 1j, None, "abc", True, numpy.float32(1), numpy.complex64(1), numpy.ones(2),
+                         numpy.ones(2, complex), [1.0, 2j], [1.0, 2.0], (1, 2), jnp.ones(2))],
 }
 print(json.dumps(results))

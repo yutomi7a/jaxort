@@ -200,6 +200,8 @@ from ._primitives import (  # noqa: F401
     _stop_gradient,
     _with_group_vjp,
     _with_vjp,
+    iscomplexobj,
+    isrealobj,
     isscalar,
     ndim,
     result_type,

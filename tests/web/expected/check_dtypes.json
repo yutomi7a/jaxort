@@ -90,6 +90,60 @@
   "bool",
   "float32"
  ],
+ "complex objects": [
+  [
+   false,
+   true
+  ],
+  [
+   true,
+   false
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   true,
+   false
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   true,
+   false
+  ],
+  [
+   true,
+   false
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   false,
+   true
+  ],
+  [
+   false,
+   true
+  ]
+ ],
  "errors": [
   "ValueError",
   "TypeError"
@@ -684,6 +738,24 @@
    "int32",
    "float32",
    "int32"
+  ],
+  [
+   [
+    false,
+    true
+   ],
+   [
+    false,
+    true
+   ],
+   [
+    false,
+    true
+   ],
+   [
+    false,
+    true
+   ]
   ]
  ]
 }

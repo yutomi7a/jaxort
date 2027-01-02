@@ -268,6 +268,21 @@ def _with_group_vjp(values: Sequence[Traced], primals: Sequence[Traced],
     return outputs
 
 
+# dtype queries work on traced values too, by the type rather than the values. jaxort has no complex dtypes, so no
+# traced value is complex.
+def iscomplexobj(x: Any) -> bool:
+    if isinstance(x, (complex, np.complexfloating)):
+        return True
+    if x is None or isinstance(x, (bool, int, float, str, np.generic, Traced)):
+        return False
+    dtype = getattr(x, "dtype", None)
+    return np.issubdtype(dtype.type if dtype is not None else np.asarray(x).dtype.type, np.complexfloating)
+
+
+def isrealobj(x: Any) -> bool:
+    return not iscomplexobj(x)
+
+
 # Shape queries work on traced values too, because shapes are static.
 def isscalar(x: ArrayLike) -> bool:
     if isinstance(x, Traced):
