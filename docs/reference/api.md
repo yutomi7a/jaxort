@@ -29,6 +29,7 @@ accepts. [API coverage](coverage.md) lists every name.
 | `jaxort.nn` | [`jax.nn`](https://docs.jax.dev/en/latest/jax.nn.html) | [Special functions](../user_guide/linalg_and_stats.md#jaxscipyspecial-and-jaxnn) |
 | `jaxort.scipy.linalg`, `.special`, `.stats` | [`jax.scipy`](https://docs.jax.dev/en/latest/jax.scipy.html) | [Linear algebra and statistics](../user_guide/linalg_and_stats.md) |
 | `jaxort.tree`, `jaxort.tree_util` | [`jax.tree`](https://docs.jax.dev/en/latest/jax.tree.html), `jax.tree_util` | [Pytrees](../user_guide/transformations.md#pytrees) |
+| `jaxort.flatten_util` | [`jax.flatten_util`](https://docs.jax.dev/en/latest/jax.flatten_util.html) (`ravel_pytree`) | [Pytrees](../user_guide/transformations.md#pytrees) |
 | `jaxort.typing` | [`jax.typing`](https://docs.jax.dev/en/latest/jax.typing.html) | `ArrayLike`, `DTypeLike` |
 
 ### `jax.lax` operators

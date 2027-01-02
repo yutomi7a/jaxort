@@ -13,6 +13,7 @@ Only functions are counted, not classes, dtypes or constants.
 |---|---:|---:|
 | `jax.numpy` | 207 | 346 |
 | `jax` | 9 | 90 |
+| `jax.flatten_util` | 1 | 1 |
 | `jax.lax` | 78 | 215 |
 | `jax.random` | 27 | 48 |
 | `jax.nn` | 8 | 35 |
@@ -50,6 +51,10 @@ These are NumPy's own functions. They raise `NotImplementedError` when an argume
 `allow_f16_reductions`, `array_garbage_collection_guard`, `auto_pcast`, `block_until_ready`, `check_tracer_leaks`, `checking_leaks`, `checkpoint`, `clear_caches`, `closure_convert`, `copy_to_host_async`, `custom_gradient`, `debug_infs`, `debug_key_reuse`, `debug_nans`, `default_backend`, `default_device`, `default_matmul_precision`, `default_prng_impl`, `device_count`, `device_get`, `device_put`, `devices`, `disable_jit`, `ds`, `effects_barrier`, `empty_ref`, `enable_checks`, `enable_custom_prng`, `enable_x64`, `ensure_compile_time_eval`, `explain_cache_misses`, `free_ref`, `freeze`, `fwd_and_bwd`, `get_abstract_mesh`, `get_mesh`, `host_count`, `host_id`, `host_ids`, `jax2tf_associative_scan_reductions`, `jvp`, `legacy_prng_key`, `linear_transpose`, `linearize`, `live_arrays`, `local_device_count`, `local_devices`, `log_compiles`, `make_array_from_callback`, `make_array_from_process_local_data`, `make_array_from_single_device_arrays`, `make_jaxpr`, `make_mesh`, `make_user_context`, `named_call`, `named_scope`, `new_ref`, `no_execution`, `no_tracing`, `numpy_dtype_promotion`, `numpy_rank_promotion`, `pmap`, `print_environment_info`, `process_count`, `process_index`, `process_indices`, `pure_callback`, `remat`, `remove_size_one_mesh_axis_from_type`, `reshard`, `shard_map`, `smap`, `softmax_custom_jvp`, `thread_guard`, `threefry_partitionable`, `transfer_guard`, `transfer_guard_device_to_device`, `transfer_guard_device_to_host`, `transfer_guard_host_to_device`, `typeof`, `vjp`
 
 </details>
+
+## jax.flatten_util
+
+[`ravel_pytree`](https://docs.jax.dev/en/latest/_autosummary/jax.flatten_util.ravel_pytree.html)
 
 ## jax.lax
 

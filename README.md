@@ -113,7 +113,7 @@ def leapfrog(q, p):
   `dirichlet` and `multivariate_normal` (log densities and densities; some also cdf / sf / ppf).
 - **Other modules**: `jax.numpy` (most elementwise, reduction, indexing and shape functions), `jax.nn` (`relu`,
   `sigmoid`, `softplus`, `log_sigmoid`, `softmax`, `log_softmax`, `logsumexp`, `one_hot`), `jax.scipy.special` (`betaln`, `erf`, `erfc`, `expit`,
-  `factorial`, `gammaln`, `logsumexp`, `xlogy`, `xlog1py`), `jax.tree_util` / `jax.tree`, `jax.typing`.
+  `factorial`, `gammaln`, `logsumexp`, `xlogy`, `xlog1py`), `jax.tree_util` / `jax.tree`, `jax.flatten_util`, `jax.typing`.
 - **Dtypes**: float32, int32, int64, uint32 and bool, as in JAX with x64 disabled.
 
 ## Numerical agreement with JAX

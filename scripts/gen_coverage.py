@@ -22,7 +22,8 @@ OUTPUT = Path(__file__).resolve().parent.parent / "docs" / "reference" / "covera
 JAX_API = "https://docs.jax.dev/en/latest/_autosummary/{}.html"
 
 # Modules other than jax.numpy and jax.scipy.stats, by their name under `jax`.
-MODULES = ("", "lax", "random", "nn", "numpy.linalg", "scipy.linalg", "scipy.special", "tree", "tree_util")
+MODULES = ("", "flatten_util", "lax", "random", "nn", "numpy.linalg", "scipy.linalg", "scipy.special", "tree",
+           "tree_util")
 
 
 def _module(root: str, path: str) -> ModuleType:

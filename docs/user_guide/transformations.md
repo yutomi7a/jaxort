@@ -176,3 +176,13 @@ doubled = jax.jit(lambda box: Box(2 * box.value, box.name))(Box(jnp.ones(3), "we
 ```
 
 jit traces again for aux data that differs (compared with `==`), as JAX does.
+
+`jax.flatten_util.ravel_pytree(tree)` gives the leaves as one 1-D array, in the dtype they promote to, and the function
+that rebuilds the tree from such an array, each leaf in its own shape and dtype, as in JAX:
+
+```python
+from jax.flatten_util import ravel_pytree
+
+flat, unravel = ravel_pytree({"w": jnp.ones((2, 2)), "b": jnp.zeros(())})  # flat has 5 elements
+params = unravel(flat - 0.1 * jax.grad(lambda flat: loss(unravel(flat)))(flat))
+```
