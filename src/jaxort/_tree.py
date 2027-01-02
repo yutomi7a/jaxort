@@ -201,8 +201,17 @@ def tree_all(tree: Any) -> bool:
     return all(tree_leaves(tree))
 
 
-def tree_reduce(f: Callable[[Any, Any], Any], tree: Any, *initializer: Any) -> Any:
-    return functools.reduce(f, tree_leaves(tree), *initializer)
+# Stands for "no initializer", which None cannot: None is an initializer like any other.
+_NO_INITIALIZER: Any = object()
+
+
+def tree_reduce(function: Callable[[Any, Any], Any], tree: Any, initializer: Any = _NO_INITIALIZER,
+                is_leaf: Callable[[Any], bool] | None = None) -> Any:
+    """functools.reduce over the leaves; without an initializer, an empty tree raises TypeError, as in JAX."""
+    leaves = tree_leaves(tree, is_leaf)
+    if initializer is _NO_INITIALIZER:
+        return functools.reduce(function, leaves)
+    return functools.reduce(function, leaves, initializer)
 
 
 # ---------------------------------------------------------------- key paths

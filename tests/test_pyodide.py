@@ -229,6 +229,25 @@ def test_pytree_key_paths_are_those_of_jax():
         tree_util.tree_map_with_path(lambda path, leaf, other: leaf, [1.0], (1.0,))
 
 
+def test_tree_reduce_takes_an_initializer_as_in_jax():
+    # optax passes initializer= by keyword (tree_sum, tree_max, tree_min) and by position. jaxort took it only by
+    # position, so optax.tree.vdot raised TypeError. What is asserted here is what JAX 0.12.2 gave on 2027-01-02.
+    import operator
+
+    import jaxort
+
+    tree = {"b": 2.0, "a": [1.0, (3.0, None)]}
+    assert jaxort.tree_util.tree_reduce(operator.add, tree) == 6.0
+    assert jaxort.tree.reduce(operator.add, tree, 10.0) == jaxort.tree.reduce(operator.add, tree, initializer=10.0) == 16.0
+    assert jaxort.tree.reduce(lambda total, leaf: [*total, leaf], tree, []) == [1.0, 3.0, 2.0]  # sorted keys
+    assert jaxort.tree_util.tree_reduce(max, {}, initializer=-1) == -1
+    assert jaxort.tree.reduce(lambda count, leaf: count + 1, {"x": [1, 2], "y": 3}, 0,
+                              is_leaf=lambda node: isinstance(node, list)) == 2
+    assert jaxort.tree_util.tree_reduce(operator.add, [], None) is None  # None is an initializer
+    with pytest.raises(TypeError, match="empty iterable with no initial value"):
+        jaxort.tree_util.tree_reduce(operator.add, {})
+
+
 def test_pytree_nodes_can_be_registered_as_in_jax():
     # optax registers a class with register_pytree_node_class at import (ADR 0003). What is asserted here is what JAX
     # 0.12.2 gave for the same calls on 2027-01-02, except that jaxort writes a structure without "PyTreeDef(...)".
